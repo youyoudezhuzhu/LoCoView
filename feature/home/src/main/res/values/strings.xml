@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_nearby_rooms">附近的房间</string>
+    <string name="home_no_rooms_title">还没有发现房间</string>
+    <string name="home_no_rooms_hint">确认大家连着同一个 Wi-Fi，或让房主创建房间</string>
+    <string name="home_create_room">创建房间</string>
+    <string name="home_join_by_qr">扫码加入</string>
+    <string name="home_join_by_ip">输入 IP 加入</string>
+    <string name="home_lan_connected">已连接 %1$s</string>
+    <string name="home_lan_unknown">网络未连接</string>
+    <string name="home_scanning">正在发现房间…</string>
+    <string name="home_scan_failed">自动发现失败，试试扫码或手动输入 IP</string>
+    <string name="home_members_format">%1$d/%2$d 人</string>
+    <string name="home_password_locked">密码房间</string>
+    <string name="home_sharing_now">共享中</string>
+    <string name="home_idle">空闲</string>
+    <string name="slogan">不同屏幕，同一幕。</string>
+</resources>

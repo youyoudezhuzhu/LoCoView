@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="profile_title">个人资料</string>
+    <string name="profile_subtitle">只保存在这台设备上，不需要注册或登录</string>
+    <string name="profile_nickname">昵称</string>
+    <string name="profile_avatar">头像</string>
+</resources>

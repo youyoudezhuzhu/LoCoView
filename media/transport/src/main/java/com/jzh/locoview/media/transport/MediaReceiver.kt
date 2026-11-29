@@ -1,0 +1,159 @@
+package com.jzh.locoview.media.transport
+
+import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.common.MonotonicClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * 媒体接收端。
+ *
+ * 职责：收 UDP 包 → 重组 → 回调（视频进解码器、音频进 AudioTrack）。
+ *
+ * 关键设计：
+ * - **独立接收线程 + 小 socket 缓冲**：`receiveBufferSize` 调大（1MB）以免内核丢包，
+ *   但**应用层不排队**——重组器只保留"还没到齐且未过期"的帧；
+ * - **丢包检测**：按 seq 的间隙统计丢包率，用于诊断与"是否需要请求关键帧"；
+ * - **关键帧请求**：连续丢包导致无法解码时，回调 [Listener.onNeedKeyFrame]，
+ *   由上层通过控制通道通知房主/共享者。
+ */
+class MediaReceiver(
+    private val scope: CoroutineScope,
+    private val clock: MonotonicClock,
+    private val listener: Listener,
+    private val port: Int,
+) {
+    interface Listener {
+        fun onVideoFrame(frame: Reassembler.Frame)
+        fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long)
+        /** 需要关键帧（连续丢包/刚加入）。 */
+        fun onNeedKeyFrame()
+    }
+
+    private var socket: DatagramSocket? = null
+    private var job: Job? = null
+    private var sweepJob: Job? = null
+    private val videoReassembler = Reassembler(maxInFlight = 32, ttlNanos = 200_000_000L)
+    private val audioReassembler = Reassembler(maxInFlight = 64, ttlNanos = 120_000_000L)
+
+    private val packetsReceived = AtomicLong(0)
+    private val packetsLost = AtomicLong(0)
+    private var lastSeq = -1
+    private var lastKeyFrameAtMs = 0L
+    @Volatile private var running = false
+
+    fun start() {
+        val sock = DatagramSocket(port).apply {
+            receiveBufferSize = 1024 * 1024
+            soTimeout = 500
+        }
+        socket = sock
+        running = true
+        job = scope.launch(Dispatchers.IO) {
+            val buf = ByteArray(MediaEnvelope.MAX_DATAGRAM_BYTES + 64)
+            while (isActive && running) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    onPacket(pkt, buf)
+                } catch (t: SocketTimeoutException) {
+                    // 正常：用于周期性检查退出
+                } catch (t: Throwable) {
+                    if (!running) break
+                    L.d(TAG, "接收异常: ${t.message}")
+                }
+            }
+        }
+        sweepJob = scope.launch {
+            while (isActive && running) {
+                delay(100)
+                val now = clock.nanos()
+                videoReassembler.evictExpired(now)
+                audioReassembler.evictExpired(now)
+            }
+        }
+        L.i(TAG, "媒体接收端已启动 :$port")
+    }
+
+    private fun onPacket(pkt: DatagramPacket, buf: ByteArray) {
+        val parsed = MediaEnvelope.parse(buf, pkt.length) ?: return
+        packetsReceived.incrementAndGet()
+        val now = clock.nanos()
+        if (parsed.header.track == MediaEnvelope.TRACK_VIDEO) {
+            detectLoss(parsed.header.seq)
+            val frame = videoReassembler.onPacket(parsed, now) ?: return
+            if (frame.config) {
+                // 配置帧（SPS/PPS）也交给解码器，但不参与调度
+                listener.onVideoFrame(frame)
+                return
+            }
+            if (frame.keyFrame) lastKeyFrameAtMs = clock.millis()
+            // 长时间没有关键帧 → 请求
+            if (!frame.keyFrame && clock.millis() - lastKeyFrameAtMs > KEYFRAME_REQUEST_MS) {
+                lastKeyFrameAtMs = clock.millis()
+                listener.onNeedKeyFrame()
+            }
+            listener.onVideoFrame(frame)
+        } else {
+            val frame = audioReassembler.onPacket(parsed, now) ?: return
+            listener.onAudioFrame(frame, clock.nanos())
+        }
+    }
+
+    private fun detectLoss(seq: Int) {
+        if (lastSeq >= 0) {
+            val expected = (lastSeq + 1) and 0xFFFF
+            if (seq != expected) {
+                val gap = (seq - expected) and 0xFFFF
+                if (gap in 1..100) packetsLost.addAndGet(gap.toLong())
+            }
+        }
+        lastSeq = seq
+    }
+
+    fun stats(): Stats {
+        val rx = packetsReceived.get()
+        val lost = packetsLost.get()
+        val total = rx + lost
+        return Stats(
+            packetsReceived = rx,
+            packetsLost = lost,
+            lossRate = if (total > 0) lost.toDouble() / total else 0.0,
+            videoFrames = videoReassembler.stats().deliveredFrames,
+            videoDroppedIncomplete = videoReassembler.stats().droppedIncomplete,
+            audioFrames = audioReassembler.stats().deliveredFrames,
+        )
+    }
+
+    data class Stats(
+        val packetsReceived: Long,
+        val packetsLost: Long,
+        val lossRate: Double,
+        val videoFrames: Long,
+        val videoDroppedIncomplete: Long,
+        val audioFrames: Long,
+    )
+
+    fun stop() {
+        running = false
+        job?.cancel(); sweepJob?.cancel()
+        runCatching { socket?.close() }
+        socket = null
+        videoReassembler.reset()
+        audioReassembler.reset()
+        L.i(TAG, "媒体接收端已停止")
+    }
+
+    private companion object {
+        const val TAG = "MediaReceiver"
+        const val KEYFRAME_REQUEST_MS = 3_000L
+    }
+}

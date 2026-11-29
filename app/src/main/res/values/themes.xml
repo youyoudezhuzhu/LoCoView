@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.LoCoView" parent="android:Theme.Material.NoActionBar" />
+    <!-- 启动主题：深色，避免白屏闪一下 -->
+    <style name="Theme.LoCoView" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0D0F12</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
 </resources>

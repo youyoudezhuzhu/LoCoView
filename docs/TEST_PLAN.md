@@ -12,8 +12,7 @@
 
 ## 0. 引用编号核对（诚实说明）
 
-任务描述里提到的「需求 17 异常处理 / 需求 18 测试要求」在当前的权威文档中**不存在对应章节**：
-`PRODUCT_REQUIREMENTS.md` 只到 §17「开发阶段」。实际可对齐的位置是：
+任务描述里提到的「需求 17 异常处理 / 需求 18 测试要求」在权威文档中**不存在对应章节**（`PRODUCT_REQUIREMENTS.md` 只到 §17「开发阶段」）。实际对齐位置：
 
 | 任务里的说法 | 当前权威文档中的实际位置 |
 |---|---|
@@ -39,10 +38,7 @@
 
 ### 1.1 L1 当前的硬约束
 
-`core/common/MonotonicClock.kt` 提供 `FakeMonotonicClock`（可手动 `advanceMs/advanceNanos`），
-这是 L1 可行的前提。注意 `core/common/Log.kt` 与 `core/storage/UserStore.kt` 直接依赖
-`android.util.Log` / DataStore，**这两个类无法在纯 JVM 单测里用**（未配置 Robolectric），
-所以凡是依赖 `L.*` 的模块要么拆出纯逻辑类，要么进 L2。
+`core/common/MonotonicClock.kt` 提供 `FakeMonotonicClock`（可手动 `advanceMs/advanceNanos`），这是 L1 可行的前提。但 `core/common/Log.kt` 与 `core/storage/UserStore.kt` 直接依赖 `android.util.Log` / DataStore，**这两个类无法在纯 JVM 单测里用**（未配置 Robolectric），所以依赖 `L.*` 的模块要么拆出纯逻辑类，要么进 L2。
 
 ## 2. 单元测试清单
 
@@ -71,8 +67,16 @@
 | `room:discovery` | `RoomBeacon`、`RoomAdvertiser`、`RoomScanner` | beacon 编解码往返、**报文里不得出现密码或哈希**（只有 `hasPassword`）、超 1200 字节拒绝、`BYE` 立即移除卡片、6s 过期 |
 | `room:client` | `RoomClient` | 重连退避序列（500/1000/2000/4000/8000ms 上限）、重连时 `clockSync.reset()` 被调用、`RoomClosed/Rejected` 不再重连 |
 | `media:source` | `MediaSource`、`ScreenCaptureSource` | 状态机 `Idle→Starting→Running→Stopped`、启动失败进 `Failed` 且带用户可读文案、`reconfigure` 不支持时抛 `UnsupportedOperationException` |
-| `sync:multi-device` | （空，`SyncProfile` 尚未落地） | 三种模式的参数表差异、`RoomClock` 的 offset+drift 换算、公平性：慢端不拖慢全房间（需求 §10） |
-| `core:diagnostics` | （空） | 指标类型标记（实测/估算/配置/模拟，需求 §14）不得混淆 |
+| `media:transport`（新增部分） | `MediaSender`、`MediaReceiver` | 多观看者独立队列：单慢端不阻塞他人、队列满丢最旧非关键帧（需求 §11）、`addViewer/removeViewer` 后计数与资源释放、关键帧请求的置位-消费语义、`measuredBitrate()` 统计口径 |
+| `media:encoder` | `VideoEncoderConfig` | `negotiate()` 的降级链（1080P60 不支持时的真实回退值，需求 §8.3「不得只改 UI」）、`buildFormat` 字段映射、profile/level 失败重试 AUTO |
+| `media:decoder` | `VideoDecoder` | `submitFrame` 在未 configure 时的行为、`requestKeyFrame`/`reset` 后的状态、`drain()` 幂等 |
+| `media:renderer` | `AspectRatioCalc`、`AspectRatioMode` | 原始宽高比计算、`fromName` 未知值回退、各模式在横竖屏下的输出矩形 |
+| `sync:multi-device` | （仍为空，`SyncProfile` 尚未落地） | 三种模式的参数表差异、`RoomClock` 的 offset+drift 换算、公平性：慢端不拖慢全房间（需求 §10） |
+| `core:diagnostics` | （仍为空） | 指标类型标记（实测/估算/配置/模拟，需求 §14）不得混淆 |
+
+> **注意（会随时间失效）**：上表与 §10 B1 的「空/非空」判断取自本次写文档时的代码快照。
+> `media/capture|encoder|decoder|renderer`、`media:transport` 的 `MediaSender/MediaReceiver` 正在被并行开发，
+> **实施前必须重新 `find <module> -name "*.kt"` 核对**，不要照抄本表。
 
 优先级：`core:network` > `room:server` > `room:discovery` > `room:membership` > `room:chat` > 其余。
 理由：前三者是「不测就会在真机上以偶发问题出现」的网络边界代码。
@@ -145,16 +149,16 @@
 已在本机 `ffmpeg 8.1.1` 实测跑通的生成命令（生成 30s / 60fps / 1080P 素材）：
 
 ```bash
-# A. 主素材：奇数帧闪白 + 帧号叠加 + 每 2s 的 1kHz 脉冲（10ms 门控）
+# A. 主素材：奇数帧闪白 + 帧号/时间码叠加 + 每 2s 的 1kHz 脉冲（10ms 门控）
+# 注意：脉冲必须用 aevalsrc 在采样域生成，不能用 volume+eval=frame（见下方陷阱）
 ffmpeg -y -hide_banner -loglevel error \
   -f lavfi -i "color=c=0x101010:s=1920x1080:r=60:d=30" \
-  -f lavfi -i "sine=frequency=1000:sample_rate=48000:duration=30" \
+  -f lavfi -i "aevalsrc='0.6*sin(2*PI*1000*t)*lt(mod(t\,2)\,0.01)':s=48000:d=30" \
   -filter_complex "\
     [0:v]drawbox=x=0:y=0:w=1920:h=1080:color=white:t=fill:enable='eq(mod(n\,2)\,1)',\
          drawtext=text='F%{frame_num}':x=60:y=940:fontsize=72:fontcolor=lime:box=1:boxcolor=black@0.85,\
-         drawtext=text='T%{pts\:hms}':x=520:y=940:fontsize=72:fontcolor=cyan:box=1:boxcolor=black@0.85[v];\
-    [1:a]volume=volume='if(lt(mod(t\,2)\,0.01)\,1\,0)':eval=frame[a]" \
-  -map "[v]" -map "[a]" -c:v libx264 -preset veryfast -crf 16 -g 60 -pix_fmt yuv420p \
+         drawtext=text='T%{pts\:hms}':x=520:y=940:fontsize=72:fontcolor=cyan:box=1:boxcolor=black@0.85[v]" \
+  -map "[v]" -map 1:a -c:v libx264 -preset veryfast -crf 16 -g 60 -pix_fmt yuv420p \
   -c:a pcm_s16le -shortest AVSYNC_main_60fps.mp4
 
 # B. 帧号码条素材：6 位二进制码条，可程序化解出帧号（比 OCR 数字更稳）
@@ -176,15 +180,17 @@ ffmpeg -y -hide_banner -loglevel error \
   -c:a pcm_s16le MARKER_dual_800_1600.wav
 ```
 
+**已在本机踩到并复现的陷阱（务必写进脚本注释）**：
+用 `-af "volume=volume='if(lt(mod(t,2),0.01),1,0)':eval=frame"` 生成门控脉冲时，
+`eval=frame` 的包络是**按视频帧率量化**的（60fps → 16.7ms 一档，且不足一帧的门限可能被判为 0），
+实测 8 秒素材只出 2 个脉冲、间隔 2.005s/5.995s 交替——**素材本身就是错的**。
+改用 `aevalsrc` 在采样域门控后，实测脉冲严格落在 0/2/4/6/8s，间隔全为 2.000s。生成后必须自检。
+
 **素材自检方法**（必须做，否则测出来的是素材的问题）：
-- 视频：用 B 素材逐帧解码，断言帧号严格 `+1`（0..63 回绕）。本机 120 帧验证通过；
-  **陷阱**：解码脚本必须采样**每个码条方块的中心**（本素材方块中心在 `x=40+140k+50`、`y=60+50`），
-  采到方块之间的空隙会得到全 0 序列——这是采样几何错误，不是素材错误；
-- 音频：用 RMS 包络过阈值检测脉冲起点，断言相邻间隔 2000ms（A 素材）/500ms（C 素材）。
-  本机 60 个脉冲全部为 500.0ms 间隔；窗长越短定位越准（1/2/5ms 窗对同一已知位移的估计误差分别
-  为 ≤0.5 / ≤1.4 / ≤2.5ms）——**这是分析脚本的合成信号自检，不是设备测量结果**；
+- 视频：用 B 素材逐帧解码，断言帧号严格 `+1`（0..63 回绕）。本机 120 帧验证通过；**陷阱**：解码脚本必须采样**每个码条方块的中心**（本素材方块中心在 `x=40+140k+50`、`y=60+50`），采到方块之间的空隙会得到全 0 序列——这是采样几何错误，不是素材错误；
+- 音频：用 RMS 包络过阈值检测脉冲起点，断言相邻间隔 2000ms（A 素材）/500ms（C 素材）。本机 60 个脉冲全部为 500.0ms 间隔；窗长越短定位越准（1/2/5ms 窗对同一已知位移的估计误差分别为 ≤0.5 / ≤1.4 / ≤2.5ms）——**这是分析脚本的合成信号自检，不是设备测量结果**；
 - 视频闪光：本机验证过三档亮度（0/128/255）循环，可让高速相机/录屏更容易定位「哪一帧」；
-- **素材本身的时间基准必须先用 `ffprobe` 确认**（帧率、`nb_frames`、音频采样率、时长）。
+- **素材时间基准必须先用 `ffprobe` 确认**（帧率、`nb_frames`、音频采样率、时长）。
 
 ### 4.2 测量方法 A：双设备同录 + 互相关
 
@@ -206,7 +212,7 @@ ffmpeg -y -hide_banner -loglevel error \
 | 能测什么 | 单设备的音频输出链路延迟（软件时间戳 vs 真实出声时刻）；音频设备切换后的延迟变化 |
 | 精度 | **经验值 1–3ms**；**需本次实测确认** |
 | 局限 | 测不了视频；扬声器与录音设备距离必须固定 |
-| 已做的脚本自检 | 生成本素材后，用 RMS 包络 + Goertzel 判别，8 个脉冲的起点间隔均为 500.0ms、频率严格 800/1600 交替；把序列整体平移 137.4ms 后，脚本估出 137.0ms（误差 0.4ms）——**这只证明分析脚本可用，不构成任何设备测量结果** |
+| 已做的脚本自检 | 生成本素材后，用 RMS 包络 + Goertzel 判别，60 个脉冲的起点间隔均为 500.0ms、频率严格 800/1600 交替；把序列整体平移 137.4ms 后脚本估出 137.0ms（误差 0.4ms）——**这只证明分析脚本可用，不构成任何设备测量结果** |
 
 ### 4.4 测量方法 C：高速摄像拍两个屏幕
 
@@ -312,18 +318,22 @@ ffmpeg -y -hide_banner -loglevel error \
 
 ### 8.1 素材生成
 
-统一放 `scripts/gen_assets.sh`（本文 §4.1 三条命令的封装），输出到 `build/test-assets/`。
-要求：脚本幂等、可用 `ffprobe` 自检，生成后打印每个文件的时长/帧率/采样率。
+统一放 `scripts/gen_assets.sh`（本文 §4.1 三条命令的封装），输出到 `build/test-assets/`；要求脚本幂等、可用 `ffprobe` 自检，生成后打印每个文件的时长/帧率/采样率。
 
 ### 8.2 抓包与码率
 
 ```bash
-# 建议骨架（未在本仓库验证，仅示意）
+# 建议骨架（tshark 段已用本机合成 UDP 流验证；adb 段需真机，未验证）
 adb shell "tcpdump -i any -s 0 -w /data/local/tmp/media.pcap udp port 47811"  # 端口以实际 mediaPort 为准
 adb pull /data/local/tmp/media.pcap
+# 注意：ip.len 已含 IP(20)+UDP(8) 头，不要再 +28，否则每包多算 28 字节
 tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
-  | awk '{t=int($1); b[t]+=$2+28} END{for(k in b) print k, b[k]*8/1e6" Mbps"}'
+  | awk '{t=int($1); b[t]+=$2} END{for(k in b) print k, b[k]*8/1e6" Mbps"}'
 ```
+
+已在本机用 `tcpdump -i lo` 抓 60fps×1200B 合成 UDP 流验证过上述 `tshark`+`awk` 逻辑：
+读出的每秒字节数与注入的 `包数 × 1228B` 一致（约 0.59 Mbps / 60 包每秒）。
+**这是管线的算术自检，不是 LoCoView 的码率结果。**
 
 注意：抓包本身会改变时序（尤其低端机），**抓包测得的延迟不能当验收数据**，只用于码率与包长分布。
 
@@ -343,9 +353,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 ### 9.1 CI（每次提交）
 
-现有 `.github/workflows/pr-check.yml` 与 `build.yml` 已执行：
-`./gradlew test lint`、`:app:assembleDebug`、`:app:assembleRelease -PskipSigning=true`，
-并检查 `docs/TEST_PLAN.md` 等文档非空（本文件即该检查的目标）。
+现有 `.github/workflows/pr-check.yml` 与 `build.yml` 已执行：`./gradlew test lint`、`:app:assembleDebug`、`:app:assembleRelease -PskipSigning=true`，并检查 `docs/TEST_PLAN.md` 等文档非空（本文件即该检查的目标）。
 
 补充要求：
 - 新增业务类**必须**带单测，否则 PR 不合入（`CONTRIBUTING.md`「提交前」）；
@@ -375,7 +383,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 | # | 盲区 | 说明 |
 |---|---|---|
-| B1 | **端到端链路目前完全无法测** | `media/capture`、`media/encoder`、`media/decoder`、`media/renderer`、`sync/multi-device`、`core/diagnostics`、`feature/*` 均 **0 个 Kotlin 文件**；`app/MainActivity.kt` 只有一行 `Text("LoCoView")`。§3–§7 全部只能等 1B/1C/1D/1E 落地后执行 |
+| B1 | **端到端链路目前无法测** | 采集/编码/解码/渲染类正在并行落地（本文件写入时 `media/capture` 2 个、`media/encoder` 1 个、`media/decoder` 1 个、`media/renderer` 1 个 Kotlin 文件），但 `feature/*` 与 `core/diagnostics` 仍为 0，`app/MainActivity.kt` 只有一行 `Text("LoCoView")`，**没有可组装运行的链路**。§3–§7 只能等 1B–1E 落地后执行 |
 | B2 | 音画同步方法参数未定标 | 34.3cm≈1ms、1–3ms、1–5ms、±1 帧等均为 MiPlay 经验值，**需本次实测确认**；不同手机扬声器/麦克风频响差异会改变包络检测阈值 |
 | B3 | 蓝牙/HDMI 输出延迟无法软件测 | 只能在真机上用外部录音测（SYNC_ENGINE 盲区 S2）；每款耳机延迟不同，不能给通用结论 |
 | B4 | `AudioTrack.getTimestamp` 机型差异 | 部分低端机返回 `ERROR_INVALID_OPERATION`（SYNC_ENGINE 盲区 S1），此时音频时钟退化，音画偏差可能超验收 |
@@ -389,5 +397,4 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 | B12 | 测量工具本身未定标 | §4–§6 的脚本只做过**合成信号自检**（生成→解析一致），没有对真实设备做过已知偏差注入的校准实验 |
 | B13 | 旧版本兼容 | 房间协议目前无版本协商字段，多版本混连行为未定义、未测 |
 
-**结论**：当前能给出的可信结论只有 L1 单测层（4 文件 31 项，本地复跑通过）。
-其余全部「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
+**结论**：当前能给出的可信结论只有 L1 单测层（4 文件 31 项，本地复跑通过），其余全部「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。

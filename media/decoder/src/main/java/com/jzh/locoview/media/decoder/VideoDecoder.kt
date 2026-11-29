@@ -1,0 +1,188 @@
+package com.jzh.locoview.media.decoder
+
+import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
+import android.view.Surface
+import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.common.UserFacingException
+
+/**
+ * 硬件视频解码器封装。
+ *
+ * 关键点（来自 R02/R03 调研）：
+ * - **必须用 output Surface**，不要用 ByteBuffer 输出（否则要自己做 YUV→RGB，违背"禁止 CPU 像素拷贝"）；
+ * - 解码器输入是 Annex-B ES（带起始码），MediaCodec 两种格式都吃，
+ *   但如果编码端输出 AVCC（长度前缀），必须先转成 Annex-B——这里统一假设 Annex-B；
+ * - `queueInputBuffer` 的 `presentationTimeUs` 用我们自己的 `captureNanos/1000`，
+ *   **不要用编码器给的 PTS**（不可信，见 TECHNICAL_RESEARCH V26）；
+ * - 解码器有内部重排缓冲，`dequeueOutputBuffer` 出来的帧时间戳可能与输入不同——
+ *   这是解码器行为，我们靠 Surface 渲染时机控制，不依赖它。
+ */
+class VideoDecoder(
+    private val onOutputAvailable: (presentationTimeUs: Long) -> Unit,
+) {
+    private var codec: MediaCodec? = null
+    private var surface: Surface? = null
+    private var width = 0
+    private var height = 0
+    private var decodedFrames = 0L
+    private var errorCount = 0L
+
+    val isConfigured: Boolean get() = codec != null
+
+    /**
+     * 初始化解码器。
+     *
+     * @param mime 编码格式（video/avc 或 video/hevc）
+     * @param csd 解码器配置数据（SPS/PPS/VPS）。**必须提供**，否则部分设备无法解码。
+     */
+    fun configure(mime: String, width: Int, height: Int, csd: List<ByteArray>) {
+        release()
+        val safeW = maxOf(width, 16)
+        val safeH = maxOf(height, 16)
+        val name = findDecoder(mime, safeW, safeH)
+            ?: throw UserFacingException("设备不支持该视频格式的解码")
+        val fmt = MediaFormat.createVideoFormat(mime, safeW, safeH).apply {
+            if (csd.isNotEmpty()) {
+                runCatching {
+                    val key = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC)
+                        "csd-0" else "csd-0"
+                    setByteBuffer(key, java.nio.ByteBuffer.wrap(csd.first()))
+                    if (csd.size > 1) setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(csd[1]))
+                }
+            }
+            // 低延迟：允许解码器输出可丢弃的帧标记
+            runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+        }
+        val surfaceHolder = SurfaceProvider.current()
+            ?: throw UserFacingException("视频显示还没有准备好")
+        val c = try {
+            MediaCodec.createByCodecName(name)
+        } catch (t: Throwable) {
+            MediaCodec.createDecoderByType(mime)
+        }
+        c.configure(fmt, surfaceHolder, null, 0)
+        c.start()
+        codec = c
+        surface = surfaceHolder
+        this.width = safeW
+        this.height = safeH
+        decodedFrames = 0
+        L.i(TAG, "解码器就绪 $name ${safeW}x$safeH")
+    }
+
+    /**
+     * 送入一帧 ES 数据（阻塞直到送入成功或超时）。
+     * @param captureNanos 采集时刻（纳秒），会转成 µs 作为 PTS
+     */
+    fun submitFrame(data: ByteArray, captureNanos: Long, keyFrame: Boolean): Boolean {
+        val c = codec ?: return false
+        val idx = try {
+            c.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        } catch (t: Throwable) {
+            errorCount++
+            return false
+        }
+        if (idx < 0) return false
+        val buf = c.getInputBuffer(idx) ?: return false
+        buf.clear()
+        buf.put(data)
+        val ptsUs = captureNanos / 1_000
+        try {
+            c.queueInputBuffer(idx, 0, data.size, ptsUs, if (keyFrame) 0 else 0)
+        } catch (t: Throwable) {
+            L.w(TAG, "queueInputBuffer 失败: ${t.message}")
+            errorCount++
+            return false
+        }
+        drain()
+        return true
+    }
+
+    /** 排空解码器输出（驱动 Surface 渲染）。 */
+    fun drain() {
+        val c = codec ?: return
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val outIdx = try {
+                c.dequeueOutputBuffer(info, DRAIN_TIMEOUT_US)
+            } catch (t: Throwable) {
+                errorCount++
+                return
+            }
+            when {
+                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> return
+                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val fmt = c.outputFormat
+                    L.d(TAG, "输出格式变化: ${fmt.getString(MediaFormat.KEY_MIME)}")
+                }
+                outIdx >= 0 -> {
+                    // 关键：releaseOutputBuffer(true) 才会真正把帧送到 Surface
+                    val render = info.size > 0
+                    runCatching { c.releaseOutputBuffer(outIdx, render) }
+                    if (render) {
+                        decodedFrames++
+                        onOutputAvailable(info.presentationTimeUs)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 请求关键帧（仅解码器支持时有效）。 */
+    fun requestKeyFrame() {
+        val c = codec ?: return
+        runCatching {
+            val params = android.os.Bundle()
+            params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            c.setParameters(params)
+        }
+    }
+
+    /** 解码重建（严重失步/格式变化时）。 */
+    fun reset() {
+        val c = codec ?: return
+        runCatching { c.flush() }
+        errorCount++
+    }
+
+    fun release() {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        codec = null
+        L.d(TAG, "解码器已释放")
+    }
+
+    fun stats(): Stats = Stats(decodedFrames, errorCount, width, height)
+
+    data class Stats(val decodedFrames: Long, val errors: Long, val width: Int, val height: Int)
+
+    private fun findDecoder(mime: String, width: Int, height: Int): String? {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val candidates = list.codecInfos.filter { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals(mime, true) }
+        }
+        // 硬件优先（跳过 OMX.google / c2.android 软解）
+        return candidates.firstOrNull { !it.name.startsWith("OMX.google") && !it.name.startsWith("c2.android") }?.name
+            ?: candidates.firstOrNull()?.name
+    }
+
+    /**
+     * Surface 提供者：解码器需要输出到当前 UI 的 Surface。
+     * 用可替换的持有者而不是构造函数注入，因为 Surface 在配置/旋转时会变。
+     */
+    object SurfaceProvider {
+        private var current: Surface? = null
+        fun set(surface: Surface?) { current = surface }
+        fun current(): Surface? = current
+    }
+
+    private companion object {
+        const val TAG = "VideoDecoder"
+        const val INPUT_TIMEOUT_US = 10_000L
+        const val DRAIN_TIMEOUT_US = 0L
+    }
+}
