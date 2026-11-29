@@ -37,6 +37,7 @@ import com.jzh.locoview.feature.room.CreateRoomSheet
 import com.jzh.locoview.feature.room.JoinByIpDialog
 import com.jzh.locoview.feature.room.JoinPasswordDialog
 import com.jzh.locoview.feature.room.rememberJoinPasswordState
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import com.jzh.locoview.feature.room.MemberListSheet
@@ -166,6 +167,7 @@ private fun LoCoViewRoot() {
             if (p == null) {
                 androidx.compose.material3.CircularProgressIndicator()
             } else {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 HomeScreen(
                     profileEmoji = p.avatar,
                     profileNickname = p.nickname,
@@ -212,12 +214,39 @@ private fun LoCoViewRoot() {
                     },
                     onOpenSettings = { showDiagnostics = true },
                 )
+                // 错误提示：底部浮动横幅，可关闭。
+                // 为什么不占满屏：首页的主内容是房间列表，一条错误不该把它挤掉；
+                // 也不用 Toast（无法复制/无法停留，且与 Compose 状态不同步）。
                 joinError?.let { err ->
-                    androidx.compose.material3.Text(
-                        text = err,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                    )
+                    androidx.compose.material3.Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 96.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = { joinError = null },
+                            ) {
+                                androidx.compose.material3.Text(
+                                    "知道了",
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+                }
                 }
             }
 
