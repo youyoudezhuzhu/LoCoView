@@ -61,7 +61,7 @@ fun MemberListSheet(
     selfId: UserId?,
     isHost: Boolean,
     onKick: (Member) -> Unit,
-    onCloseRoom: (() -> Unit)?,
+    onCloseRoom: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,7 +91,7 @@ fun MemberListContent(
     selfId: UserId?,
     isHost: Boolean,
     onKick: (Member) -> Unit,
-    onCloseRoom: (() -> Unit)?,
+    onCloseRoom: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -117,7 +117,7 @@ fun MemberListContent(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f),
             )
-            if (onCloseRoom != null && isHost) {
+            if (isHost) {
                 TextButton(onClick = { confirmingClose = true }) {
                     Text(
                         text = stringResource(R.string.member_list_close_room),
@@ -203,7 +203,7 @@ fun MemberListContent(
     }
 
     // ---- 关房确认 ----
-    if (confirmingClose && onCloseRoom != null) {
+    if (confirmingClose) {
         AlertDialog(
             onDismissRequest = { confirmingClose = false },
             title = { Text(stringResource(R.string.member_list_close_room_confirm_title)) },
@@ -367,7 +367,7 @@ private fun MemberListMemberPreview() {
             selfId = UserId("u-me"),
             isHost = false,
             onKick = {},
-            onCloseRoom = null,
+            onCloseRoom = {},
             onDismiss = {},
         )
     }

@@ -1,8 +1,5 @@
 package com.jzh.locoview.feature.room
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -306,25 +302,6 @@ fun StepPill(index: Int, @StringRes labelRes: Int, modifier: Modifier = Modifier
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-/**
- * 复制文本到系统剪贴板。
- *
- * 为什么不用 Compose 的 `LocalClipboardManager`：它在新版本里已标记为待废弃
- * （异步 Clipboard 接口才是后续方向），而我们要的东西只是一次同步 setText，
- * 直接用平台 API 更稳，也不必跟着 Compose 的 API 迁移。
- *
- * 剪贴板属于"纯平台副作用"，没有业务语义，所以放在 UI 组件里自己处理，
- * 不像"加入房间"那样参数化出去。
- */
-@Composable
-fun rememberClipboardWriter(): (String) -> Unit {
-    val context = LocalContext.current
-    return { text ->
-        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        manager?.setPrimaryClip(ClipData.newPlainText("LoCoView", text))
     }
 }
 

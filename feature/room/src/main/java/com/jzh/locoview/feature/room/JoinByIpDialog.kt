@@ -83,7 +83,6 @@ fun rememberJoinByIpState(initialInput: String = ""): JoinByIpState =
 fun JoinByIpDialog(
     state: JoinByIpState,
     recentAddresses: List<RoomAddress>,
-    onInputChange: (String) -> Unit,
     onConnect: (RoomAddress) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -117,8 +116,8 @@ fun JoinByIpDialog(
                     value = state.input,
                     onValueChange = {
                         state.touched = true
-                        // 地址里不可能有换行；顺手挡掉粘贴进来的空白尾巴
-                        onInputChange(it.replace("\n", "").replace("\r", ""))
+                        // 地址里不可能有换行；顺手挡掉粘贴进来的换行符
+                        state.input = it.replace("\n", "").replace("\r", "")
                     },
                     label = { Text(stringResource(R.string.join_ip_label)) },
                     placeholder = { Text(stringResource(R.string.join_ip_placeholder)) },
@@ -183,7 +182,7 @@ fun JoinByIpDialog(
                                 onClick = {
                                     state.touched = false
                                     state.errorMessage = null
-                                    onInputChange(address.display)
+                                    state.input = address.display
                                 },
                                 label = { Text(address.display) },
                                 shape = RoundedCornerShape(10.dp),
@@ -242,7 +241,6 @@ private fun JoinByIpDialogPreview() {
         JoinByIpDialog(
             state = rememberJoinByIpState(initialInput = "192.168.1.20:8888"),
             recentAddresses = listOf(RoomAddress("192.168.1.20", 8888)),
-            onInputChange = {},
             onConnect = {},
             onDismiss = {},
         )
@@ -259,7 +257,6 @@ private fun JoinByIpDialogErrorPreview() {
         JoinByIpDialog(
             state = state,
             recentAddresses = emptyList(),
-            onInputChange = {},
             onConnect = {},
             onDismiss = {},
         )
