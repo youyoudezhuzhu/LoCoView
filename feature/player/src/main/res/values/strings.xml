@@ -32,7 +32,6 @@
     <string name="chat_mode_live">直播</string>
     <string name="chat_mode_danmaku">弹幕</string>
     <string name="chat_mode_off">纯净</string>
-    <string name="chat_mode_switch">留言显示方式</string>
     <string name="chat_input_hint">说点什么…</string>
     <string name="chat_send">发送</string>
     <string name="chat_empty_hint">还没有人留言</string>

@@ -1,18 +1,16 @@
 package com.jzh.locoview.feature.player
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -39,38 +37,41 @@ import com.jzh.locoview.sync.multidevice.SyncMode
 /**
  * 观影界面的可复用控件（docs/UI_DESIGN.md §5）。
  *
- * 为什么观影界面自己带一套控件色，而不是用 MaterialTheme 的 surface：
- * 1. 控件浮在**视频画面**上，画面亮度不可控，必须用固定深色蒙层 + 白色图标才有稳定对比度；
- * 2. 主题（`ui/Theme.kt`）在 app 模块里，feature 模块拿不到 `LocalCinematicColors`，
- *    所以在模块内收敛成 [PlayerChrome]，避免两个模块各写一份魔数。
+ * 为什么这套控件用自己的颜色而不是 MaterialTheme 的 surface：
+ * 1. 控件浮在**视频画面**上，画面亮度不可控；只有固定深色蒙层 + 浅色图标才能保证
+ *    在任何一帧画面上都有足够对比度（UI_DESIGN §8 要求 ≥4.5:1）。
+ * 2. 运行时主题 `ui/Theme.kt` 在 app 模块里，依赖方向是 app → feature，feature 反向
+ *    依赖会成环；所以观影浮层的固定色收敛成 [PlayerChrome]，只抄设计稿里必要的几个值。
  *
  * 所有控件只接受"值 + 回调"，不持有 Room / 解码器等业务对象，
- * 这样既能 @Preview，也能在没有 ViewModel 的情况下测点击行为。
+ * 这样既能 @Preview，也能在没有 ViewModel 时单独验证交互。
  */
 
-/** 观影浮层的固定配色（深色沉浸场景，不随主题变化）。 */
+/** 观影浮层的固定配色（深色沉浸场景，刻意不随浅色主题变化）。 */
 internal object PlayerChrome {
-    /** 面板底：黑色 60%（UI_DESIGN §5.2 明确要求 60% 半透明黑）。 */
+    /** 面板底：黑色 60%（UI_DESIGN §5.2 对直播浮层的明确要求）。 */
     val scrim: Color = Color(0x99000000)
 
-    /** 单个图标按钮的底：更淡一点，避免连成一片色块。 */
+    /** 单个图标按钮的底：更淡，避免一排按钮连成一块死黑色。 */
     val buttonScrim: Color = Color(0x66000000)
 
     /** 蒙层上的主文字。 */
     val onScrim: Color = Color(0xFFE6E8EB)
 
-    /** 蒙层上的次要文字（昵称、提示）。 */
-    val secondaryOnScrim: Color = Color(0xB3E6E8EB)
+    /** 蒙层上的次要文字（昵称、提示）。62% 白，压在 60% 黑上仍 ≥4.5:1。 */
+    val secondaryOnScrim: Color = Color(0x9EE6E8EB)
 }
 
-/** 图标按钮的触控目标（UI_DESIGN §8：≥48dp）。 */
+/** 触控目标 48dp（UI_DESIGN §8：所有图标按钮 ≥48dp）。 */
 internal val PlayerTouchTarget = 48.dp
 
 /**
- * 圆形图标按钮：48dp 触控目标 + 40dp 视觉圆形底。
+ * 圆形图标按钮。
  *
- * 为什么视觉比触控小：满屏 8 个控件如果都用 48dp 的实心圆，会在画面上糊成一条黑边；
- * 视觉收紧、热区保持 48dp，兼顾美观与可点性。
+ * 为什么"视觉 40dp、热区 48dp"：横屏里一排 5 个控件如果都用实心大圆，
+ * 会在画面上糊成一条黑边；收敛视觉、保留热区，兼顾观感与可点性。
+ * [highlighted] 用于"当前已开启"的状态（静音中、全屏中），用主题强调色表达，
+ * 而不是靠换图标——换图标会让用户以为点了别的功能。
  */
 @Composable
 fun PlayerIconButton(
@@ -88,7 +89,6 @@ fun PlayerIconButton(
         modifier = modifier.size(PlayerTouchTarget),
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = if (highlighted) {
-                // 高亮态用主题强调色（爆米花橙），但压低饱和度叠在蒙层上，不刺眼。
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
             } else {
                 PlayerChrome.buttonScrim
@@ -97,15 +97,21 @@ fun PlayerIconButton(
             disabledContentColor = PlayerChrome.secondaryOnScrim,
         ),
     ) {
-        Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(20.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
 /**
- * 音量滑杆 + 静音。
+ * 音量滑杆 + 静音按钮（横向）。
  *
- * 用横向滑杆而不是竖向：竖向滑杆在横屏里会和右侧动作栏抢同一块空间，
- * 而且长条热区容易和"点击画面呼出控制层"手势打架。
+ * 为什么用横向而不是竖向：横屏里竖向滑杆会和右侧竖排的动作栏抢同一块垂直空间，
+ * 而且长条热区容易和"点击画面呼出控制层"的手势打架。
+ * 静音态下把滑杆值显示为 0，但**不回写** volume——取消静音要能恢复原音量，
+ * 那个记忆在上层，UI 只反映当前值。
  */
 @Composable
 fun PlayerVolumeControl(
@@ -118,24 +124,27 @@ fun PlayerVolumeControl(
     Row(
         modifier = modifier
             .background(PlayerChrome.scrim, RoundedCornerShape(24.dp))
-            .width(200.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onToggleMute, modifier = Modifier.size(PlayerTouchTarget)) {
             Icon(
-                imageVector = if (muted || volume <= 0f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                imageVector = if (muted || volume <= 0f) {
+                    Icons.AutoMirrored.Rounded.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Rounded.VolumeUp
+                },
                 contentDescription = stringResource(
-                    if (muted) R.string.player_unmute else R.string.player_mute
+                    if (muted) R.string.player_unmute else R.string.player_mute,
                 ),
                 tint = PlayerChrome.onScrim,
                 modifier = Modifier.size(20.dp),
             )
         }
         Slider(
-            // 静音时滑杆停在 0，松开静音后恢复原音量由上层负责，UI 只反映当前值。
             value = if (muted) 0f else volume,
             onValueChange = onVolumeChange,
-            modifier = Modifier.width(140.dp),
+            modifier = Modifier.width(120.dp),
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.primary,
                 activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -146,10 +155,11 @@ fun PlayerVolumeControl(
 }
 
 /**
- * 留言模式三档切换（直播 / 弹幕 / 纯净）。
+ * 留言三档切换（直播 / 弹幕 / 纯净，PRODUCT_REQUIREMENTS §7）。
  *
- * 用 SegmentedButton 而不是三个独立按钮：三种模式是**互斥状态**，
- * 分段控件天然表达"当前处于哪一个"，不需要额外的选中态说明文字。
+ * 用 SegmentedButton 而不是三个独立开关：三种模式**互斥**，
+ * 分段控件天然表达"当前是哪一个"，不需要额外加一行文字解释状态。
+ * 顺序固定为 LIVE → DANMAKU → OFF（与枚举一致），避免每次刷新后位置变化导致误点。
  */
 @Composable
 fun MessageModeSwitcher(
@@ -182,8 +192,14 @@ fun MessageModeSwitcher(
     }
 }
 
-/** 菜单项。[label] 由调用方用 stringResource 解析好，这里不依赖 @Composable 上下文。 */
+/**
+ * 菜单项。
+ *
+ * [label] 由调用方用 `stringResource` 解析好再传进来 —— 这样 [PlayerOptionMenu]
+ * 本身不依赖 Composable 上下文即可组合，也避免了在数据类里塞 @StringRes 再到处解析。
+ */
 data class PlayerMenuOption(
+    /** 稳定标识（用枚举 name），回调只传 key，避免把枚举类型硬编码进控件。 */
     val key: String,
     val label: String,
     val selected: Boolean,
@@ -192,8 +208,9 @@ data class PlayerMenuOption(
 /**
  * 通用下拉菜单（画面比例、同步模式共用）。
  *
- * 为什么不用 ExposedDropdownMenuBox：这里没有输入框，只有一个图标按钮当锚点；
- * 普通 DropdownMenu 更轻，也不会引入多余的 TextField 语义。
+ * 为什么不用 ExposedDropdownMenuBox：这里没有输入框，锚点只是一个图标按钮；
+ * 普通 DropdownMenu 更轻，也不会给按钮引入 TextField 的语义。
+ * 左侧留一个 18dp 的勾选位：不选中时也占位，菜单项标题才不会左右跳动。
  */
 @Composable
 fun PlayerOptionMenu(
@@ -233,7 +250,7 @@ fun messageModeLabel(mode: MessageDisplayMode): String = stringResource(
         MessageDisplayMode.LIVE -> R.string.chat_mode_live
         MessageDisplayMode.DANMAKU -> R.string.chat_mode_danmaku
         MessageDisplayMode.OFF -> R.string.chat_mode_off
-    }
+    },
 )
 
 /** 画面比例的可本地化名称。 */
@@ -243,7 +260,7 @@ fun aspectRatioLabel(mode: AspectRatioMode): String = stringResource(
         AspectRatioMode.ORIGINAL -> R.string.player_aspect_original
         AspectRatioMode.FIT -> R.string.player_aspect_fit
         AspectRatioMode.FILL -> R.string.player_aspect_fill
-    }
+    },
 )
 
 /** 同步模式的可本地化名称。 */
@@ -253,15 +270,13 @@ fun syncModeLabel(mode: SyncMode): String = stringResource(
         SyncMode.REALTIME -> R.string.player_sync_realtime
         SyncMode.SYNC -> R.string.player_sync_sync
         SyncMode.STABLE -> R.string.player_sync_stable
-    }
+    },
 )
 
-/** 分隔点：设计稿用「·」连接"在线人数 / 实际画质"，不是可翻译文案。 */
-internal const val SEPARATOR_DOT = "·"
-
-/** 供上层与预览共用的空占位，避免各调用点重复写 `{}`。 */
-@Composable
-internal fun EmptySpacer(width: Int = 0) = Spacer(Modifier.width(width.dp))
-
-/** 三分段控件的间距常量，供横屏紧凑排列时复用。 */
-internal val SegmentedRowSpacing = Arrangement.spacedBy(6.dp)
+/**
+ * 顶部信息行里的分隔点「·」。
+ *
+ * 不做成 string 资源：它是排版符号而非可翻译文案，
+ * 放进 strings.xml 只会让译文多出一堆没人改的条目。
+ */
+internal const val PLAYER_META_SEPARATOR = "·"

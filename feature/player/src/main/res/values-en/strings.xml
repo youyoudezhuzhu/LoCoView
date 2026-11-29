@@ -28,7 +28,6 @@
     <string name="chat_mode_live">Live</string>
     <string name="chat_mode_danmaku">Danmaku</string>
     <string name="chat_mode_off">Clean</string>
-    <string name="chat_mode_switch">Message display</string>
     <string name="chat_input_hint">Say something…</string>
     <string name="chat_send">Send</string>
     <string name="chat_empty_hint">No messages yet</string>
