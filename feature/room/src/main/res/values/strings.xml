@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  房间模块（创建房间 / 房间等待 / 成员列表 / 手动 IP 加入）的全部用户可见文本。
+  约定（docs/UI_DESIGN.md §7）：这里不出现硬编码中文字符串，英文版在 values-en/。
+  带占位符的字符串一律带位置序号（%1$s / %1$d），允许译者调换顺序。
+-->
+<resources>
+
+    <!-- 通用 -->
+    <string name="common_cancel">取消</string>
+    <string name="common_done">完成</string>
+    <string name="common_copied">已复制</string>
+    <string name="common_you">你</string>
+
+    <!-- 创建房间 -->
+    <string name="create_room_title">创建房间</string>
+    <string name="create_room_subtitle">房间建在这台手机上，同一个 Wi-Fi 下的朋友就能发现它。</string>
+    <string name="create_room_name_label">房间名称</string>
+    <string name="create_room_name_hint">例如：周末观影</string>
+    <string name="create_room_name_counter">%1$d/%2$d</string>
+    <string name="create_room_use_password">设置房间密码</string>
+    <string name="create_room_use_password_hint">不需要密码时，同一 Wi-Fi 下谁都能进</string>
+    <string name="create_room_password_label">房间密码</string>
+    <string name="create_room_password_hint">4–32 位，越短越好记</string>
+    <string name="create_room_password_show">显示密码</string>
+    <string name="create_room_password_hide">隐藏密码</string>
+    <string name="create_room_password_too_short">密码至少 %1$d 位</string>
+    <string name="create_room_password_too_long">密码最多 %1$d 位</string>
+    <string name="create_room_password_control">密码不能包含控制字符</string>
+    <string name="create_room_max_members">人数上限</string>
+    <string name="create_room_max_members_value">最多 %1$d 人</string>
+    <string name="create_room_max_members_hint">1 人表示只有你自己；之后随时可以在房间里邀请</string>
+    <string name="create_room_action">创建房间</string>
+    <string name="create_room_action_creating">正在创建…</string>
+    <string name="create_room_failed">创建失败：%1$s</string>
+    <!-- 默认房间名：随机抽一个，避免每个人都叫「我的房间」 -->
+    <string-array name="create_room_default_names">
+        <item>周末观影</item>
+        <item>一起看个片</item>
+        <item>深夜放映室</item>
+        <item>沙发电影院</item>
+        <item>随便看看</item>
+        <item>午休剧场</item>
+        <item>今晚不睡</item>
+        <item>客厅影院</item>
+    </string-array>
+
+    <!-- 房间等待：顶部与成员 -->
+    <string name="room_waiting_host_line">房主 %1$s</string>
+    <string name="room_waiting_members_count">%1$d/%2$d 人</string>
+    <string name="room_waiting_room_id">房间号 %1$s</string>
+    <string name="room_waiting_password_room">密码房间</string>
+    <string name="room_waiting_copy_room_id">复制房间号</string>
+    <string name="room_waiting_reconnecting">网络不稳定，正在重连…</string>
+    <string name="room_waiting_members_section">成员</string>
+    <string name="room_waiting_members_all">全部</string>
+    <string name="room_waiting_role_host">房主</string>
+    <string name="room_waiting_role_sharer">共享者</string>
+    <string name="room_waiting_watching">观看中</string>
+
+    <!-- 房间等待：未共享时的引导卡（需求明确禁止大片空白播放器区域） -->
+    <string name="sharing_empty_title">还没有人共享屏幕</string>
+    <string name="sharing_empty_body">有人共享后，房间里的人就能一起看同一部片子。画面只走局域网，不会上传。</string>
+    <string name="sharing_empty_step_1">申请共享</string>
+    <string name="sharing_empty_step_2">房主同意</string>
+    <string name="sharing_empty_step_3">一起开看</string>
+    <string name="sharing_empty_request">申请共享</string>
+    <string name="sharing_empty_requested">已申请，等房主同意</string>
+    <string name="sharing_empty_pending_other">已有成员在等房主审批，稍等一下</string>
+    <string name="sharing_empty_you_are_sharer_title">你是本房间的共享者</string>
+    <string name="sharing_empty_you_are_sharer_body">房主已经同意了，点下面的按钮把屏幕共享给大家。</string>
+    <string name="sharing_empty_start_sharing">开始共享屏幕</string>
+
+    <!-- 房间等待：已共享 -->
+    <string name="sharing_active_by">%1$s 正在共享屏幕</string>
+    <string name="sharing_active_quality">画质 %1$s</string>
+    <string name="sharing_active_resolution">%1$d × %2$d</string>
+    <string name="sharing_active_fps">%1$d FPS</string>
+    <string name="sharing_active_bitrate">%1$.1f Mbps</string>
+    <string name="sharing_active_audio">系统音频 %1$.1f kHz</string>
+    <string name="sharing_active_no_audio">无音频</string>
+    <string name="sharing_active_watch">开始观看</string>
+    <string name="sharing_active_stop">停止共享</string>
+    <string name="sharing_active_preparing">正在准备…</string>
+
+    <!-- 共享申请横幅（房主视角） -->
+    <string name="sharing_request_banner">%1$s 申请共享</string>
+    <string name="sharing_request_banner_self">你申请了共享，确认后就能开始</string>
+    <string name="sharing_request_accept">同意</string>
+    <string name="sharing_request_decline">拒绝</string>
+
+    <!-- 聊天 -->
+    <string name="room_chat_section">聊天</string>
+    <string name="room_chat_hint">消息只在房间里临时保留，离开即清空</string>
+    <string name="room_chat_empty">还没有人说话，打个招呼吧</string>
+    <string name="room_chat_input_hint">说点什么…</string>
+    <string name="room_chat_send">发送</string>
+    <string name="room_chat_quick_reaction">快捷回应</string>
+
+    <!-- 底部操作 -->
+    <string name="room_action_invite">邀请成员</string>
+    <string name="room_action_manage">房间管理</string>
+    <string name="room_action_leave">离开房间</string>
+    <string name="room_leave_confirm_title">离开房间？</string>
+    <string name="room_leave_confirm_body">聊天记录不会保存，重新加入后看不到之前的内容。</string>
+
+    <!-- 邀请弹层（二维码占位） -->
+    <string name="room_invite_title">邀请成员</string>
+    <string name="room_invite_body">让对方在首页点「输入 IP 加入」，或者扫下面的二维码。</string>
+    <string name="room_invite_room_id">房间号 %1$s</string>
+    <string name="room_invite_address">地址 %1$s</string>
+    <string name="room_invite_address_unknown">地址：等待网络就绪</string>
+    <string name="room_invite_qr_placeholder">二维码占位</string>
+    <string name="room_invite_qr_note">二维码入口还在做；现在优先用局域网自动发现，找不到再手动输地址。</string>
+    <string name="room_invite_copy">复制地址</string>
+
+    <!-- 成员列表弹层 -->
+    <string name="member_list_title">成员 %1$d/%2$d</string>
+    <string name="member_list_kick">移出房间</string>
+    <string name="member_list_kick_confirm_title">把 %1$s 移出房间？</string>
+    <string name="member_list_kick_confirm_body">对方会立即断开，房间没满时可以重新加入。</string>
+    <string name="member_list_close_room">关闭房间</string>
+    <string name="member_list_close_room_confirm_title">关闭房间？</string>
+    <string name="member_list_close_room_confirm_body">所有成员都会被断开，这个房间号立即失效。</string>
+    <string name="member_list_host_only_note">只有房主可以移除成员或关闭房间。</string>
+    <string name="member_list_watching">观看中</string>
+    <string name="member_list_not_watching">未观看</string>
+
+    <!-- 手动 IP 加入 -->
+    <string name="join_ip_title">输入 IP 加入</string>
+    <string name="join_ip_hint">填房主屏幕上显示的那串地址，例如 192.168.1.20:8888。</string>
+    <string name="join_ip_label">地址</string>
+    <string name="join_ip_placeholder">192.168.1.20:8888</string>
+    <string name="join_ip_ipv6_note">IPv6 要加方括号：[fe80::1]:8888</string>
+    <string name="join_ip_error_missing_port">缺少端口，格式是 IP:端口</string>
+    <string name="join_ip_error_bad_port">端口应在 1–65535 之间</string>
+    <string name="join_ip_error_bad_ipv6">IPv6 地址必须写进方括号里</string>
+    <string name="join_ip_error_empty_host">地址不能为空</string>
+    <string name="join_ip_recent">最近加入</string>
+    <string name="join_ip_connect">连接</string>
+    <string name="join_ip_connecting">连接中…</string>
+
+</resources>

@@ -82,25 +82,28 @@ object VideoEncoderConfig {
 
         // 按编码器能力裁剪
         val vc = info.getCapabilitiesForType(mime).videoCapabilities
-        val maxW = vc.supportedWidths.upper
-        val maxH = vc.supportedHeights.upper
+        val maxW: Int = runCatching { vc.supportedWidths.upper.toInt() }.getOrNull() ?: 4096
+        val maxH: Int = runCatching { vc.supportedHeights.upper.toInt() }.getOrNull() ?: 4096
         if (width > maxW || height > maxH) {
             val scale = minOf(maxW.toDouble() / width, maxH.toDouble() / height)
             width = ((width * scale).toInt() / 2) * 2
             height = ((height * scale).toInt() / 2) * 2
             adjustments += "超出编码器上限，已降到 ${width}x$height"
         }
-        val maxRate = vc.achievableFrameRates?.upper ?: 60
+        // 公开 API 只有 getAchievableFrameRatesFor(w, h)，返回 Range<Integer>?；
+        // 部分设备/尺寸上返回 null，拿不到就按 60 保守处理（编码器自己会裁剪）
+        val maxRate: Int = achievableFps(vc, width, height)
         if (fps > maxRate) {
             adjustments += "帧率从 $fps 降到 $maxRate"
             fps = maxRate
         }
-        val brRange = vc.bitrateRange
-        if (bitrate > brRange.upper) {
-            adjustments += "码率从 $bitrate 降到 ${brRange.upper}"
-            bitrate = brRange.upper
+        val brLower: Int = runCatching { vc.bitrateRange.lower.toInt() }.getOrNull() ?: 1_000_000
+        val brUpper: Int = runCatching { vc.bitrateRange.upper.toInt() }.getOrNull() ?: 50_000_000
+        if (bitrate > brUpper) {
+            adjustments += "码率从 $bitrate 降到 $brUpper"
+            bitrate = brUpper
         }
-        if (bitrate < brRange.lower) bitrate = brRange.lower
+        if (bitrate < brLower) bitrate = brLower
 
         return Negotiated(
             mime = mime,
@@ -177,10 +180,23 @@ object VideoEncoderConfig {
                 } else {
                     val vc = runCatching { info.getCapabilitiesForType(mime).videoCapabilities }.getOrNull()
                     out += "$label: ${info.name} " +
-                        "(${vc?.supportedWidths?.upper?.toString() ?: "?"}x${vc?.supportedHeights?.upper ?: "?"}" +
-                        " @${vc?.achievableFrameRates?.upper ?: "?"}fps)"
+                        "(${runCatching { vc?.supportedWidths?.upper?.toInt() }.getOrNull() ?: "?"}x" +
+                        "${runCatching { vc?.supportedHeights?.upper?.toInt() }.getOrNull() ?: "?"}" +
+                        " @${vc?.let { achievableFps(it, 1920, 1080) } ?: "?"}fps)"
                 }
             }
         return out
     }
+    /**
+     * 取该编码器在某尺寸下可达的最大帧率。
+     *
+     * 为什么单独包一层：`VideoCapabilities.getAchievableFrameRatesFor` 的返回类型
+     * 是平台泛型 `Range<Integer>?`，Kotlin 侧 `upper` 被推断成 `Number & Comparable<*>`，
+     * 直接赋值给 Int 会编译失败。这里显式 `toInt()` 并兜底 60。
+     */
+    private fun achievableFps(vc: MediaCodecInfo.VideoCapabilities, width: Int, height: Int): Int =
+        runCatching {
+            vc.getAchievableFrameRatesFor(width, height)?.upper?.toInt()
+        }.getOrNull() ?: 60
+
 }
