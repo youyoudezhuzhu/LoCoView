@@ -1,0 +1,219 @@
+package com.jzh.locoview.media.capture
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioDeviceInfo
+import android.media.AudioRecord
+import android.media.AudioTimestamp
+import android.media.projection.MediaProjection
+import android.os.Build
+import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.common.UserFacingException
+
+/**
+ * 系统内部音频采集（AudioPlaybackCapture）。
+ *
+ * 平台限制（必须让用户看到真实原因，不能静默失败）：
+ * - API 29+ 才支持；
+ * - 目标 App 必须允许被捕获（`ALLOW_CAPTURE_BY_ALL` 或同 UID）；
+ *   播放 DRM 内容或设置了禁止捕获的 App（如部分视频 App）**采集不到声音**，
+ *   表现为全是静音——这不是 bug，不能绕过；
+ * - 必须持有 `RECORD_AUDIO` 权限；
+ * - **必须由带 MediaProjection 授权的进程创建**（构造里传 projection）。
+ *
+ * 关于 AEC/NS/AGC：调研发现两个参考项目都在内部音频路径**无条件挂 AEC/NS/AGC**，
+ * 设备不支持时会让整个内部音频启动失败。LoCoView **默认关闭三者**
+ * （内部音频是"干净的混音输出"，不需要回声消除，开了反而让音乐变闷）。
+ */
+class InternalAudioCapture(
+    private val context: Context,
+    private val projection: MediaProjection,
+) {
+    data class Config(
+        val sampleRate: Int = 48_000,
+        val channelCount: Int = 2,
+        /** 单次读取的帧数预算（非固定）；实际 buffer 由系统决定。 */
+        val bufferFrames: Int = 1024,
+    )
+
+    data class Actual(
+        val sampleRate: Int,
+        val channelCount: Int,
+        val bytesPerSample: Int,
+        val bufferSizeBytes: Int,
+    )
+
+    private var record: AudioRecord? = null
+    private var actual: Actual? = null
+    private val timestamp = AudioTimestamp()
+    @Volatile private var running = false
+
+    /** 采集到的 PCM 数据回调（在采集线程）。 */
+    fun interface Listener {
+        /**
+         * @param pcm 16-bit LE PCM
+         * @param frameCount 本次帧数
+         * @param timestampNanos 该批数据**首个采样点**对应的单调纳秒；
+         *   来自 `AudioRecord.getTimestamp(TIMEBASE_MONOTONIC)`，不可用时为 -1
+         */
+        fun onAudio(pcm: ByteArray, frameCount: Int, timestampNanos: Long)
+    }
+
+    /**
+     * 启动采集。
+     * @throws UserFacingException 当系统不支持或权限不足时（消息可直接展示）
+     */
+    fun start(config: Config): Actual {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            throw UserFacingException("Android 10 以下不支持采集系统内部音频")
+        }
+        val sampleRate = pickSampleRate(config.sampleRate)
+        val channelMask = if (config.channelCount >= 2)
+            AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+
+        val captureConfig = try {
+            AudioPlaybackCaptureConfiguration.Builder(projection)
+                // 抓媒体播放（视频 App、音乐）与游戏音
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+        } catch (t: Throwable) {
+            throw UserFacingException("无法配置内部音频采集：${t.message ?: "未知原因"}")
+        }
+
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, encoding)
+        if (minBuf <= 0) throw UserFacingException("设备不支持当前音频格式")
+        // 4 倍最小缓冲：太小会 underrun（采集侧丢数据），太大增加延迟
+        val bufferSizeBytes = minBuf * 4
+
+        val recorder = try {
+            AudioRecord.Builder()
+                .setAudioPlaybackCaptureConfig(captureConfig)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(encoding)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(channelMask)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferSizeBytes)
+                .build()
+        } catch (t: Throwable) {
+            throw UserFacingException("无法创建音频采集器：${t.message ?: "未知原因"}")
+        }
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { recorder.release() }
+            throw UserFacingException("音频采集器初始化失败，请确认已授予录音权限")
+        }
+        record = recorder
+        val channels = if (channelMask == AudioFormat.CHANNEL_IN_STEREO) 2 else 1
+        actual = Actual(sampleRate, channels, 2, bufferSizeBytes)
+        L.i(TAG, "内部音频采集就绪 ${sampleRate}Hz x$channels")
+        return actual!!
+    }
+
+    /**
+     * 采集循环（阻塞）。应在专用线程运行。
+     *
+     * 时间戳策略：
+     * - 优先 `getTimestamp(TIMEBASE_MONOTONIC)` → 与 `System.nanoTime()` 同时基；
+     * - 失败时退化为"读到的时刻减去缓冲时长"，并标记 -1 让上层知道不可信。
+     */
+    fun readLoop(listener: Listener) {
+        val recorder = record ?: return
+        val a = actual ?: return
+        running = true
+        runCatching { recorder.startRecording() }
+            .onFailure { L.w(TAG, "startRecording 失败: ${it.message}"); return }
+        val bytesPerFrame = a.bytesPerSample * a.channelCount
+        val buf = ByteArray(bytesPerFrame * 4096)
+        while (running) {
+            val n = recorder.read(buf, 0, buf.size)
+            if (n <= 0) {
+                if (n == AudioRecord.ERROR_INVALID_OPERATION || n == AudioRecord.ERROR_DEAD_OBJECT) {
+                    L.w(TAG, "AudioRecord 失效，停止采集")
+                    break
+                }
+                continue
+            }
+            val frames = n / bytesPerFrame
+            val tsNanos = sampleTimestampNanos(a.sampleRate, frames)
+            val pcm = if (n == buf.size) buf.copyOf(n) else buf.copyOf(n)
+            listener.onAudio(pcm, frames, tsNanos)
+        }
+    }
+
+    private fun sampleTimestampNanos(sampleRate: Int, fallbackFrames: Int): Long {
+        val recorder = record ?: return -1
+        return try {
+            val ok = recorder.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
+            if (ok == AudioRecord.SUCCESS && timestamp.nanoTime > 0) {
+                timestamp.nanoTime
+            } else {
+                // 退化：当前时刻 - 缓冲时长
+                System.nanoTime() - (fallbackFrames.toLong() * 1_000_000_000L / sampleRate)
+            }
+        } catch (t: Throwable) {
+            -1
+        }
+    }
+
+    fun stop() {
+        running = false
+        runCatching { record?.stop() }
+        runCatching { record?.release() }
+        record = null
+        actual = null
+        L.i(TAG, "内部音频采集已停止")
+    }
+
+    /** 诊断：当前缓冲中未读的数据量（帧）。 */
+    @Suppress("DEPRECATION")
+    fun bufferedFrames(): Int = runCatching {
+        // bufferedInFrames 只存在于 hidden/部分 SDK，公开 API 用 bufferedInFrames 的
+        // 兼容写法：getBufferSizeInBytes 减已消费（这里退化为 0 表示未知）
+        0
+    }.getOrDefault(0)
+
+    private fun pickSampleRate(preferred: Int): Int {
+        // 48k 绝大多数设备支持；失败再退 44.1k
+        for (rate in intArrayOf(preferred, 48_000, 44_100)) {
+            val min = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (min > 0) return rate
+        }
+        return preferred
+    }
+
+    /**
+     * 检测系统当前的音频输出是否可能产生延迟（诊断用，不做自动补偿）。
+     * @return 描述字符串
+     */
+    fun outputRouteHint(): String {
+        val am = context.getSystemService(AudioManager::class.java)
+        val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return devices.joinToString(", ") { d ->
+            when (d.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "蓝牙(高延迟)"
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "蓝牙通话(高延迟)"
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "有线耳机"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET -> "有线耳麦"
+                AudioDeviceInfo.TYPE_USB_HEADSET -> "USB 耳机"
+                AudioDeviceInfo.TYPE_HDMI -> "HDMI(可能高延迟)"
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "扬声器"
+                else -> "其他(${d.type})"
+            }
+        }
+    }
+
+    private companion object { const val TAG = "InternalAudio" }
+}

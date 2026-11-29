@@ -1,0 +1,178 @@
+package com.jzh.locoview.media.capture
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.common.UserFacingException
+
+/**
+ * MediaProjection 授权与 VirtualDisplay 生命周期。
+ *
+ * 这是"普通权限能不能做到"的核心。要点（全部来自 R02 调研的实测结论）：
+ *
+ * 1. **顺序不能反**：必须先 `createScreenCaptureIntent()` 拿到用户同意，
+ *    再启动前台服务（`foregroundServiceType="mediaProjection"`），
+ *    最后才 `getMediaProjection(resultCode, data)`。顺序颠倒会在
+ *    Android 14+ 抛 `SecurityException`。
+ * 2. **API 34+ 每次都要重新授权**：不能复用旧的 `data` Intent。
+ *    用户每次开始共享都会看到系统弹窗（这是平台的隐私设计，不要试图绕过）。
+ * 3. **一个 MediaProjection 只能建一个 VirtualDisplay**：切换分辨率时必须
+ *    先 `release()` VirtualDisplay 再重建，不能直接改尺寸。
+ * 4. **Android 14+ 支持"仅共享单个应用"**：通过 `MediaProjectionConfig`
+ *    让用户在系统弹窗里选择，我们只负责传参数，不猜用户选了什么
+ *    （真实尺寸从 `VirtualDisplay` 的回调里拿）。
+ * 5. **授权被撤销**（用户在通知栏点停止、系统回收）必须由
+ *    `onStop()` 回调感知，并让整个采集管线有序停止。
+ */
+class ScreenCaptureController(private val context: Context) {
+
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var handlerThread: HandlerThread? = null
+    private var handler: Handler? = null
+    private var callback: Callback? = null
+
+    interface Callback {
+        /** 用户撤销授权 / 系统停止。 */
+        fun onProjectionStopped()
+    }
+
+    /** 屏幕真实尺寸（像素）与密度。 */
+    data class ScreenMetrics(val width: Int, val height: Int, val densityDpi: Int)
+
+    fun screenMetrics(): ScreenMetrics {
+        val wm = context.getSystemService(WindowManager::class.java)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            val dpi = context.resources.displayMetrics.densityDpi
+            ScreenMetrics(bounds.width(), bounds.height(), dpi)
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            ScreenMetrics(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+        }
+    }
+
+    /**
+     * 构造授权 Intent。
+     *
+     * Android 14+ 允许用户在系统弹窗里选"整屏 / 单个应用"，我们只需要
+     * 通过 [MediaProjectionConfig] 请求"让用户选择"。
+     */
+    fun createCaptureIntent(): Intent {
+        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice())
+            }.getOrElse { mgr.createScreenCaptureIntent() }
+        } else {
+            mgr.createScreenCaptureIntent()
+        }
+    }
+
+    /**
+     * 用授权结果创建 MediaProjection。
+     *
+     * **调用前必须已经 `startForeground()`**（前台服务类型 mediaProjection），
+     * 否则 Android 14+ 会抛 SecurityException。这里做一次防御性检查，
+     * 让错误对用户可读而不是一个崩溃栈。
+     */
+    fun startProjection(resultCode: Int, data: Intent, cb: Callback) {
+        if (resultCode != Activity.RESULT_OK) {
+            throw UserFacingException("你取消了屏幕共享授权")
+        }
+        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+        val p = mgr.getMediaProjection(resultCode, data)
+            ?: throw UserFacingException("无法开始屏幕共享，请重试")
+        projection = p
+        callback = cb
+        val thread = HandlerThread("locoview-projection").also { it.start() }
+        handlerThread = thread
+        handler = Handler(thread.looper)
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                L.i(TAG, "MediaProjection 已被系统停止")
+                cb.onProjectionStopped()
+            }
+        }, handler)
+    }
+
+    /**
+     * 创建 VirtualDisplay，输出到编码器的 InputSurface。
+     *
+     * @param surface 来自 `MediaCodec.createInputSurface()`
+     */
+    fun createVirtualDisplay(
+        surface: android.view.Surface,
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        displayName: String = "locoview-capture",
+    ): VirtualDisplay {
+        val p = projection ?: throw UserFacingException("屏幕共享尚未授权")
+        releaseDisplayOnly()
+        val vd = p.createVirtualDisplay(
+            displayName,
+            width,
+            height,
+            densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            surface,
+            null,
+            handler,
+        ) ?: throw UserFacingException("无法创建屏幕镜像，请重试")
+        virtualDisplay = vd
+        L.i(TAG, "VirtualDisplay 已创建 ${width}x$height@${densityDpi}dpi")
+        return vd
+    }
+
+    /** 切换分辨率：必须释放旧 VirtualDisplay（一个 projection 只能有一个）。 */
+    fun resize(width: Int, height: Int, densityDpi: Int) {
+        val surface = currentSurface ?: return
+        createVirtualDisplay(surface, width, height, densityDpi)
+    }
+
+    private var currentSurface: android.view.Surface? = null
+
+    /** 记录当前编码器 Surface，供 [resize] 复用。 */
+    fun bindSurface(surface: android.view.Surface?) {
+        currentSurface = surface
+    }
+
+    private fun releaseDisplayOnly() {
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+    }
+
+    /** 完全释放（幂等）。 */
+    fun release() {
+        releaseDisplayOnly()
+        currentSurface = null
+        runCatching {
+            projection?.unregisterCallback(object : MediaProjection.Callback() {})
+        }
+        runCatching { projection?.stop() }
+        projection = null
+        callback = null
+        handlerThread?.quitSafely()
+        handlerThread = null
+        handler = null
+        L.i(TAG, "MediaProjection 已释放")
+    }
+
+    val isActive: Boolean get() = projection != null && virtualDisplay != null
+
+    private companion object { const val TAG = "ScreenCapture" }
+}

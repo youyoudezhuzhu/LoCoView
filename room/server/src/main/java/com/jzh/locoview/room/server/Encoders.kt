@@ -6,6 +6,10 @@ import com.jzh.locoview.core.model.RoomState
 import com.jzh.locoview.core.model.SharingState
 import com.jzh.locoview.core.model.UserId
 import kotlinx.serialization.json.JsonArray
+import com.jzh.locoview.core.network.bool
+import com.jzh.locoview.core.network.int
+import com.jzh.locoview.core.network.long
+import com.jzh.locoview.core.network.str
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -81,7 +85,3 @@ fun decodeMembers(arr: JsonArray): List<Member> = arr.mapNotNull { el ->
     )
 }
 
-fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.content
-fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
-fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
-fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
