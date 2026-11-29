@@ -44,6 +44,7 @@ import com.jzh.locoview.feature.room.MemberListSheet
 import com.jzh.locoview.feature.room.InviteMemberSheet
 import com.jzh.locoview.feature.room.RoomAddress
 import com.jzh.locoview.feature.room.RoomWaitingScreen
+import com.jzh.locoview.feature.settings.SettingsScreen
 import com.jzh.locoview.feature.room.rememberCreateRoomFormState
 import com.jzh.locoview.feature.room.rememberJoinByIpState
 import com.jzh.locoview.media.renderer.AspectRatioMode
@@ -108,6 +109,7 @@ private fun LoCoViewRoot() {
     // 需要密码才能加入的房间（密码对话框）
     var pendingPasswordRoom by remember { mutableStateOf<RoomSummary?>(null) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
     // 首启动：生成/读取本地身份（无注册），并开始局域网发现
     LaunchedEffect(Unit) {
@@ -212,7 +214,7 @@ private fun LoCoViewRoot() {
                         container.scanner.stop()
                         container.scanner.start()
                     },
-                    onOpenSettings = { showDiagnostics = true },
+                    onOpenSettings = { showSettings = true },
                 )
                 // 错误提示：底部浮动横幅，可关闭。
                 // 为什么不占满屏：首页的主内容是房间列表，一条错误不该把它挤掉；
@@ -294,6 +296,55 @@ private fun LoCoViewRoot() {
                         }
                     },
                     onDismiss = { pendingPasswordRoom = null },
+                )
+            }
+
+            // 设置页
+            if (showSettings && profile != null) {
+                val p = profile!!
+                SettingsScreen(
+                    nickname = p.nickname,
+                    avatar = p.avatar,
+                    displayModeLabel = when (messageMode) {
+                        MessageDisplayMode.LIVE -> "直播（左下角浮层）"
+                        MessageDisplayMode.DANMAKU -> "弹幕（右向左滚动）"
+                        MessageDisplayMode.OFF -> "纯净（不显示）"
+                    },
+                    defaultQualityLabel = "超清 1080P60",
+                    syncModeLabel = "${syncMode.labelZh}模式",
+                    versionName = "0.1.0-alpha.1",
+                    dynamicColor = false,
+                    onBack = { showSettings = false },
+                    onOpenProfile = {
+                        showSettings = false
+                        showProfileEditor = true
+                    },
+                    onOpenDisplayMode = {
+                        messageMode = when (messageMode) {
+                            MessageDisplayMode.LIVE -> MessageDisplayMode.DANMAKU
+                            MessageDisplayMode.DANMAKU -> MessageDisplayMode.OFF
+                            MessageDisplayMode.OFF -> MessageDisplayMode.LIVE
+                        }
+                        scope.launch { app.userStore.setDisplayMode(messageMode) }
+                    },
+                    onOpenDanmaku = { /* 弹幕详细设置待接 */ },
+                    onOpenDefaultQuality = { /* 画质选择待接 */ },
+                    onOpenSyncMode = {
+                        syncMode = when (syncMode) {
+                            SyncMode.REALTIME -> SyncMode.SYNC
+                            SyncMode.SYNC -> SyncMode.STABLE
+                            SyncMode.STABLE -> SyncMode.REALTIME
+                        }
+                        scope.launch { app.userStore.setSyncMode(syncMode.name) }
+                    },
+                    onOpenAdvancedMedia = { /* 高级媒体设置待接 */ },
+                    onOpenDiagnostics = {
+                        showSettings = false
+                        showDiagnostics = true
+                    },
+                    onOpenLicenses = { joinError = "许可证全文见仓库 THIRD_PARTY_NOTICES.md" },
+                    onOpenGitHub = { joinError = "GitHub: github.com/youyoudezhuzhu/LoCoView" },
+                    onToggleDynamicColor = { /* 动态取色待接 */ },
                 )
             }
 
