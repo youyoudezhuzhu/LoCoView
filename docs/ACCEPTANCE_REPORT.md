@@ -251,10 +251,10 @@
 **第一阶段（1A）已完成**：仓库、工程骨架、调研文档、核心算法与协议实现、CI、许可证。
 
 **未完成且必须诚实标注**：
-1. **媒体分发通道未接线**（1B 关键缺口）：`RoomController.startSharing()` 的
-   `onVideoFrame`/`onAudioFrame` 是 TODO 桩，采集到的帧没有进入 `MediaSender`；
-   接收侧 `MediaSession` 已完整实现但**没有数据源**。这是当前最大的未完成项。
-2. **采集/编码/解码未端到端跑通**——代码逻辑完整、编译通过、单测覆盖算法层，但无真机验证。
+1. **采集/编码/解码/分发已全部接线，但未真机验证**：`ScreenSharePipeline` → `MediaHub`
+   （订阅式 UDP）→ `MediaSubscriber` → `MediaReceiver` → `VideoDecoder/AudioPlayer` 全链路
+   代码已连通（此前是丢弃桩）。**能编译、能自洽，但没有在任何真实设备上跑过一帧。**
+2. **订阅式 UDP 的丢包/拥塞行为未验证**（见 K-MEDIA-1）。
 3. **所有性能指标未实测**——文档中的目标不是实测值。
 4. **mDNS 发现未实现**（只有 UDP 广播）；**二维码为明确标注的占位**（非假二维码）。
 5. **诊断面板 UI 与日志导出未做**（`DiagnosticsCollector` 已实现导出文本，无界面入口）。
