@@ -1,0 +1,135 @@
+package com.jzh.locoview.core.model
+
+import kotlinx.serialization.Serializable
+
+/** 房间内角色。房主不一定同时是共享者。 */
+@Serializable
+enum class RoomRole {
+    /** 房主：可管理房间、审批共享、移除成员、关闭房间。 */
+    HOST,
+
+    /** 当前共享者：可直接控制采集参数。同一房间同时只有一个。 */
+    SHARER,
+
+    /** 普通成员：观看、发言、申请共享。 */
+    MEMBER,
+}
+
+@Serializable
+data class Member(
+    val userId: UserId,
+    val nickname: String,
+    val avatar: String,
+    val role: RoomRole,
+    /** 加入时刻（房主单调时钟，毫秒）。用于排序与"新成员"提示。 */
+    val joinedAtMs: Long,
+    /** 最近一次心跳/消息时刻（房主单调时钟，毫秒）。 */
+    val lastSeenMs: Long,
+    /** 该成员是否已成功加入媒体分发（用于统计"正在观看人数"）。 */
+    val watchingMedia: Boolean = false,
+) {
+    val isHost: Boolean get() = role == RoomRole.HOST
+    val isSharer: Boolean get() = role == RoomRole.SHARER
+}
+
+/** 媒体来源类型。第一阶段只实现 [SCREEN]，其余为扩展位。 */
+@Serializable
+enum class MediaSourceType {
+    /** 屏幕共享 + 系统内部音频（第一阶段唯一实现）。 */
+    SCREEN,
+
+    /** 本地视频文件（预留）。 */
+    LOCAL_FILE,
+
+    /** 网络视频（预留）。 */
+    NETWORK,
+
+    /** NAS 媒体库（预留）。 */
+    NAS,
+
+    /** 外部推流（预留）。 */
+    EXTERNAL_STREAM,
+}
+
+/** 当前共享的运行时状态。 */
+@Serializable
+data class SharingState(
+    val active: Boolean = false,
+    val sharerId: UserId? = null,
+    val sourceType: MediaSourceType = MediaSourceType.SCREEN,
+    /** 实际采集分辨率（不是配置目标值——必须上报真实值）。 */
+    val captureWidth: Int = 0,
+    val captureHeight: Int = 0,
+    /** 实际采集帧率。 */
+    val captureFps: Int = 0,
+    /** 实际编码格式，如 "video/avc" / "video/hevc"。 */
+    val codecMime: String = "",
+    /** 实际编码码率（bps）。 */
+    val bitrateBps: Int = 0,
+    /** 是否包含音频。 */
+    val hasAudio: Boolean = false,
+    val audioSampleRate: Int = 0,
+    val audioChannels: Int = 0,
+    /** 音频时间戳基准与视频是否同一单调时钟。 */
+    val startedAtMs: Long = 0,
+) {
+    /** 用于 UI 展示的档位标签（根据实际参数推断，而不是配置值）。 */
+    val qualityLabel: String
+        get() = when {
+            !active -> "未共享"
+            captureHeight >= 1440 -> "极清 ${captureHeight}P"
+            captureHeight >= 1080 && captureFps >= 50 -> "超清 1080P60"
+            captureHeight >= 1080 -> "高清 1080P"
+            captureHeight >= 720 -> "流畅 720P"
+            captureHeight > 0 -> "${captureHeight}P"
+            else -> "准备中"
+        }
+}
+
+/** 房间摘要：用于局域网发现列表展示，必须足够小（UDP 单包）。 */
+@Serializable
+data class RoomSummary(
+    val roomId: String,
+    val name: String,
+    val hostId: UserId,
+    val hostNickname: String,
+    val hostAvatar: String,
+    val memberCount: Int,
+    val maxMembers: Int,
+    val hasPassword: Boolean,
+    val sharing: SharingState,
+    /** 房主 IP（IPv4 或 IPv6 字面量），用于直连兜底。 */
+    val hostAddress: String,
+    /** 房主控制端口。 */
+    val controlPort: Int,
+    /** 房主媒体端口（TCP）。 */
+    val mediaPort: Int,
+    /** 是否允许新成员加入。 */
+    val open: Boolean = true,
+    /** 摘要生成时刻（房主单调时钟毫秒），用于判新旧。 */
+    val updatedAtMs: Long = 0,
+)
+
+/** 房间完整状态：只有成功加入后才能拿到。 */
+@Serializable
+data class RoomState(
+    val summary: RoomSummary,
+    val members: List<Member>,
+    val sharerId: UserId? = null,
+    /** 当前共享申请（最多一个待审批）。 */
+    val pendingShareRequest: UserId? = null,
+    /** 房间创建时刻（房主单调时钟毫秒）。 */
+    val createdAtMs: Long = 0,
+    /** 状态版本号，单调递增；客户端丢弃旧版本。 */
+    val revision: Long = 0,
+)
+
+/** 加入房间的结果。 */
+sealed interface JoinOutcome {
+    data class Success(val room: RoomState, val self: Member) : JoinOutcome
+    data object WrongPassword : JoinOutcome
+    data object RoomFull : JoinOutcome
+    data object RoomClosed : JoinOutcome
+    data object Rejected : JoinOutcome
+    data class Failed(val reason: String) : JoinOutcome
+}
