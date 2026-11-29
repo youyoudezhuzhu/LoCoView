@@ -61,9 +61,9 @@
 | K-ENG-8 | i18n 只有 zh/en 的字符串文件占位 | 🟡 | 英文界面不完整 | 随 UI 完成 |
 
 | K-ENG-9 | ~~房主自共享/踢人缺 API~~ **已补**：`RoomServer.hostSelfStartSharing()` / `hostSay()` / `hostKick()` / `hostSelfStopSharing()` | ✅ | — | 已验证编译 |
-| K-ENG-10 | 密码房间加入流程未接 UI（`onJoinRoom` 固定传 `password = null`） | 🟡 | 密码房间进不去 | 补密码输入对话框 |
-| K-ENG-11 | 设置页与"从房间跳到设置"的导航未接线 | 🟡 | 设置页可达性差 | 1E 收尾 |
-| K-ENG-12 | 诊断面板无 UI 入口（`DiagnosticsCollector.exportReport()` 已可用） | 🟡 | 无法在 App 内看指标 | 1E 收尾 |
+| K-ENG-10 | ~~密码房间加入未接 UI~~ **已接**：`JoinPasswordDialog` + `pendingPasswordRoom` 状态，卡片带锁时先弹密码框 | ✅ | — | 已编译验证 |
+| K-ENG-11 | 设置页导航未接线（`SettingsScreen` 已实现，但首页齿轮目前打开的是诊断面板） | 🟡 | 设置页可达性差 | 1E 收尾 |
+| K-ENG-12 | ~~诊断面板无入口~~ **已接**：首页齿轮 → `DiagnosticsScreen`，展示实测/估算/目标三类指标 + 计数器；导出仅生成文本（未写文件） | 🟡 | 导出到文件待实现 | — |
 
 ## 5.1 CI 状态
 

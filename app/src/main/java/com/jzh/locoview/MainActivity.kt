@@ -35,6 +35,8 @@ import com.jzh.locoview.feature.player.PlayerScreen
 import com.jzh.locoview.feature.profile.ProfileEditorSheet
 import com.jzh.locoview.feature.room.CreateRoomSheet
 import com.jzh.locoview.feature.room.JoinByIpDialog
+import com.jzh.locoview.feature.room.JoinPasswordDialog
+import com.jzh.locoview.feature.room.rememberJoinPasswordState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import com.jzh.locoview.feature.room.MemberListSheet
@@ -102,6 +104,9 @@ private fun LoCoViewRoot() {
     var isFullscreen by remember { mutableStateOf(false) }
     var mediaSession by remember { mutableStateOf<MediaSession?>(null) }
     var joinError by remember { mutableStateOf<String?>(null) }
+    // 需要密码才能加入的房间（密码对话框）
+    var pendingPasswordRoom by remember { mutableStateOf<RoomSummary?>(null) }
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     // 首启动：生成/读取本地身份（无注册），并开始局域网发现
     LaunchedEffect(Unit) {
@@ -173,23 +178,28 @@ private fun LoCoViewRoot() {
                         showCreateRoom = true
                     },
                     onJoinRoom = { room: RoomSummary ->
-                        val c = createController(p)
-                        scope.launch {
-                            val outcome = c.joinRoom(
-                                host = room.hostAddress,
-                                port = room.controlPort,
-                                password = null, // TODO：密码房间需要先弹输入框
-                            )
-                            when (outcome) {
-                                is JoinOutcome.Success -> {
-                                    container.scanner.stop()
-                                    screen = Screen.InRoom
+                        if (room.hasPassword) {
+                            // 密码房间：先弹密码框，不猜密码
+                            pendingPasswordRoom = room
+                        } else {
+                            val c = createController(p)
+                            scope.launch {
+                                val outcome = c.joinRoom(
+                                    host = room.hostAddress,
+                                    port = room.controlPort,
+                                    password = null,
+                                )
+                                when (outcome) {
+                                    is JoinOutcome.Success -> {
+                                        container.scanner.stop()
+                                        screen = Screen.InRoom
+                                    }
+                                    JoinOutcome.WrongPassword -> joinError = "房间密码错误"
+                                    JoinOutcome.RoomFull -> joinError = "房间人数已满"
+                                    JoinOutcome.RoomClosed -> joinError = "房间已关闭"
+                                    JoinOutcome.Rejected -> joinError = "房主拒绝了你的加入"
+                                    is JoinOutcome.Failed -> joinError = outcome.reason
                                 }
-                                JoinOutcome.WrongPassword -> joinError = "房间密码错误"
-                                JoinOutcome.RoomFull -> joinError = "房间人数已满"
-                                JoinOutcome.RoomClosed -> joinError = "房间已关闭"
-                                JoinOutcome.Rejected -> joinError = "房主拒绝了你的加入"
-                                is JoinOutcome.Failed -> joinError = outcome.reason
                             }
                         }
                     },
@@ -200,7 +210,7 @@ private fun LoCoViewRoot() {
                         container.scanner.stop()
                         container.scanner.start()
                     },
-                    onOpenSettings = { /* 设置页已实现，接线待补 */ },
+                    onOpenSettings = { showDiagnostics = true },
                 )
                 joinError?.let { err ->
                     androidx.compose.material3.Text(
@@ -222,6 +232,94 @@ private fun LoCoViewRoot() {
                         profile = updated
                         showProfileEditor = false
                         scope.launch { app.userStore.saveProfile(updated) }
+                    },
+                )
+            }
+
+            // 密码房间加入
+            val pwRoom = pendingPasswordRoom
+            if (pwRoom != null && profile != null) {
+                val p = profile!!
+                val pwState = rememberJoinPasswordState(pwRoom.name)
+                JoinPasswordDialog(
+                    state = pwState,
+                    onJoin = { pw ->
+                        pwState.connecting = true
+                        pwState.errorMessage = null
+                        val c = createController(p)
+                        scope.launch {
+                            val outcome = c.joinRoom(pwRoom.hostAddress, pwRoom.controlPort, pw)
+                            pwState.connecting = false
+                            when (outcome) {
+                                is JoinOutcome.Success -> {
+                                    pendingPasswordRoom = null
+                                    container.scanner.stop()
+                                    screen = Screen.InRoom
+                                }
+                                JoinOutcome.WrongPassword -> pwState.errorMessage = "密码错误，请重试"
+                                JoinOutcome.RoomFull -> pwState.errorMessage = "房间人数已满"
+                                JoinOutcome.RoomClosed -> pwState.errorMessage = "房间已关闭"
+                                JoinOutcome.Rejected -> pwState.errorMessage = "房主拒绝了你的加入"
+                                is JoinOutcome.Failed -> pwState.errorMessage = outcome.reason
+                            }
+                        }
+                    },
+                    onDismiss = { pendingPasswordRoom = null },
+                )
+            }
+
+            // 诊断面板
+            if (showDiagnostics) {
+                val metrics = mediaSession?.selfMetrics
+                val rows = buildList {
+                    if (metrics != null) {
+                        metrics.snapshot().forEach { m ->
+                            add(
+                                com.jzh.locoview.feature.settings.DiagnosticRow(
+                                    name = m.name,
+                                    value = when {
+                                        m.unit.isEmpty() -> String.format("%.0f", m.value)
+                                        else -> String.format("%.2f %s", m.value, m.unit)
+                                    },
+                                    // SyncMetrics.Kind 与 DiagnosticsCollector.MetricKind 是两个
+                                    // 独立枚举（一个有 SIMULATED 一个有 CONFIGURED 等差异），
+                                    // 这里按名字映射而不是直接比较。
+                                    kind = when (m.kind.name) {
+                                        "MEASURED" -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.MEASURED
+                                        "ESTIMATED" -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.ESTIMATED
+                                        "CONFIGURED" -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.CONFIGURED
+                                        else -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.SIMULATED
+                                    },
+                                )
+                            )
+                        }
+                    }
+                }
+                val counters = listOf(
+                    "视频帧" to (metrics?.framesRendered ?: 0L).toString(),
+                    "丢帧" to (metrics?.framesDropped ?: 0L).toString(),
+                    "重锚" to (metrics?.resyncCount ?: 0L).toString(),
+                    "音频缓冲" to String.format("%.0f ms", metrics?.audioBufferMs ?: 0.0),
+                )
+                com.jzh.locoview.feature.settings.DiagnosticsScreen(
+                    rows = rows,
+                    counters = counters,
+                    verdict = if (metrics == null) {
+                        "尚未接收媒体：进入房间并开始观看后会出现指标。"
+                    } else if (metrics.clockTrusted) {
+                        "时钟已同步（RTT ${String.format("%.1f", metrics.clockRttNanos / 1e6)}ms），多端同步按房间时间轴调度。"
+                    } else {
+                        "时钟尚未可信（采样不足或 RTT 过大），当前退化为本地播放，多端可能不同步。"
+                    },
+                    onBack = { showDiagnostics = false },
+                    onExport = {
+                        val report = app.diagnostics.exportReport(
+                            mapOf(
+                                "version" to "0.1.0-alpha.1",
+                                "mode" to syncMode.name,
+                            )
+                        )
+                        joinError = "诊断报告已生成（${report.length} 字符），导出到文件待实现"
                     },
                 )
             }
