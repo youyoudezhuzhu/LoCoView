@@ -26,6 +26,7 @@ android {
 dependencies {
     api(project(":core:model"))
     api(project(":core:common"))
+    api(project(":sync:audio"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")

@@ -1,0 +1,197 @@
+package com.jzh.locoview.media.source
+
+import android.content.Context
+import android.content.Intent
+import android.view.Surface
+import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.common.MonotonicClock
+import com.jzh.locoview.core.common.UserFacingException
+import com.jzh.locoview.media.capture.InternalAudioCapture
+import com.jzh.locoview.media.capture.ScreenCaptureController
+import com.jzh.locoview.media.encoder.ScreenVideoEncoder
+import com.jzh.locoview.core.model.SourceConfig
+import com.jzh.locoview.core.model.SourceInfo
+import com.jzh.locoview.media.encoder.VideoEncoderConfig
+
+/**
+ * 屏幕共享完整管线：授权 → 采集 → 编码 → 音频 → 帧回调。
+ *
+ * 这是媒体链路的"总装"：把 capture / encoder / audio 三个模块拼起来，
+ * 对外只暴露 [start] / [stop] / [reconfigure] 与两个帧回调。
+ *
+ * 生命周期（严格顺序，Android 14+ 硬要求）：
+ * ```
+ * 1. Activity 请求授权 → onActivityResult(RESULT_OK, data)
+ * 2. **先** ServiceHelper.startForeground()（mediaProjection 类型）
+ * 3. capture.startProjection(resultCode, data, callback)
+ * 4. encoder.start() → 得到 InputSurface
+ * 5. capture.createVirtualDisplay(surface, ...)
+ * 6. audio.start() → readLoop（可选）
+ * 7. 停止：audio.stop() → capture.release() → encoder.stop() → 前台服务 stop
+ * ```
+ *
+ * 为什么时间戳不用编码器的 PTS：见 [ScreenVideoEncoder] 类注释。
+ */
+class ScreenSharePipeline(
+    private val context: Context,
+    private val clock: MonotonicClock,
+    private val onVideoFrame: (data: ByteArray, captureNanos: Long, keyFrame: Boolean, config: Boolean) -> Unit,
+    private val onAudioFrame: (pcm: ByteArray, frameCount: Int, timestampNanos: Long) -> Unit,
+    private val onStopped: (reason: String) -> Unit,
+) {
+    private val capture = ScreenCaptureController(context)
+    private var encoder: ScreenVideoEncoder? = null
+    private var audio: InternalAudioCapture? = null
+    private var audioThread: Thread? = null
+
+    @Volatile private var started = false
+    @Volatile private var audioEnabled = false
+
+    val isRunning: Boolean get() = started
+
+    /** 供 UI 弹系统授权对话框。 */
+    fun createCaptureIntent(): Intent = capture.createCaptureIntent()
+
+    /** 当前屏幕尺寸（用于"原画"档与 UI 提示）。 */
+    fun screenMetrics() = capture.screenMetrics()
+
+    /** 实际音频输出路径（诊断提示"你可能用蓝牙耳机，会有额外延迟"）。 */
+    fun audioRouteHint(): String = audio?.outputRouteHint() ?: "未开始采集"
+
+    /**
+     * 启动管线。**调用前必须已经启动前台服务**（见类注释）。
+     */
+    fun start(resultCode: Int, data: Intent, config: SourceConfig): SourceInfo {
+        if (started) stop()
+        val metrics = capture.screenMetrics()
+
+        // 1) 授权
+        capture.startProjection(resultCode, data, object : ScreenCaptureController.Callback {
+            override fun onProjectionStopped() {
+                L.i(TAG, "系统撤销了屏幕共享授权")
+                stop()
+                onStopped("系统已停止屏幕共享")
+            }
+        })
+
+        // 2) 编码器
+        val enc = ScreenVideoEncoder(clock, onVideoFrame)
+        val negotiated = enc.start(config, metrics.width, metrics.height)
+        encoder = enc
+        val surface: Surface = enc.surface
+            ?: throw UserFacingException("编码器初始化失败")
+
+        // 3) VirtualDisplay → 编码器 InputSurface
+        capture.bindSurface(surface)
+        capture.createVirtualDisplay(
+            surface = surface,
+            width = negotiated.width,
+            height = negotiated.height,
+            densityDpi = metrics.densityDpi,
+        )
+
+        // 4) 音频（可选；失败不阻断视频）
+        audioEnabled = config.captureAudio && tryStartAudio()
+
+        started = true
+        return SourceInfo(
+            width = negotiated.width,
+            height = negotiated.height,
+            fps = negotiated.fps,
+            videoMime = negotiated.mime,
+            videoBitrateBps = negotiated.bitrate,
+            audioEnabled = audioEnabled,
+            audioSampleRate = if (audioEnabled) config.audioSampleRate else 0,
+            audioChannels = if (audioEnabled) config.audioChannels else 0,
+            audioBytesPerSample = if (audioEnabled) 2 else 0,
+            encoderName = negotiated.encoderName,
+        )
+    }
+
+    private fun tryStartAudio(): Boolean = try {
+        val a = InternalAudioCapture(context, projectionForAudio())
+            .also { audio = it }
+        val actual = a.start(
+            InternalAudioCapture.Config(
+                sampleRate = 48_000,
+                channelCount = 2,
+            )
+        )
+        val t = Thread({
+            a.readLoop { pcm, frames, tsNanos -> onAudioFrame(pcm, frames, tsNanos) }
+        }, "locoview-audio").apply { isDaemon = true; start() }
+        audioThread = t
+        L.i(TAG, "音频采集已启动 ${actual.sampleRate}Hz x${actual.channelCount}")
+        true
+    } catch (e: UserFacingException) {
+        // 用户会看到提示，但视频继续
+        L.w(TAG, "音频不可用: ${e.userMessage}")
+        audio = null
+        false
+    } catch (t: Throwable) {
+        L.w(TAG, "音频采集异常: ${t.message}")
+        audio = null
+        false
+    }
+
+    /** 内部音频采集需要 MediaProjection 实例——由 capture 模块提供。 */
+    private fun projectionForAudio(): android.media.projection.MediaProjection =
+        capture.requireProjection()
+
+    /** 请求关键帧（新观看者加入）。 */
+    fun requestKeyFrame() {
+        encoder?.requestKeyFrame()
+    }
+
+    /** 动态调码率（弱网降码率）。 */
+    fun setBitrate(bps: Int) {
+        encoder?.setBitrate(bps)
+    }
+
+    /** 切换画质：需要重建编码器与 VirtualDisplay（因为分辨率变了）。 */
+    fun reconfigure(config: SourceConfig, resultCode: Int, data: Intent): SourceInfo {
+        stop()
+        return start(resultCode, data, config)
+    }
+
+    fun stop() {
+        if (!started) {
+            releaseAll()
+            return
+        }
+        started = false
+        // 顺序：先停音频（它还依赖 projection），再释放显示，最后编码器
+        runCatching { audio?.stop() }
+        audioThread?.interrupt()
+        audioThread = null
+        audio = null
+        runCatching { capture.release() }
+        runCatching { encoder?.stop() }
+        encoder = null
+        L.i(TAG, "屏幕共享管线已停止")
+    }
+
+    private fun releaseAll() {
+        runCatching { capture.release() }
+        runCatching { encoder?.stop() }
+        encoder = null
+        runCatching { audio?.stop() }
+        audio = null
+    }
+
+    fun stats(): PipelineStats = PipelineStats(
+        video = encoder?.stats?.value,
+        negotiated = encoder?.negotiatedInfo,
+        audioEnabled = audioEnabled,
+        audioRoute = audioRouteHint(),
+    )
+
+    data class PipelineStats(
+        val video: ScreenVideoEncoder.Stats?,
+        val negotiated: VideoEncoderConfig.Negotiated?,
+        val audioEnabled: Boolean,
+        val audioRoute: String,
+    )
+
+    private companion object { const val TAG = "ScreenSharePipeline" }
+}

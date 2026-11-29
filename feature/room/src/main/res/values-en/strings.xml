@@ -4,7 +4,6 @@
 
     <string name="common_cancel">Cancel</string>
     <string name="common_done">Done</string>
-    <string name="common_copied">Copied</string>
     <string name="common_you">You</string>
 
     <string name="create_room_title">Create room</string>
@@ -45,10 +44,9 @@
     <string name="room_waiting_copy_room_id">Copy room ID</string>
     <string name="room_waiting_reconnecting">Connection is unstable, reconnecting…</string>
     <string name="room_waiting_members_section">Members</string>
-    <string name="room_waiting_members_all">All</string>
     <string name="room_waiting_role_host">Host</string>
     <string name="room_waiting_role_sharer">Sharer</string>
-    <string name="room_waiting_watching">Watching</string>
+    <string name="room_waiting_seat_empty">Empty seat</string>
 
     <string name="sharing_empty_title">Nobody is sharing yet</string>
     <string name="sharing_empty_body">Once someone shares, everyone in the room watches the same thing. Video stays on your local network.</string>
@@ -74,7 +72,6 @@
     <string name="sharing_active_preparing">Preparing…</string>
 
     <string name="sharing_request_banner">%1$s wants to share</string>
-    <string name="sharing_request_banner_self">You asked to share. Confirm to start.</string>
     <string name="sharing_request_accept">Approve</string>
     <string name="sharing_request_decline">Decline</string>
 
@@ -107,6 +104,7 @@
     <string name="member_list_close_room">Close the room</string>
     <string name="member_list_close_room_confirm_title">Close the room?</string>
     <string name="member_list_close_room_confirm_body">Everyone will be disconnected and this room ID stops working.</string>
+    <string name="member_list_subtitle">Members are only visible inside the room; nothing is kept after you leave</string>
     <string name="member_list_host_only_note">Only the host can remove members or close the room.</string>
     <string name="member_list_watching">Watching</string>
     <string name="member_list_not_watching">Not watching</string>
@@ -120,6 +118,7 @@
     <string name="join_ip_error_bad_port">Port must be between 1 and 65535</string>
     <string name="join_ip_error_bad_ipv6">IPv6 addresses must be wrapped in square brackets</string>
     <string name="join_ip_error_empty_host">Address cannot be empty</string>
+    <string name="join_ip_error_bad_host">The host part cannot contain spaces or control characters</string>
     <string name="join_ip_recent">Recent</string>
     <string name="join_ip_connect">Connect</string>
     <string name="join_ip_connecting">Connecting…</string>

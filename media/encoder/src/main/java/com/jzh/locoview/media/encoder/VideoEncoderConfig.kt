@@ -5,8 +5,8 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import com.jzh.locoview.core.model.MediaSourceType
-import com.jzh.locoview.media.source.SourceConfig
-import com.jzh.locoview.media.source.VideoCodecPreference
+import com.jzh.locoview.core.model.SourceConfig
+import com.jzh.locoview.core.model.VideoCodecPreference
 
 /**
  * 编码器配置与能力协商。

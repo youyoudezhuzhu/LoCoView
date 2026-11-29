@@ -44,4 +44,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
+    // @Preview 注解来自这个制品（不是第三方库，是 Compose BOM 自带的标准构件，
+    // 版本由 BOM 统一管理）。没有它 @Preview 无法编译；它不参与运行时，
+    // 也不会因为引入它而多打包任何代码。
+    implementation(libs.androidx.compose.ui.tooling.preview)
 }

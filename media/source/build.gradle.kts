@@ -26,6 +26,8 @@ android {
 dependencies {
     api(project(":core:model"))
     api(project(":core:common"))
+    api(project(":media:capture"))
+    api(project(":media:encoder"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")

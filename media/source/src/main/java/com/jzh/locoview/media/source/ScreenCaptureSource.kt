@@ -1,6 +1,8 @@
 package com.jzh.locoview.media.source
 
 import com.jzh.locoview.core.model.MediaSourceType
+import com.jzh.locoview.core.model.SourceConfig
+import com.jzh.locoview.core.model.SourceInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

@@ -26,7 +26,6 @@ android {
 dependencies {
     api(project(":core:model"))
     api(project(":core:common"))
-    api(project(":media:source"))
     api(project(":core:diagnostics"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)

@@ -174,5 +174,15 @@ class ScreenCaptureController(private val context: Context) {
 
     val isActive: Boolean get() = projection != null && virtualDisplay != null
 
+    /**
+     * 取出当前 MediaProjection。
+     *
+     * 给音频采集用：`AudioPlaybackCaptureConfiguration.Builder` 需要一个
+     * 已激活的 MediaProjection 实例（不是 token、不是 Intent）。
+     * 未授权时抛 [UserFacingException]，消息可直接展示。
+     */
+    fun requireProjection(): MediaProjection =
+        projection ?: throw UserFacingException("屏幕共享尚未授权，无法采集内部音频")
+
     private companion object { const val TAG = "ScreenCapture" }
 }
