@@ -88,7 +88,6 @@ fun SharingStatusCard(
                 sharing = sharing,
                 sharerNickname = sharerNickname,
                 requestState = requestState,
-                onStartSharing = onStartSharing,
                 onStopSharing = onStopSharing,
                 onWatch = onWatch,
             )
@@ -265,7 +264,6 @@ private fun SharingActiveContent(
     sharing: SharingState,
     sharerNickname: String?,
     requestState: ShareRequestUiState,
-    onStartSharing: () -> Unit,
     onStopSharing: () -> Unit,
     onWatch: () -> Unit,
 ) {
@@ -342,16 +340,14 @@ private fun SharingActiveContent(
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.sharing_active_watch))
         }
+        // 停止共享只给共享者（PRD §6：共享者才有开始/停止权限）。
+        // 其他人看到"停止共享"会以为自己能替别人关掉，是纯粹的误导。
         if (requestState == ShareRequestUiState.ApprovedNotStarted) {
-            // 已被批准但还没开始推流：这里也允许再次进入"开始共享"
             OutlinedButton(
-                onClick = onStartSharing,
+                onClick = onStopSharing,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f),
-            ) { Text(stringResource(R.string.sharing_empty_start_sharing)) }
-        }
-        TextButton(onClick = onStopSharing, shape = RoundedCornerShape(14.dp)) {
-            Text(stringResource(R.string.sharing_active_stop))
+            ) { Text(stringResource(R.string.sharing_active_stop)) }
         }
     }
 }

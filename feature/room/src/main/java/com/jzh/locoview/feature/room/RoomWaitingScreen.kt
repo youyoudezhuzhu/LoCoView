@@ -245,9 +245,10 @@ fun shareRequestState(room: RoomState, selfId: UserId?): ShareRequestUiState {
     val pending = room.pendingShareRequest
 
     return when {
-        // 房主已把我设成共享者、但推流还没开始
-        selfId != null && sharerId == selfId && !summary.sharing.active ->
-            ShareRequestUiState.ApprovedNotStarted
+        // 房主已把我设成共享者。注意这里**不看** sharing.active：
+        // "已经被指定为共享者"是身份，"是否已开始推流"是运行状态，
+        // 两者混在分支条件里会导致"共享中途重进房间"时按钮形态错乱。
+        selfId != null && sharerId == selfId -> ShareRequestUiState.ApprovedNotStarted
         // 我在等审批
         pending != null && pending == selfId -> ShareRequestUiState.Requested
         // 别人在等审批
