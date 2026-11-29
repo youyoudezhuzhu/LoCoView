@@ -337,7 +337,7 @@ class RoomClient(
 
     fun startSharing(
         width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
-        hasAudio: Boolean, sampleRate: Int, channels: Int,
+        hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
     ) = sendText(Msg.SHARE_START, buildJsonObject {
         put("width", JsonPrimitive(width))
         put("height", JsonPrimitive(height))
@@ -347,6 +347,7 @@ class RoomClient(
         put("hasAudio", JsonPrimitive(hasAudio))
         put("sampleRate", JsonPrimitive(sampleRate))
         put("channels", JsonPrimitive(channels))
+        put("mediaPort", JsonPrimitive(mediaPort))
     })
 
     fun stopSharing() = sendText(Msg.SHARE_STOP, buildJsonObject {})
@@ -363,6 +364,12 @@ class RoomClient(
     fun closeRoom() = sendText(Msg.CLOSE_ROOM, buildJsonObject {})
 
     fun requestTicket() = sendText(Msg.MEDIA_TICKET_REQUEST, buildJsonObject {})
+
+    /**
+     * 当前票据文本（观看者用它向共享者的 MediaHub 订阅）。
+     * 未拿到票据时返回 null。
+     */
+    fun currentTicket(): String? = _ticket.value?.ticket
 
     suspend fun leave() {
         closing.set(true)
@@ -406,6 +413,7 @@ class RoomClient(
             audioSampleRate = o.int("sampleRate") ?: 0,
             audioChannels = o.int("channels") ?: 0,
             startedAtMs = o.long("startedAtMs") ?: 0L,
+            mediaPort = o.int("mediaPort") ?: 0,
         )
     }
 

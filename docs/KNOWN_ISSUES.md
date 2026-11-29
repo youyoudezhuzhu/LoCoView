@@ -52,13 +52,18 @@
 | # | 问题 | 状态 | 影响 | 计划 |
 |---|---|---|---|---|
 | K-ENG-1 | **所有性能指标均未经真机验证** | 🔵 | 文档中的"目标"不是"实测" | 见 ACCEPTANCE_REPORT |
-| K-ENG-2 | UI 仅骨架（MainActivity 占位） | 🔴 | 不能用 | 1E 阶段完成 |
-| K-ENG-3 | 采集/编码管线未接入 UI 与服务生命周期 | 🔴 | 无法端到端跑 | 1B/1E 阶段 |
-| K-ENG-4 | 缺少 `foregroundServiceType="mediaProjection"` 的前台服务实现 | 🔴 | 无法在后台持续共享 | 1B 阶段 |
-| K-ENG-5 | 单元测试仅覆盖 sync/media 核心算法（31 项），room 层无测试 | 🟡 | 协议回归风险 | 见 TEST_PLAN §2.2 |
+| K-ENG-2 | ~~UI 仅骨架~~ **已实现**：首页/房间等待/观影/成员/邀请/IP 加入/资料/设置（Compose MD3，4000+ 行） | 🔵 | 未真机验证布局与交互 | 1F 真机 |
+| K-ENG-3 | **媒体分发通道未接线**：`RoomController.startSharing()` 的 `onVideoFrame`/`onAudioFrame` 是 TODO 桩，采集帧被丢弃，未进入 `MediaSender`；接收侧 `MediaSession` 已实现但无数据源 | 🔴 | **端到端无法出画面** | 下一步最高优先 |
+| K-ENG-4 | ~~缺少前台媒体投影服务~~ **已实现**（`service/ScreenShareService.kt`），未真机验证顺序约束 | 🔵 | 未验证 Android 14 行为 | 1B 真机 |
+| K-ENG-5 | 单元测试 156 项全绿，但覆盖集中在 sync/media 算法与 UI 纯函数；`room:server`/`room:client`/`room:discovery`/`media:capture`/`media:encoder`/`media:decoder`/`app` 层无测试 | 🟡 | 协议与采集逻辑回归风险 | 见 TEST_PLAN §2.2 |
 | K-ENG-6 | 无 UI 测试（Compose test） | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 只有 zh/en 的字符串文件占位 | 🟡 | 英文界面不完整 | 随 UI 完成 |
+
+| K-ENG-9 | 房主"自己开始共享 / 踢人"缺少 `RoomServer` 公开 API 入口（当前只记日志） | 🟡 | 房主无法通过 UI 直接共享/踢人 | 加 `hostSelfShare()` / `hostKick()` |
+| K-ENG-10 | 密码房间加入流程未接 UI（`onJoinRoom` 固定传 `password = null`） | 🟡 | 密码房间进不去 | 补密码输入对话框 |
+| K-ENG-11 | 设置页与"从房间跳到设置"的导航未接线 | 🟡 | 设置页可达性差 | 1E 收尾 |
+| K-ENG-12 | 诊断面板无 UI 入口（`DiagnosticsCollector.exportReport()` 已可用） | 🟡 | 无法在 App 内看指标 | 1E 收尾 |
 
 ## 6. 文档一致性
 

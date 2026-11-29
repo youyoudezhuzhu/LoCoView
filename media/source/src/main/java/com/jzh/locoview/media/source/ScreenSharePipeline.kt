@@ -44,6 +44,25 @@ class ScreenSharePipeline(
     private var audio: InternalAudioCapture? = null
     private var audioThread: Thread? = null
 
+    /**
+     * 帧出口。默认走构造参数；[bindSink] 可以在**运行中**把它重定向到
+     * 媒体枢纽（MediaHub），不必重建采集管线。
+     *
+     * 为什么要这个间接层：采集授权是"一次性、用户手动点确认"的，
+     * 换一个下游消费者就应该换出口，而不是让用户重新授权。
+     */
+    @Volatile private var sinkVideo: (ByteArray, Long, Boolean, Boolean) -> Unit = onVideoFrame
+    @Volatile private var sinkAudio: (ByteArray, Int, Long) -> Unit = onAudioFrame
+
+    /** 把帧出口重定向（例如接到 MediaHub）。 */
+    fun bindSink(
+        onVideo: (data: ByteArray, captureNanos: Long, keyFrame: Boolean, config: Boolean) -> Unit,
+        onAudio: (pcm: ByteArray, frameCount: Int, timestampNanos: Long) -> Unit,
+    ) {
+        sinkVideo = onVideo
+        sinkAudio = onAudio
+    }
+
     @Volatile private var started = false
     @Volatile private var audioEnabled = false
 
@@ -75,7 +94,7 @@ class ScreenSharePipeline(
         })
 
         // 2) 编码器
-        val enc = ScreenVideoEncoder(clock, onVideoFrame)
+        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> sinkVideo(data, ts, key, cfg) }
         val negotiated = enc.start(config, metrics.width, metrics.height)
         encoder = enc
         val surface: Surface = enc.surface
@@ -118,7 +137,7 @@ class ScreenSharePipeline(
             )
         )
         val t = Thread({
-            a.readLoop { pcm, frames, tsNanos -> onAudioFrame(pcm, frames, tsNanos) }
+            a.readLoop { pcm, frames, tsNanos -> sinkAudio(pcm, frames, tsNanos) }
         }, "locoview-audio").apply { isDaemon = true; start() }
         audioThread = t
         L.i(TAG, "音频采集已启动 ${actual.sampleRate}Hz x${actual.channelCount}")

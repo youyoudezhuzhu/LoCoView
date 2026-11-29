@@ -72,6 +72,14 @@ data class SharingState(
     val audioChannels: Int = 0,
     /** 音频时间戳基准与视频是否同一单调时钟。 */
     val startedAtMs: Long = 0,
+    /**
+     * 共享者的媒体接收端口（观看者向这里订阅）。
+     *
+     * 注意：共享者**不一定是房主**，所以不能复用 `RoomSummary.mediaPort`；
+     * 这个端口由共享者自己绑定后上报，观看者据此订阅。
+     * 端口只对持票据者响应（见 MediaHub）。
+     */
+    val mediaPort: Int = 0,
 ) {
     /** 用于 UI 展示的档位标签（根据实际参数推断，而不是配置值）。 */
     val qualityLabel: String

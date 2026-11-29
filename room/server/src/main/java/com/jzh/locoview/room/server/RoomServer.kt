@@ -390,6 +390,7 @@ class RoomServer(
             audioSampleRate = (payload["sampleRate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             audioChannels = (payload["channels"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             startedAtMs = clock.millis(),
+            mediaPort = (payload["mediaPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
         )
         updateState { it.copy(summary = it.summary.copy(sharing = sharing)) }
         broadcastRoomState()
@@ -578,6 +579,93 @@ class RoomServer(
 
     /** 当前房间摘要（用于发现广播）。 */
     fun summary(): RoomSummary = _state.value.summary
+
+    /**
+     * 房主**自己**开始共享（不经过客户端事件通道）。
+     *
+     * 为什么需要单独一个方法：房主就是服务端，它的 `share_start` 没有 socket 可发，
+     * 但房间状态必须与"成员共享"完全一致（否则观看者的 UI 分支会错）。
+     */
+    fun hostSelfStartSharing(
+        width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
+        hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
+    ) {
+        updateState { st ->
+            st.copy(
+                sharerId = profile.id,
+                members = st.members.map {
+                    if (it.userId == profile.id) it.copy(role = RoomRole.HOST) else it
+                },
+                summary = st.summary.copy(
+                    sharing = SharingState(
+                        active = true,
+                        sharerId = profile.id,
+                        sourceType = MediaSourceType.SCREEN,
+                        captureWidth = width,
+                        captureHeight = height,
+                        captureFps = fps,
+                        codecMime = codec,
+                        bitrateBps = bitrate,
+                        hasAudio = hasAudio,
+                        audioSampleRate = sampleRate,
+                        audioChannels = channels,
+                        startedAtMs = clock.millis(),
+                        mediaPort = mediaPort,
+                    )
+                ),
+            )
+        }
+        broadcastRoomState()
+    }
+
+    /** 房主**自己**停止共享。 */
+    fun hostSelfStopSharing() {
+        updateState { st ->
+            st.copy(
+                sharerId = null,
+                summary = st.summary.copy(sharing = SharingState()),
+                members = st.members.map {
+                    if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
+                },
+            )
+        }
+        broadcastRoomState()
+    }
+
+    /** 房主移除成员（不经过客户端事件通道）。 */
+    fun hostKick(userId: UserId) {
+        val victim = sessions.values.firstOrNull { it.userId == userId } ?: return
+        sendText(victim, Msg.KICKED, buildJsonObject { put("reason", JsonPrimitive("房主将你移出房间")) })
+        runCatching { victim.socket.close() }
+    }
+
+    /** 房主在房间内发言（不经过客户端事件通道）。 */
+    fun hostSay(text: String) {
+        val clean = ChatMessage.sanitizeText(text) ?: return
+        val me = _state.value.members.firstOrNull { it.userId == profile.id } ?: return
+        val msg = ChatMessage(
+            id = "${profile.id.value}-${clock.nanos()}",
+            senderId = profile.id,
+            senderNickname = me.nickname,
+            senderAvatar = me.avatar,
+            text = clean,
+            sentAtMs = clock.millis(),
+            isReaction = ChatMessage.looksLikeEmojiOnly(clean),
+        )
+        chatStore.append(msg)
+        broadcastAll(Msg.CHAT_RECEIVE, buildJsonObject {
+            put("id", JsonPrimitive(msg.id))
+            put("senderId", JsonPrimitive(msg.senderId.value))
+            put("senderNickname", JsonPrimitive(msg.senderNickname))
+            put("senderAvatar", JsonPrimitive(msg.senderAvatar))
+            put("text", JsonPrimitive(msg.text))
+            put("sentAtMs", JsonPrimitive(msg.sentAtMs))
+            put("isReaction", JsonPrimitive(msg.isReaction))
+        })
+    }
+
+    /** 校验票据（供 MediaHub 回调）。 */
+    fun validateMediaTicket(token: String): String? = tickets.validate(token)?.value
 
     companion object {
         private const val TAG = "RoomServer"

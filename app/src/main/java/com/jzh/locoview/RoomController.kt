@@ -2,6 +2,7 @@ package com.jzh.locoview
 
 import android.content.Intent
 import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.diagnostics.DiagnosticsCollector
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.JoinOutcome
 import com.jzh.locoview.core.model.RoomRole
@@ -59,6 +60,11 @@ class RoomController(
 
     /** 共享管线（仅共享者非 null）。 */
     private var sharePipeline: ScreenSharePipeline? = null
+
+    /** 共享者侧媒体枢纽（分发编码帧给观看者）。 */
+    private var mediaHub: com.jzh.locoview.media.transport.MediaHub? = null
+
+    private val mediaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _shareInfo = MutableStateFlow<SourceInfo?>(null)
     val shareInfo: StateFlow<SourceInfo?> = _shareInfo.asStateFlow()
@@ -178,29 +184,61 @@ class RoomController(
             val info = pipeline.start(resultCode, data, config)
             _shareInfo.value = info
             _shareError.value = null
-            // 通知房间：我开始共享了（上报真实参数）
-            notifyShareStarted(info)
+
+            // 启动媒体枢纽：观看者凭票据向这里订阅
+            val hub = com.jzh.locoview.media.transport.MediaHub(
+                scope = mediaScope,
+                clock = container.clock,
+                port = 0, // 系统分配
+                validateTicket = { token ->
+                    session?.server?.validateMediaTicket(token)
+                        ?: session?.client?.currentTicket()?.let { t -> if (t == token) token else null }
+                },
+                onNeedKeyFrame = {
+                    sharePipeline?.requestKeyFrame()
+                    container.diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
+                },
+            )
+            val hubPort = hub.start()
+            mediaHub = hub
+            // 把采集管线接到枢纽：**这一步是之前缺失的接线**
+            pipeline.bindSink(
+                onVideo = { bytes, captureNanos, keyFrame, isConfig ->
+                    hub.submitVideo(bytes, captureNanos, keyFrame, isConfig)
+                    container.diagnostics.inc("count.videoFramesSent")
+                },
+                onAudio = { pcm, frames, tsNanos ->
+                    hub.submitAudio(pcm, tsNanos)
+                },
+            )
+            // 通知房间：我开始共享了（上报**真实参数 + 枢纽端口**）
+            notifyShareStarted(info, hubPort)
         } catch (t: Throwable) {
             L.w(TAG, "启动共享失败: ${t.message}", t)
             _shareError.value = t.message ?: "无法开始共享"
+            runCatching { mediaHub?.stop() }
+            mediaHub = null
             sharePipeline = null
         }
     }
 
-    private fun notifyShareStarted(info: SourceInfo) {
+    private fun notifyShareStarted(info: SourceInfo, mediaPort: Int) {
         val s = session ?: return
         val hasAudio = info.audioEnabled
         when {
-            s.isHost -> {
-                // 房主自己共享：直接改服务端状态（RoomServer 的公开 API 里没有
-                // 直接的 share_start，这里通过 client 语义不可用，所以走服务端内部方法）
-                s.server?.let { srv ->
-                    // RoomServer 没有暴露给"自己"的注入入口，第一阶段先只记日志。
-                    // 真正接线需要加一个 hostSelfShare(info) 方法，已记入 KNOWN_ISSUES。
-                    L.i(TAG, "房主开始共享 ${info.width}x${info.height}@${info.fps} audio=$hasAudio")
-                }
-            }
-            else -> {
+            s.isHost ->
+                s.server?.hostSelfStartSharing(
+                    width = info.width,
+                    height = info.height,
+                    fps = info.fps,
+                    codec = info.videoMime,
+                    bitrate = info.videoBitrateBps,
+                    hasAudio = hasAudio,
+                    sampleRate = info.audioSampleRate,
+                    channels = info.audioChannels,
+                    mediaPort = mediaPort,
+                )
+            else ->
                 s.client?.startSharing(
                     width = info.width,
                     height = info.height,
@@ -210,17 +248,19 @@ class RoomController(
                     hasAudio = hasAudio,
                     sampleRate = info.audioSampleRate,
                     channels = info.audioChannels,
+                    mediaPort = mediaPort,
                 )
-            }
         }
     }
 
     fun stopSharing() {
         runCatching { sharePipeline?.stop() }
         sharePipeline = null
+        runCatching { mediaHub?.stop() }
+        mediaHub = null
         _shareInfo.value = null
         session?.let { s ->
-            if (!s.isHost) s.client?.stopSharing()
+            if (s.isHost) s.server?.hostSelfStopSharing() else s.client?.stopSharing()
         }
         ScreenShareService.stop(com.jzh.locoview.LoCoViewApp.instance)
     }
@@ -231,10 +271,7 @@ class RoomController(
 
     fun sendChat(text: String) {
         val s = session ?: return
-        when {
-            s.isHost -> s.server?.let { /* 房主发言走服务端本地记录 */ }
-            else -> s.client?.sendChat(text)
-        }
+        if (s.isHost) s.server?.hostSay(text) else s.client?.sendChat(text)
     }
 
     // ---------------- 共享申请 ----------------
@@ -251,16 +288,8 @@ class RoomController(
     // ---------------- 管理 ----------------
 
     fun kick(userId: UserId) {
-        session?.let { s ->
-            if (s.isHost) {
-                // 房主踢人：RoomServer 内部按 socketId 处理，需要按 userId 查找。
-                // 第一阶段暴露的是 handleKick（需 host session），这里复用 client 不可用。
-                // 记入 KNOWN_ISSUES：房主自我操作的 API 入口待补。
-                L.i(TAG, "踢人请求（房主）：$userId —— 待补 RoomServer 公开 API")
-            } else {
-                s.client?.kick(userId)
-            }
-        }
+        val s = session ?: return
+        if (s.isHost) s.server?.hostKick(userId) else s.client?.kick(userId)
     }
 
     fun closeRoom() {
@@ -295,6 +324,16 @@ class RoomController(
 
     fun isSelfHost(): Boolean =
         _room.value?.members?.firstOrNull { it.userId == selfId }?.role == RoomRole.HOST
+
+    /**
+     * 观众侧的时钟同步实例（由 RoomClient 持有，走控制通道的 PING/PONG）。
+     * 房主自己没有"与自己对钟"的需求，此时返回一个空实例（RoomClock 会退化为不受信）。
+     */
+    /** 观看者向共享者订阅媒体时用的票据（房主自己不需要）。 */
+    fun currentTicket(): String? = session?.client?.currentTicket()
+
+    fun clockSyncForViewer(): com.jzh.locoview.sync.clock.ClockSync =
+        session?.client?.clockSync ?: com.jzh.locoview.sync.clock.ClockSync(container.clock)
 
     private companion object { const val TAG = "RoomController" }
 }

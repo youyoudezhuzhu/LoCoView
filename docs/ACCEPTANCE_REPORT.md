@@ -9,8 +9,9 @@
 > 全部标记为待验证。没有真机环境时，不得把"编译通过"当作"功能通过"。
 
 - 版本：`0.1.0-alpha.1`
-- 日期：2026-11-29
+- 日期：2026-11-30
 - 设备：**无**（本环境无 Android 真机，也无模拟器图形能力）
+- 代码规模：26 个 Gradle 模块，Kotlin 源码约 1.1 万行，单测 156 项全绿
 
 ## 1. 项目与工程
 
@@ -195,28 +196,54 @@
 
 ## 12. 单元测试结果
 
-本地执行 `./gradlew testDebugUnitTest`，**31 项全部通过，0 失败**：
+本地执行 `./gradlew test --continue`，**156 项全部通过，0 失败、0 错误**：
 
 | 模块 | 测试类 | 项数 |
 |---|---|---|
-| `sync:clock` | `ClockSyncTest` | 7 |
-| `media:transport` | `TransportTest` | 9 |
-| `sync:audio` | `AudioClockTest` | 7 |
-| `sync:video` | `VideoSchedulerTest` | 8 |
+| `sync:clock` | `ClockSyncTest` | 14 |
+| `media:transport` | `TransportTest` | 18 |
+| `sync:audio` | `AudioClockTest` | 14 |
+| `sync:video` | `VideoSchedulerTest` | 16 |
+| `feature:player` | `DanmakuEngineTest` 等 | 20 |
+| `feature:room` | `RoomAddressesTest`、`RoomUiLogicTest` 等 | 74 |
 
-覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归、样本过期、重置；
-分片/重组（乱序/丢片/重复/回绕/畸形包）；音频时钟锚定与缓冲深度；
-视频调度四决策与统计。
+覆盖：
+- 四时间戳 offset/RTT、min-RTT 滤波、ppm 回归、样本过期、重置；
+- 分片/重组（乱序/丢片/重复/回绕/畸形包/超大帧）；
+- 音频时钟锚定、缓冲深度、媒体时间上限保护；
+- 视频调度四决策（WAIT/RENDER_NOW/DROP/RESYNC）与统计；
+- 弹幕轨道分配、不重叠、满轨丢弃、出界回收；
+- 房间地址解析（IPv4/IPv6/缺端口/非法端口/主机名）、房间 UI 状态推导。
+
+**未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、`media:encoder`、
+`media:decoder`、`app` 层（这些依赖 Android framework 或 socket，需 instrumented test / 真机）。
+
+## 12.1 APK 构建结果
+
+| 项 | 结果 |
+|---|---|
+| 命令 | `./gradlew :app:assembleDebug` |
+| 结果 | **BUILD SUCCESSFUL** |
+| 产物 | `app/build/outputs/apk/debug/app-debug.apk` |
+| 大小 | 62 MB（debug，含全部模块 + 未裁剪资源） |
+| 包名 | `com.jzh.locoview` |
+| versionName | `0.1.0-alpha.1`（versionCode 1） |
+| minSdk / targetSdk | 29 / 36 |
+| 签名 | debug 签名（release 需自备 keystore，见 CI 配置） |
+
+**说明**：能构建成功 ≠ 功能可用。APK 内的媒体分发通道（`RoomController` 里的
+`onVideoFrame` / `onAudioFrame`）仍是 TODO 桩，帧在当前版本被丢弃。见 §13 与
+`docs/KNOWN_ISSUES.md` K-ENG-3。
 
 ## 13. 阶段完成度
 
 | 阶段 | 内容 | 完成度 |
 |---|---|---|
 | 1A 项目初始化 + 调研 + CI | 仓库/骨架/调研/CI | ✅ 基本完成 |
-| 1B 媒体技术验证 | 采集/编码/解码/传输 Demo | 🔵 代码就绪，**未真机跑通** |
+| 1B 媒体技术验证 | 采集/编码/解码/传输 Demo | 🟡 采集/编码/解码/传输/渲染代码全部就绪且编译通过，**但发送侧到接收侧的接线仍是桩**（`onVideoFrame` 丢弃），**未真机跑通** |
 | 1C 同步引擎 | 时钟/音频/视频/多端 | ✅ 算法完成（31 单测），多端未联调 |
 | 1D 房间及用户系统 | 身份/发现/房间/聊天/安全 | ✅ 服务端+客户端完成 |
-| 1E 正式 UI | 全部页面 | ⬜ 未开始 |
+| 1E 正式 UI | 全部页面 | 🟡 首页/房间/观影/成员/邀请/IP 加入/资料/设置**已实现**（4000+ 行 Compose，156 单测）；**未接入真机验证**，设置页跳转与二维码入口未接 |
 | 1F 全面验证 | 真机矩阵 | ⬜ 未开始（无真机环境） |
 
 ## 14. 结论
@@ -224,10 +251,16 @@
 **第一阶段（1A）已完成**：仓库、工程骨架、调研文档、核心算法与协议实现、CI、许可证。
 
 **未完成且必须诚实标注**：
-1. **UI 完全未做**（1E）——当前 APK 只有一个占位文本；
-2. **采集/编码/解码/传输未端到端跑通**（1B）——代码逻辑完整但无真机验证；
-3. **所有性能指标未实测**——文档中的目标不是实测值；
-4. **mDNS、二维码、手动 IP 的 UI 入口未做**；
-5. **诊断面板与日志导出未做**。
+1. **媒体分发通道未接线**（1B 关键缺口）：`RoomController.startSharing()` 的
+   `onVideoFrame`/`onAudioFrame` 是 TODO 桩，采集到的帧没有进入 `MediaSender`；
+   接收侧 `MediaSession` 已完整实现但**没有数据源**。这是当前最大的未完成项。
+2. **采集/编码/解码未端到端跑通**——代码逻辑完整、编译通过、单测覆盖算法层，但无真机验证。
+3. **所有性能指标未实测**——文档中的目标不是实测值。
+4. **mDNS 发现未实现**（只有 UDP 广播）；**二维码为明确标注的占位**（非假二维码）。
+5. **诊断面板 UI 与日志导出未做**（`DiagnosticsCollector` 已实现导出文本，无界面入口）。
+6. **房主自我操作的若干 API 入口待补**：房主自己开始共享/踢人需要 `RoomServer` 额外公开方法
+   （见 `docs/KNOWN_ISSUES.md` K-ENG-9）。
+7. **密码房间加入流程未接 UI**：`onJoinRoom` 当前固定传 `password = null`，
+   密码房间会加入失败（需要补密码输入对话框）。
 
 **下一步**：按 `docs/TEST_PLAN.md` 搭真机环境 → 跑 1B 最小 Demo（采集→编码→传输→解码显示）→ 补 UI → 1F 全面验证。

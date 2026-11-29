@@ -48,6 +48,7 @@ fun encodeSharing(s: SharingState): JsonObject = buildJsonObject {
     put("sampleRate", JsonPrimitive(s.audioSampleRate))
     put("channels", JsonPrimitive(s.audioChannels))
     put("startedAtMs", JsonPrimitive(s.startedAtMs))
+    put("mediaPort", JsonPrimitive(s.mediaPort))
 }
 
 fun encodeRoomState(st: RoomState): JsonObject = buildJsonObject {
