@@ -65,6 +65,13 @@
 | K-ENG-11 | 设置页与"从房间跳到设置"的导航未接线 | 🟡 | 设置页可达性差 | 1E 收尾 |
 | K-ENG-12 | 诊断面板无 UI 入口（`DiagnosticsCollector.exportReport()` 已可用） | 🟡 | 无法在 App 内看指标 | 1E 收尾 |
 
+## 5.1 CI 状态
+
+| # | 问题 | 状态 | 说明 |
+|---|---|---|---|
+| K-CI-1 | **GitHub Actions 无法执行**：私有仓库 Actions 分钟数/账单受限 | 🔴 | 实测报错：`The job was not started because recent account payments have failed or your spending limit needs to be increased`。**这不是 workflow 配置问题**——YAML 已本地校验通过、步骤拆分合理。两条 run（`fdb38e4`、`47e57eb`）都在启动阶段被拒，因此**没有任何 CI 结论**。需在 GitHub 账号的 Billing 里处理，或把仓库转为 public / 换用自建 runner。 |
+| K-CI-2 | 因此 `build.yml` 与 `pr-check.yml` 的**实际有效性未经验证** | 🔵 | 本地等价命令（`test`/`lint`/`assembleDebug`）已跑通，但 GitHub 侧未跑 |
+
 ## 6. 文档一致性
 
 | # | 问题 | 状态 | 说明 |

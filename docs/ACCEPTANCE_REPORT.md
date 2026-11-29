@@ -21,7 +21,7 @@
 | Kotlin + Compose + MD3 | Gradle 多模块，`kotlin.plugin.compose` | `build.gradle.kts`、`gradle/libs.versions.toml` | 编译通过 | ✅ |
 | 最低 Android 10（API 29） | `minSdk = 29` | `app/build.gradle.kts` | 构建检查 | ✅ |
 | 模块化架构 | 26 个模块，单向依赖 | `settings.gradle.kts`、各 `build.gradle.kts` | `./gradlew projects` | ✅ |
-| 自动构建 CI | GitHub Actions: test/lint/assembleDebug/assembleRelease | `.github/workflows/build.yml` | CI 运行 | 🔵（未在 CI 实跑） |
+| 自动构建 CI | GitHub Actions: test/lint/assembleDebug/assembleRelease | `.github/workflows/build.yml` | CI 运行 | 🔴 **CI 未能执行**（账号 Billing 限制，见 KNOWN_ISSUES K-CI-1）；workflow 本身已本地校验 YAML 通过 |
 | APK 产物 | `:app:assembleDebug` | — | 本地构建 | ✅ 本地构建成功 |
 | 版本管理 | 语义化版本 + CHANGELOG | `CHANGELOG.md` | 人工审阅 | ✅ |
 | 文档 11 份 | docs/ 下 11 个 md | `docs/` | 文件存在 | ✅ |
