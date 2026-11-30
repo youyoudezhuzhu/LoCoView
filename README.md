@@ -148,13 +148,23 @@ LoCoView
 
 | 阶段 | 状态 |
 |---|---|
-| 1A 项目初始化 / 调研 / CI | ✅ 仓库、26 模块骨架、762 行源码级调研、11 份文档、Apache-2.0 + 第三方声明 |
+| 1A 项目初始化 / 调研 / CI | ✅ 仓库、26 模块骨架、762 行源码级调研、11 份文档、Apache-2.0 + 第三方声明、**云端 CI 全绿** |
 | 1B 媒体技术验证 | 🟡 采集→编码→订阅式分发→解码→渲染**全链路已接线并编译通过**，**未真机验证** |
 | 1C 同步引擎 | ✅ 时钟同步 / 音频主时钟 / 视频调度 / 房间时钟，28 项单测 |
 | 1D 房间与用户系统 | ✅ 身份 / 发现 / 房间 / 聊天 / 共享审批 / 票据 / 重连 |
 | 1E 正式 UI | 🟡 全部页面已实现（4000+ 行 Compose），未真机验证；设置跳转与二维码入口未接 |
 | 1F 全面验证 | ⬜ 无真机环境 |
 
-**156 项单元测试全绿**（`./gradlew test --continue`）。
-**已知限制**：没有做过任何真机测试；GitHub Actions 因账号 Billing 限制未执行。
+**156 项单元测试全绿** · **Lint 0 error（硬门禁）** · **云端 CI 全绿**
+
+| 云端构建验证 | 结果 |
+|---|---|
+| 运行环境 | GitHub Actions · ubuntu-26.04 · JDK 17 |
+| Unit tests | ✅ 通过 |
+| Android Lint | ✅ 通过（0 error） |
+| assembleDebug | ✅ 通过 |
+| assembleRelease（配置校验） | ✅ 通过 |
+| APK | 65,090,418 字节，SHA-256 `07714b75…63a3d`（见 Release 的 `SHA256SUMS.txt`） |
+
+**已知限制**：没有做过任何真机测试——所有延迟/同步数字是设计目标，不是实测值。
 逐项状态见 [`docs/ACCEPTANCE_REPORT.md`](docs/ACCEPTANCE_REPORT.md)，问题清单见 [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md)。
