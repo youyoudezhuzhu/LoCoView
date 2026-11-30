@@ -25,6 +25,7 @@ android {
 }
 
 dependencies {
+    api(project(":core:design"))
     api(project(":core:model"))
     api(project(":core:common"))
     api(project(":room:client"))

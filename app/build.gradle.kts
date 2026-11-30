@@ -56,6 +56,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:storage"))
     implementation(project(":core:diagnostics"))
+    implementation(project(":core:design"))
     implementation(project(":room:discovery"))
     implementation(project(":room:server"))
     implementation(project(":room:client"))

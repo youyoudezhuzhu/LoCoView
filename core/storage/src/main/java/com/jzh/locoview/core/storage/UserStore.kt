@@ -43,6 +43,8 @@ class UserStore(private val context: Context) {
         val DEFAULT_QUALITY = stringPreferencesKey("default_quality")
         val SYNC_MODE = stringPreferencesKey("sync_mode")
         val RECENT_IP = stringPreferencesKey("recent_ip")
+        /** 最近用过的头像 Emoji，逗号分隔（最多 8 个）。 */
+        val RECENT_AVATARS = stringPreferencesKey("recent_avatars")
     }
 
     /** 首次启动时生成身份；之后只读。 */
@@ -61,6 +63,7 @@ class UserStore(private val context: Context) {
 
     suspend fun saveProfile(profile: UserProfile) {
         context.userDataStore.edit { it.writeProfile(profile) }
+        rememberAvatar(profile.avatar)
     }
 
     val displayMode: Flow<MessageDisplayMode> =
@@ -110,6 +113,33 @@ class UserStore(private val context: Context) {
 
     suspend fun setSyncMode(value: String) {
         context.userDataStore.edit { it[Keys.SYNC_MODE] = value }
+    }
+
+    /**
+     * 最近使用过的头像。
+     *
+     * 为什么要存这个：用户自定义 Emoji 后，下次想换回来得重新从系统 Emoji 键盘
+     * 里翻——体验很差。记住最近用过的 8 个，一键切回。
+     */
+    val recentAvatars: Flow<List<String>> = context.userDataStore.data.map { prefs ->
+        prefs[Keys.RECENT_AVATARS]
+            ?.split('\u001F')
+            ?.filter { it.isNotBlank() }
+            ?.take(8)
+            ?: emptyList()
+    }
+
+    /** 记录一个最近使用的头像（去重、置顶、上限 8）。 */
+    suspend fun rememberAvatar(avatar: String) {
+        if (avatar.isBlank()) return
+        context.userDataStore.edit { prefs ->
+            val current = prefs[Keys.RECENT_AVATARS]
+                ?.split('\u001F')
+                ?.filter { it.isNotBlank() }
+                ?: emptyList()
+            val next = (listOf(avatar) + current.filterNot { it == avatar }).take(8)
+            prefs[Keys.RECENT_AVATARS] = next.joinToString("\u001F")
+        }
     }
 
     suspend fun rememberIp(ip: String) {

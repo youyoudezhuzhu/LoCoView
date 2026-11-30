@@ -64,6 +64,15 @@ class RoomController(
     /** 共享者侧媒体枢纽（分发编码帧给观看者）。 */
     private var mediaHub: com.jzh.locoview.media.transport.MediaHub? = null
 
+    /** 浏览器模式（局域网内浏览器作为观看者）。 */
+    private var browserBridge: com.jzh.locoview.media.transport.web.BrowserModeBridge? = null
+    private var browserServer: com.jzh.locoview.media.transport.web.BrowserStreamServer? = null
+    private var browserPort: Int = 0
+
+    private val _browserMode = MutableStateFlow(BrowserModeState())
+    /** 浏览器模式状态：是否开启、端口、观看人数、URL 提示。 */
+    val browserMode: StateFlow<BrowserModeState> = _browserMode.asStateFlow()
+
     private val mediaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _shareInfo = MutableStateFlow<SourceInfo?>(null)
@@ -161,6 +170,8 @@ class RoomController(
         resultCode: Int,
         data: Intent,
         config: SourceConfig,
+        /** 是否同时开启局域网浏览器模式（浏览器作为观看者）。 */
+        enableBrowserMode: Boolean = false,
     ) {
         val ctx = container.let { com.jzh.locoview.LoCoViewApp.instance }
         val pipeline = ScreenSharePipeline(
@@ -211,6 +222,9 @@ class RoomController(
                     hub.submitAudio(pcm, tsNanos)
                 },
             )
+            // 浏览器模式：如果用户在开始共享时勾选了，就一起开
+            if (enableBrowserMode) startBrowserMode(info)
+
             // 通知房间：我开始共享了（上报**真实参数 + 枢纽端口**）
             notifyShareStarted(info, hubPort)
         } catch (t: Throwable) {
@@ -254,6 +268,7 @@ class RoomController(
     }
 
     fun stopSharing() {
+        stopBrowserMode()
         runCatching { sharePipeline?.stop() }
         sharePipeline = null
         runCatching { mediaHub?.stop() }
@@ -265,7 +280,129 @@ class RoomController(
         ScreenShareService.stop(com.jzh.locoview.LoCoViewApp.instance)
     }
 
-    fun requestKeyFrame() = sharePipeline?.requestKeyFrame()
+    fun requestKeyFrame() {
+        sharePipeline?.requestKeyFrame()
+        browserBridge?.keyFrameCallback?.invoke()
+    }
+
+    // ---------------- 浏览器模式 ----------------
+
+    /**
+     * 开启局域网浏览器模式。
+     *
+     * 浏览器访问 `http://<手机IP>:<port>/?t=<ticket>` 即可观看。
+     * 为什么用浏览器 + MSE 而不是 WebRTC：局域网直连不需要信令/ICE，
+     * 而 MSE 能精确控制缓冲（见 BrowserStreamServer 的注释）。
+     */
+    private fun startBrowserMode(info: SourceInfo) {
+        try {
+            val srv = com.jzh.locoview.media.transport.web.BrowserStreamServer(
+                validateTicket = { token ->
+                    // 与 App 内的媒体票据同源；房主侧用 server 的校验，
+                    // 成员共享者侧用 client 的当前票据比对。
+                    session?.server?.validateMediaTicket(token) != null ||
+                        session?.client?.currentTicket()?.let { it == token } == true
+                },
+                roomInfo = { buildRoomInfoJson() },
+                onChatFromBrowser = { nick, text ->
+                    // 浏览器观众发的消息进入房间聊天
+                    sendChat("[$nick] $text")
+                },
+                recentChatJson = { buildChatJson() },
+            )
+            browserServer = srv
+            val bridge = com.jzh.locoview.media.transport.web.BrowserModeBridge(
+                clock = container.clock,
+                server = srv,
+            )
+            browserBridge = bridge
+            bridge.keyFrameCallback = { sharePipeline?.requestKeyFrame() }
+
+            val port = srv.start()
+            browserPort = port
+            bridge.start(
+                width = info.width,
+                height = info.height,
+                fps = info.fps,
+                validateTicket = { token ->
+                    session?.server?.validateMediaTicket(token) != null ||
+                        session?.client?.currentTicket()?.let { it == token } == true
+                },
+                roomInfo = { buildRoomInfoJson() },
+                onChat = { nick, text -> sendChat("[$nick] $text") },
+                recentChat = { buildChatJson() },
+                port = port,
+            )
+
+            val ip = com.jzh.locoview.core.network.LanAddress.primaryHostAddress() ?: "127.0.0.1"
+            val ticket = session?.server?.let { "_" } ?: session?.client?.currentTicket() ?: ""
+            _browserMode.value = BrowserModeState(
+                enabled = true,
+                port = port,
+                host = ip,
+                ticketHint = ticket,
+                viewers = 0,
+            )
+            L.i(TAG, "浏览器模式已开启 http://$ip:$port")
+        } catch (t: Throwable) {
+            L.w(TAG, "浏览器模式启动失败: ${t.message}", t)
+            _browserMode.value = BrowserModeState(error = t.message ?: "浏览器模式启动失败")
+        }
+    }
+
+    /** 停止浏览器模式（共享结束时自动调用）。 */
+    private fun stopBrowserMode() {
+        runCatching { browserBridge?.stop() }
+        browserBridge = null
+        runCatching { browserServer?.stop() }
+        browserServer = null
+        browserPort = 0
+        _browserMode.value = BrowserModeState()
+    }
+
+    /** 浏览器模式状态快照（给 UI 用）。 */
+    data class BrowserModeState(
+        val enabled: Boolean = false,
+        val port: Int = 0,
+        val host: String = "",
+        val ticketHint: String = "",
+        val viewers: Int = 0,
+        val error: String? = null,
+    ) {
+        /** 给用户看的完整地址（浏览器里直接打开）。 */
+        val url: String get() = if (enabled && host.isNotEmpty()) "http://$host:$port" else ""
+    }
+
+    private fun buildRoomInfoJson(): String {
+        val room = _room.value ?: return """{"name":"未加入房间","members":0}"""
+        val sharing = room.summary.sharing
+        val quality = sharing.qualityLabel.replace("\"", "")
+        val name = room.summary.name.replace("\"", "")
+        return buildString {
+            append("{"); append("\"name\":\""); append(name); append("\",")
+            append("\"members\":"); append(room.members.size); append(",")
+            append("\"sharing\":"); append(sharing.active); append(",")
+            append("\"quality\":\""); append(quality); append("\",")
+            append("\"width\":"); append(sharing.captureWidth); append(",")
+            append("\"height\":"); append(sharing.captureHeight)
+            append("}")
+        }
+    }
+
+    private fun buildChatJson(): String {
+        val list = _chat.value
+        return buildString {
+            append("[")
+            list.takeLast(20).forEachIndexed { i, m ->
+                if (i > 0) append(",")
+                append("{\"id\":\""); append(m.id); append("\",")
+                append("\"nick\":\""); append(m.senderNickname.replace("\"", "")); append("\",")
+                append("\"avatar\":\""); append(m.senderAvatar.replace("\"", "")); append("\",")
+                append("\"text\":\""); append(m.text.replace("\"", "\\\"").replace("\n", " ")); append("\"}")
+            }
+            append("]")
+        }
+    }
 
     // ---------------- 聊天 ----------------
 
@@ -303,6 +440,7 @@ class RoomController(
 
     fun leave() {
         stopSharing()
+        stopBrowserMode()
         session?.client?.let { c -> scope.launch { c.leave() } }
         runCatching { session?.server?.close("所有人已离开") }
         container.endSession()

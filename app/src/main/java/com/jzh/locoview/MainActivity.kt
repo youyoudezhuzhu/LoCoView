@@ -50,7 +50,7 @@ import com.jzh.locoview.feature.room.rememberJoinByIpState
 import com.jzh.locoview.media.renderer.AspectRatioMode
 import com.jzh.locoview.service.ScreenShareService
 import com.jzh.locoview.sync.multidevice.SyncMode
-import com.jzh.locoview.ui.LoCoViewTheme
+import com.jzh.locoview.core.design.LoCoViewTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -93,6 +93,7 @@ private fun LoCoViewRoot() {
     var controller by remember { mutableStateOf<RoomController?>(null) }
 
     var showProfileEditor by remember { mutableStateOf(false) }
+    var recentAvatars by remember { mutableStateOf<List<String>>(emptyList()) }
     var showCreateRoom by remember { mutableStateOf(false) }
     var showJoinByIp by remember { mutableStateOf(false) }
     var showMemberList by remember { mutableStateOf(false) }
@@ -117,6 +118,7 @@ private fun LoCoViewRoot() {
         container.scanner.start()
         runCatching { app.userStore.displayMode.first() }.getOrNull()?.let { messageMode = it }
         runCatching { app.userStore.danmaku.first() }.getOrNull()?.let { danmakuSettings = it }
+        runCatching { app.userStore.recentAvatars.first() }.getOrNull()?.let { recentAvatars = it }
     }
 
     val rooms by container.scanner.rooms.collectAsState()
@@ -257,6 +259,7 @@ private fun LoCoViewRoot() {
                 ProfileEditorSheet(
                     initialNickname = cur.nickname,
                     initialAvatar = cur.avatar,
+                    recentAvatars = recentAvatars,
                     onDismiss = { showProfileEditor = false },
                     onSave = { nickname, avatar ->
                         val updated = cur.copy(nickname = nickname, avatar = avatar)
