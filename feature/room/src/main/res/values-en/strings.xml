@@ -47,6 +47,7 @@
     <string name="room_waiting_role_host">Host</string>
     <string name="room_waiting_role_sharer">Sharer</string>
     <string name="room_waiting_seat_empty">Empty seat</string>
+    <string name="room_waiting_members_hint">Tap a member to open the manage panel</string>
 
     <string name="sharing_empty_title">Nobody is sharing yet</string>
     <string name="sharing_empty_body">Once someone shares, everyone in the room watches the same thing. Video stays on your local network.</string>
@@ -91,8 +92,13 @@
     <string name="room_invite_title">Invite people</string>
     <string name="room_invite_body">Ask them to tap Join by IP on the home screen, or scan the code below.</string>
     <string name="room_invite_room_id">Room %1$s</string>
+    <string name="room_invite_room_id_label">Room ID</string>
     <string name="room_invite_address">Address %1$s</string>
+    <string name="room_invite_address_label">LAN address (they type it in)</string>
     <string name="room_invite_address_unknown">Address: waiting for the network</string>
+    <string name="room_invite_browser_label">Open in a browser (no app needed)</string>
+    <string name="room_invite_browser_pending">Once screen sharing starts, an address opens in any browser here</string>
+    <string name="room_invite_browser_note">On the same Wi-Fi, open the address above in a phone or desktop browser</string>
     <string name="room_invite_qr_placeholder">QR placeholder</string>
     <string name="room_invite_qr_note">The QR entry point is still being built. Local discovery first, manual address as fallback.</string>
     <string name="room_invite_copy">Copy address</string>
@@ -108,6 +114,10 @@
     <string name="member_list_host_only_note">Only the host can remove members or close the room.</string>
     <string name="member_list_watching">Watching</string>
     <string name="member_list_not_watching">Not watching</string>
+
+    <string name="join_password_title">Join “%1$s”</string>
+    <string name="join_password_body">This room is password protected. Enter the password to join.</string>
+    <string name="join_password_action">Join</string>
 
     <string name="join_ip_title">Join by IP</string>
     <string name="join_ip_hint">Enter the address shown on the host screen, for example 192.168.1.20:8888.</string>

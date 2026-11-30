@@ -1,10 +1,14 @@
 package com.jzh.locoview.feature.room
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +25,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -35,33 +39,32 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jzh.locoview.core.design.LcMotion
+import com.jzh.locoview.core.design.LcPageBackground
+import com.jzh.locoview.core.design.LcShape
+import com.jzh.locoview.core.design.LcSpace
+import com.jzh.locoview.core.design.LcSurface
+import com.jzh.locoview.core.design.onSurfaceFaintCompat
+import com.jzh.locoview.core.design.onSurfaceGhostCompat
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.Member
 import com.jzh.locoview.core.model.RoomRole
@@ -73,14 +76,24 @@ import com.jzh.locoview.core.model.UserId
 /**
  * 房间等待界面（docs/UI_DESIGN.md §3「房间等待」、PRD §13）。
  *
- * 这一屏要同时回答三个问题，所以布局按这个顺序自上而下：
- * 1. **我在哪个房间、谁是房主、还有谁来** → 顶部标题 + 成员网格；
- * 2. **现在能不能看** → 共享状态卡（未共享时是引导卡，不是空白播放器）；
- * 3. **大家在说什么、我能做什么** → 聊天区 + 底部操作。
+ * ## 这一屏要回答三个问题，所以布局按这个顺序自上而下
  *
- * 为什么整屏只用一个 LazyColumn：成员网格 + 共享卡 + 聊天列表如果各自滚动，
- * 会变成三层嵌套滚动，手指下去不知道滚谁；一个列表让"房间内容"是连续的。
+ * 1. **我在哪个房间、谁是房主、还有谁来** → 顶部信息条 + 成员网格；
+ * 2. **现在能不能看** → 共享状态卡（未共享时是引导卡，不是空白播放器）；
+ * 3. **大家在说什么、我能做什么** → 聊天区 + 底部操作栏。
+ *
+ * ## 为什么整屏只用一个 LazyColumn
+ *
+ * 成员网格 + 共享卡 + 聊天列表如果各自滚动，会变成三层嵌套滚动，
+ * 手指下去不知道滚谁；一个列表让"房间内容"是一条连续的幕布。
  * 聊天消息放到列表末尾，新消息出现时自动滚到底。
+ *
+ * ## 视觉上的"电影院"而非"工具软件"
+ *
+ * - 没有 AppBar、没有分割线、没有分页 Tab；
+ * - 顶部只留房间名（唯一的大字）+ 一行等宽的房间号 + 人数；
+ * - 强调色只出现在**一个**地方：底部"开始观看"主按钮（或未共享时的"申请共享"）；
+ * - 区块之间靠 24dp 留白 + 面色阶梯分开，不靠线条。
  *
  * 纯函数式：房间状态与聊天记录都由参数传入，事件用 lambda 回调，
  * 所以这一屏可以在没有任何服务端/ViewModel 的情况下做 Preview。
@@ -120,114 +133,115 @@ fun RoomWaitingScreen(
 
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
 
-    Column(modifier = modifier.fillMaxSize().imePadding()) {
-        RoomHeader(
-            summary = summary,
-            memberCount = members.size,
-            onCopyRoomId = onCopyRoomId,
-        )
+    LcPageBackground(modifier = modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding()) {
+            RoomHeader(
+                summary = summary,
+                memberCount = members.size,
+                onCopyRoomId = onCopyRoomId,
+                onLeave = { confirmLeave = true },
+            )
 
-        AnimatedVisibility(
-            visible = reconnecting,
-            enter = expandVertically(),
-            exit = shrinkVertically(),
-        ) {
-            ReconnectingBar()
-        }
+            AnimatedVisibility(
+                visible = reconnecting,
+                enter = expandVertically(tween(LcMotion.STANDARD_MS)) + fadeIn(tween(LcMotion.QUICK_MS)),
+                exit = shrinkVertically(tween(LcMotion.STANDARD_MS)) + fadeOut(tween(LcMotion.QUICK_MS)),
+            ) {
+                ReconnectingBar()
+            }
 
-        // 房主视角的共享申请横幅：置顶且不参与滚动，避免被聊天顶走
-        val pendingId = room.pendingShareRequest
-        val pendingMember = pendingId?.let { id -> members.firstOrNull { it.userId == id } }
-        if (isHost && pendingMember != null) {
-            ShareRequestBanner(
-                applicantNickname = pendingMember.nickname,
-                onAccept = { onRespondShareRequest(true) },
-                onDecline = { onRespondShareRequest(false) },
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            // 房主视角的共享申请横幅：置顶且不参与滚动，避免被聊天顶走
+            val pendingId = room.pendingShareRequest
+            val pendingMember = pendingId?.let { id -> members.firstOrNull { it.userId == id } }
+            if (isHost && pendingMember != null) {
+                ShareRequestBanner(
+                    applicantNickname = pendingMember.nickname,
+                    onAccept = { onRespondShareRequest(true) },
+                    onDecline = { onRespondShareRequest(false) },
+                    modifier = Modifier.padding(horizontal = LcSpace.pageH, vertical = LcSpace.sm),
+                )
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(
+                    start = LcSpace.pageH,
+                    end = LcSpace.pageH,
+                    top = LcSpace.md,
+                    bottom = LcSpace.lg,
+                ),
+                verticalArrangement = Arrangement.spacedBy(LcSpace.sectionGap),
+            ) {
+                item(key = "sharing") {
+                    SharingStatusCard(
+                        sharing = summary.sharing,
+                        sharerNickname = summary.sharing.sharerId
+                            ?.let { id -> members.firstOrNull { it.userId == id }?.nickname },
+                        requestState = shareRequestState(room = room, selfId = selfId),
+                        isHost = isHost,
+                        onRequestShare = onRequestShare,
+                        onRespondShareRequest = onRespondShareRequest,
+                        onStartSharing = onStartSharing,
+                        onStopSharing = onStopSharing,
+                        onWatch = onStartWatching,
+                    )
+                }
+
+                item(key = "members") {
+                    MemberGridSection(
+                        members = members,
+                        maxMembers = summary.maxMembers,
+                        selfId = selfId,
+                        isHost = isHost,
+                        onOpenManage = onOpenManage,
+                    )
+                }
+
+                item(key = "chat-header") {
+                    SectionHeader(
+                        titleRes = R.string.room_chat_section,
+                        trailingRes = R.string.room_chat_hint,
+                    )
+                }
+
+                if (chatMessages.isEmpty()) {
+                    item(key = "chat-empty") {
+                        ChatEmptyHint()
+                    }
+                } else {
+                    items(chatMessages, key = { it.id }) { message ->
+                        ChatMessageRow(message = message, isSelf = message.senderId == selfId)
+                    }
+                }
+            }
+
+            ChatInputBar(onSend = onSendChat)
+
+            RoomActionBar(
+                onOpenInvite = onOpenInvite,
+                onOpenManage = onOpenManage,
+                onLeave = { confirmLeave = true },
+                isHost = isHost,
+                sharingActive = summary.sharing.active,
+                onStartWatching = onStartWatching,
             )
         }
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(RoomSectionGap),
-        ) {
-            item(key = "sharing") {
-                SharingStatusCard(
-                    sharing = summary.sharing,
-                    sharerNickname = summary.sharing.sharerId
-                        ?.let { id -> members.firstOrNull { it.userId == id }?.nickname },
-                    requestState = shareRequestState(room = room, selfId = selfId),
-                    isHost = isHost,
-                    onRequestShare = onRequestShare,
-                    onRespondShareRequest = onRespondShareRequest,
-                    onStartSharing = onStartSharing,
-                    onStopSharing = onStopSharing,
-                    onWatch = onStartWatching,
-                )
-            }
-
-            item(key = "members") {
-                MemberGridSection(
-                    members = members,
-                    maxMembers = summary.maxMembers,
-                    selfId = selfId,
-                    isHost = isHost,
-                    onOpenManage = onOpenManage,
-                )
-            }
-
-            item(key = "chat-header") {
-                SectionHeader(
-                    titleRes = R.string.room_chat_section,
-                    trailingRes = R.string.room_chat_hint,
-                )
-            }
-
-            if (chatMessages.isEmpty()) {
-                item(key = "chat-empty") {
-                    ChatEmptyHint()
-                }
-            } else {
-                items(chatMessages, key = { it.id }) { message ->
-                    ChatMessageRow(message = message, isSelf = message.senderId == selfId)
-                }
-            }
-        }
-
-        ChatInputBar(onSend = onSendChat)
-        RoomActionBar(
-            onOpenInvite = onOpenInvite,
-            onOpenManage = onOpenManage,
-            onLeave = { confirmLeave = true },
-            isHost = isHost,
-        )
     }
 
     if (confirmLeave) {
-        AlertDialog(
+        RoomDialog(
             onDismissRequest = { confirmLeave = false },
-            title = { Text(stringResource(R.string.room_leave_confirm_title)) },
-            text = { Text(stringResource(R.string.room_leave_confirm_body)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmLeave = false
-                        onLeave()
-                    }
-                ) {
-                    Text(
-                        text = stringResource(R.string.room_action_leave),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+            title = stringResource(R.string.room_leave_confirm_title),
+            message = stringResource(R.string.room_leave_confirm_body),
+            confirmText = stringResource(R.string.room_action_leave),
+            confirmDanger = true,
+            onConfirm = {
+                confirmLeave = false
+                onLeave()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmLeave = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { confirmLeave = false },
         )
     }
 }
@@ -262,117 +276,125 @@ fun shareRequestState(room: RoomState, selfId: UserId?): ShareRequestUiState {
 // ---------------------------------------------------------------------------
 
 /**
- * 顶部标题区：房间名 + 房主 + 人数 + 房间号。
+ * 顶部信息条：房间名（唯一大字）+ 等宽房间号（可点击复制）+ 人数 + 离开。
  *
- * 房间号做成可点击的复制按钮，而不是只展示：口头念 6 位短码容易错，
- * 但"点一下复制再发微信"是这个场景下最真实的动作。
+ * 房间号做成可点击的复制入口，而不是只展示：口头念 6 位短码容易错，
+ * 但"点一下复制再发微信"是这个场景下最真实的动作。用等宽字体是因为
+ * 短码里 0/O、1/l 必须在字形上分得开。
+ *
+ * 不做 AppBar、不画分割线：房间名下面直接就是内容，顶部到内容的距离
+ * 只有 [LcSpace.md]，因为这一屏的主角是成员和共享状态，不是标题。
  */
 @Composable
 private fun RoomHeader(
     summary: RoomSummary,
     memberCount: Int,
     onCopyRoomId: () -> Unit,
+    onLeave: () -> Unit,
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 4.dp),
+            .padding(start = LcSpace.pageH, end = LcSpace.sm, top = LcSpace.xl, bottom = LcSpace.xs),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = summary.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MemberAvatar(avatar = summary.hostAvatar, size = AvatarSize.SMALL)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.room_waiting_host_line, summary.hostNickname),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (summary.hasPassword) {
-                        Spacer(Modifier.width(8.dp))
-                        Text("🔒", fontSize = 11.sp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.room_waiting_password_room),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = stringResource(
-                        R.string.room_waiting_members_count,
-                        memberCount,
-                        summary.maxMembers,
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(4.dp))
-                // 房间号 + 复制：整块可点，扩大触摸目标到 48dp 高度要求附近
-                Surface(
-                    onClick = onCopyRoomId,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = summary.name,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(LcSpace.sm))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 房间号 pill：整块可点，点击即复制
+                Row(
+                    modifier = Modifier
+                        .clip(LcShape.pill)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .clickable(onClick = onCopyRoomId)
+                        .padding(
+                            start = LcSpace.md,
+                            end = LcSpace.sm,
+                            top = LcSpace.xs,
+                            bottom = LcSpace.xs,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.room_waiting_room_id, summary.roomId),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        Icon(
-                            Icons.Rounded.ContentCopy,
-                            contentDescription = stringResource(R.string.room_waiting_copy_room_id),
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    MonoText(
+                        text = summary.roomId,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        letterSpacing = 1.5.sp,
+                    )
+                    Spacer(Modifier.width(LcSpace.xs))
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = stringResource(R.string.room_waiting_copy_room_id),
+                        modifier = Modifier.size(RoomSize.iconXs),
+                        tint = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+                    )
+                }
+                Spacer(Modifier.width(LcSpace.sm))
+                MemberCountPill(count = memberCount, max = summary.maxMembers)
+                if (summary.hasPassword) {
+                    Spacer(Modifier.width(LcSpace.sm))
+                    Text(text = "🔒", fontSize = 11.sp)
                 }
             }
         }
+        RoomCircleButton(
+            icon = Icons.AutoMirrored.Rounded.Logout,
+            contentDescription = stringResource(R.string.room_action_leave),
+            onClick = onLeave,
+            tint = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+        )
     }
 }
 
+/** 人数 pill："3/8"。做成 pill 而不是一行文字，是为了和房间号视觉同权重。 */
+@Composable
+private fun MemberCountPill(count: Int, max: Int) {
+    Row(
+        modifier = Modifier
+            .clip(LcShape.pill)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = LcSpace.md, vertical = LcSpace.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.room_waiting_members_count, count, max),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+        )
+    }
+}
+
+/** 重连提示：一条安静的横幅，**不用红色**——网络抖一下不是错误。 */
 @Composable
 private fun ReconnectingBar() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = LcSpace.pageH, vertical = LcSpace.xs)
+            .clip(LcShape.radiusMd)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = LcSpace.md, vertical = LcSpace.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Rounded.WifiOff,
+            imageVector = Icons.Rounded.Wifi,
             contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(RoomSize.iconXs),
+            tint = MaterialTheme.colorScheme.onSurfaceFaintCompat,
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(LcSpace.sm))
         Text(
             text = stringResource(R.string.room_waiting_reconnecting),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.width(10.dp))
-        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
     }
 }
 
@@ -383,8 +405,11 @@ private fun ReconnectingBar() {
 /**
  * 成员 Emoji 网格。
  *
- * 用 FlowRow 而不是 LazyVerticalGrid：成员上限 8 人，一行 4–5 个，
+ * 用 FlowRow 而不是 LazyVerticalGrid：成员上限 8 人，一行 4 个，
  * FlowRow 能自然折行且不会引入第二个滚动容器（嵌套滚动是这一屏最大的陷阱）。
+ *
+ * 满员时**不显示空位**，未满时显示一个空位占坑（不是显示 8 个空圈）：
+ * 8 个空圈会把"已经来了 3 个人"的信息淹掉。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -398,12 +423,16 @@ private fun MemberGridSection(
     Column {
         SectionHeader(
             titleRes = R.string.room_waiting_members_section,
-            trailingText = stringResource(R.string.room_waiting_members_count, members.size, maxMembers),
+            trailingText = stringResource(
+                R.string.room_waiting_members_count,
+                members.size,
+                maxMembers,
+            ),
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(LcSpace.md))
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(LcSpace.md),
+            verticalArrangement = Arrangement.spacedBy(LcSpace.sm),
             maxItemsInEachRow = 4,
         ) {
             for (member in members) {
@@ -411,40 +440,24 @@ private fun MemberGridSection(
                     member = member,
                     isSelf = member.userId == selfId,
                     onClick = onOpenManage,
-                    modifier = Modifier.width(68.dp),
+                    modifier = Modifier.width(RoomSize.gridCell),
                 )
             }
-            // 空位提示：满员/未满都能一眼看出还能坐几个人（"一起看电影"的座位感）
-            if (isHost && members.size < maxMembers) {
-                Column(
-                    modifier = Modifier.width(68.dp).padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Surface(
-                        onClick = onOpenManage,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Box(
-                            modifier = Modifier.size(AvatarSize.MEDIUM.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Rounded.PersonAdd,
-                                contentDescription = stringResource(R.string.room_action_invite),
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.room_waiting_seat_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            // 空位提示：一眼看出还能坐几个人（"一起看电影"的座位感）
+            if (members.size < maxMembers) {
+                EmptySeatItem(
+                    onClick = onOpenManage,
+                    modifier = Modifier.width(RoomSize.gridCell),
+                )
             }
+        }
+        if (isHost) {
+            Spacer(Modifier.height(LcSpace.sm))
+            Text(
+                text = stringResource(R.string.room_waiting_members_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceGhostCompat,
+            )
         }
     }
 }
@@ -458,13 +471,13 @@ private fun ChatEmptyHint() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clip(LcShape.radiusMd)
+            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+            .padding(horizontal = LcSpace.md, vertical = LcSpace.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("🍿", fontSize = 18.sp)
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(LcSpace.md))
         Text(
             text = stringResource(R.string.room_chat_empty),
             style = MaterialTheme.typography.bodySmall,
@@ -474,41 +487,80 @@ private fun ChatEmptyHint() {
 }
 
 /**
- * 一条聊天消息。
+ * 一条聊天消息：气泡。
+ *
+ * 三条规则：
+ * 1. **别人的**消息左对齐、头像在外侧、底色用 `surfaceContainerHigh`（比页面亮一档）；
+ * 2. **自己的**消息右对齐、不显示头像、底色用 `primaryContainer`（强调容器色）——
+ *    这是"哪个是我说的"最快的一眼判断，而且只占聊天区的少数面积，
+ *    不会破坏"强调色 ≤ 5%"的约束；
+ * 3. 气泡圆角统一走 [LcShape.bubble]，最大宽度 78%，否则长消息会顶满整屏。
  *
  * 纯 Emoji 的消息放大显示（`ChatMessage.isReaction`）：观影时最常见的互动就是
- * 一个"笑死"，把它渲染成和文字一样的 14sp 是一种浪费。
+ * 一个"笑死"，把它渲染成和文字一样的字号是一种浪费。
  */
 @Composable
 private fun ChatMessageRow(message: ChatMessage, isSelf: Boolean) {
-    Row(verticalAlignment = Alignment.Top) {
-        MemberAvatar(avatar = message.senderAvatar, size = AvatarSize.SMALL)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = message.senderNickname,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelf) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (isSelf) {
-                    Spacer(Modifier.width(4.dp))
+    val rowArrangement = if (isSelf) Alignment.End else Alignment.Start
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = rowArrangement,
+    ) {
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = if (isSelf) Arrangement.End else Arrangement.Start,
+        ) {
+            if (!isSelf) {
+                MemberAvatar(avatar = message.senderAvatar, size = AvatarSize.SMALL)
+                Spacer(Modifier.width(LcSpace.sm))
+            }
+            Column(
+                horizontalAlignment = rowArrangement,
+                modifier = Modifier.widthIn(max = RoomSize.bubbleMax),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = stringResource(R.string.common_you),
+                        text = message.senderNickname,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isSelf) {
+                        Spacer(Modifier.width(LcSpace.xs))
+                        Text(
+                            text = stringResource(R.string.common_you),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceGhostCompat,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(LcSpace.xs))
+                Box(
+                    modifier = Modifier
+                        .clip(LcShape.bubble)
+                        .background(
+                            if (isSelf) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
+                        )
+                        .padding(horizontal = LcSpace.md, vertical = LcSpace.sm),
+                ) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = if (message.isReaction) 22.sp else 14.sp,
+                        lineHeight = if (message.isReaction) 28.sp else 21.sp,
+                        color = if (isSelf) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                     )
                 }
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyMedium,
-                fontSize = if (message.isReaction) 20.sp else 14.sp,
-            )
         }
     }
 }
@@ -518,6 +570,9 @@ private fun ChatMessageRow(message: ChatMessage, isSelf: Boolean) {
  *
  * 草稿放在 Composable 内部（`rememberSaveable`）：草稿不属于房间状态，
  * 上报给业务层只会让状态机变复杂。发送时才把最终文本交出去。
+ *
+ * 输入条是**浮起**的（`LcSurface.chrome` 胶囊），不是一个贴底的横条：
+ * 它下面还有操作栏，两块如果都贴底会糊成一个"工具箱"。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -530,74 +585,109 @@ private fun ChatInputBar(onSend: (String) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = LcSpace.pageH),
     ) {
-        AnimatedVisibility(visible = showReactions, enter = expandVertically(), exit = shrinkVertically()) {
+        AnimatedVisibility(
+            visible = showReactions,
+            enter = expandVertically(tween(LcMotion.STANDARD_MS)) + fadeIn(tween(LcMotion.QUICK_MS)),
+            exit = shrinkVertically(tween(LcMotion.STANDARD_MS)) + fadeOut(tween(LcMotion.QUICK_MS)),
+        ) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(LcSpace.sm),
+                verticalArrangement = Arrangement.spacedBy(LcSpace.sm),
+                modifier = Modifier.padding(bottom = LcSpace.sm),
             ) {
                 for (emoji in ChatMessage.QUICK_REACTIONS) {
-                    Surface(
-                        onClick = {
-                            onSend(emoji)
-                            showReactions = false
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    Box(
+                        modifier = Modifier
+                            .clip(LcShape.pill)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable {
+                                onSend(emoji)
+                                showReactions = false
+                            }
+                            .padding(horizontal = LcSpace.md, vertical = LcSpace.sm),
                     ) {
-                        Text(
-                            text = emoji,
-                            fontSize = 18.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                        Text(text = emoji, fontSize = 18.sp)
                     }
                 }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { showReactions = !showReactions }) {
-                Icon(
-                    Icons.Rounded.EmojiEmotions,
-                    contentDescription = stringResource(R.string.room_chat_quick_reaction),
-                    tint = if (showReactions) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            OutlinedTextField(
-                value = draft,
-                // 与 ChatMessage.MAX_TEXT_LENGTH 对齐：本地就先挡住，避免发出去被服务端丢掉
-                onValueChange = { draft = it.take(ChatMessage.MAX_TEXT_LENGTH) },
-                placeholder = { Text(stringResource(R.string.room_chat_input_hint)) },
-                singleLine = true,
-                shape = RoundedCornerShape(20.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (canSend) {
-                            onSend(draft.trim())
-                            draft = ""
+            RoomCircleButton(
+                icon = Icons.Rounded.EmojiEmotions,
+                contentDescription = stringResource(R.string.room_chat_quick_reaction),
+                onClick = { showReactions = !showReactions },
+                tint = if (showReactions) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceFaintCompat
+                },
+            )
+            Spacer(Modifier.width(LcSpace.sm))
+            LcSurface.chrome(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.padding(
+                        start = LcSpace.cardPad,
+                        end = LcSpace.sm,
+                        top = LcSpace.sm,
+                        bottom = LcSpace.sm,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.room_chat_input_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceGhostCompat,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            // 与 ChatMessage.MAX_TEXT_LENGTH 对齐：本地就先挡住，避免发出去被服务端丢掉
+                            onValueChange = { draft = it.take(ChatMessage.MAX_TEXT_LENGTH) },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(
+                                MaterialTheme.colorScheme.primary
+                            ),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    if (canSend) {
+                                        onSend(draft.trim())
+                                        draft = ""
+                                    }
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (canSend) {
+                        Spacer(Modifier.width(LcSpace.sm))
+                        Box(
+                            modifier = Modifier
+                                .size(RoomSize.touch - LcSpace.md)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .clickable {
+                                    onSend(draft.trim())
+                                    draft = ""
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = stringResource(R.string.room_chat_send),
+                                modifier = Modifier.size(RoomSize.iconSm),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
                         }
                     }
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(4.dp))
-            IconButton(
-                onClick = {
-                    if (canSend) {
-                        onSend(draft.trim())
-                        draft = ""
-                    }
-                },
-                enabled = canSend,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = stringResource(R.string.room_chat_send),
-                    tint = if (canSend) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                }
             }
         }
     }
@@ -608,10 +698,21 @@ private fun ChatInputBar(onSend: (String) -> Unit) {
 // ---------------------------------------------------------------------------
 
 /**
- * 底部操作条：邀请 / 管理 / 离开。
+ * 底部操作栏：主操作（开始观看）+ 图标操作（邀请 / 管理 / 离开）。
  *
- * "房间管理"整条对普通成员隐藏而不是置灰：置灰的按钮会让人以为是自己没权限做某事
- * （像被降级了），而这个房间本来就没有"管理"这个概念对成员开放。
+ * ## 为什么把"开始观看"搬到底栏
+ *
+ * 共享中时，"开始观看"是整个房间里唯一真正想做的事，它应该永远在拇指下，
+ * 而不是藏在需要滚动才能看到的共享卡里。共享卡里也保留一份（那里是
+ * "我刚看到共享开始了"的上下文），但底栏这份才是主入口。
+ *
+ * ## 未共享时底栏没有主操作
+ *
+ * 这时主操作是引导卡里的"申请共享"，底栏只放图标——两个实心按钮同时
+ * 出现在屏幕上会让人不知道按哪个。
+ *
+ * "房间管理"整条对普通成员隐藏而不是置灰：置灰的按钮会让人以为
+ * 是自己没权限做某事（像被降级了），而这个房间本来就没有"管理"这个概念对成员开放。
  */
 @Composable
 private fun RoomActionBar(
@@ -619,42 +720,44 @@ private fun RoomActionBar(
     onOpenManage: () -> Unit,
     onLeave: () -> Unit,
     isHost: Boolean,
+    sharingActive: Boolean,
+    onStartWatching: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = LcSpace.pageH, vertical = LcSpace.sm),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(LcSpace.sm),
     ) {
-        Row {
-            TextButton(onClick = onOpenInvite) {
-                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.room_action_invite))
-            }
-            if (isHost) {
-                TextButton(onClick = onOpenManage) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.room_action_manage))
-                }
-            }
-        }
-        TextButton(onClick = onLeave) {
-            Icon(
-                Icons.AutoMirrored.Rounded.Logout,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.error,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = stringResource(R.string.room_action_leave),
-                color = MaterialTheme.colorScheme.error,
+        RoomCircleButton(
+            icon = Icons.Rounded.PersonAdd,
+            contentDescription = stringResource(R.string.room_action_invite),
+            onClick = onOpenInvite,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (isHost) {
+            RoomCircleButton(
+                icon = Icons.Rounded.Settings,
+                contentDescription = stringResource(R.string.room_action_manage),
+                onClick = onOpenManage,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Spacer(Modifier.weight(1f))
+        if (sharingActive) {
+            RoomPrimaryPill(
+                text = stringResource(R.string.sharing_active_watch),
+                onClick = onStartWatching,
+            )
+        }
+        RoomCircleButton(
+            icon = Icons.AutoMirrored.Rounded.Logout,
+            contentDescription = stringResource(R.string.room_action_leave),
+            onClick = onLeave,
+            tint = MaterialTheme.colorScheme.onSurfaceGhostCompat,
+        )
     }
 }
 
@@ -717,7 +820,7 @@ private fun previewChat(): List<ChatMessage> = listOf(
     ),
 )
 
-@Preview(name = "房间等待 · 未共享", showBackground = true, widthDp = 400, heightDp = 860)
+@Preview(name = "房间等待 · 未共享", showBackground = true, widthDp = 400, heightDp = 900)
 @Composable
 private fun RoomWaitingEmptyPreview() {
     RoomPreviewSurface {
@@ -740,7 +843,7 @@ private fun RoomWaitingEmptyPreview() {
     }
 }
 
-@Preview(name = "房间等待 · 共享中（房主视角）", showBackground = true, widthDp = 400, heightDp = 860)
+@Preview(name = "房间等待 · 共享中（房主视角）", showBackground = true, widthDp = 400, heightDp = 900)
 @Composable
 private fun RoomWaitingSharingPreview() {
     RoomPreviewSurface {
@@ -777,7 +880,7 @@ private fun RoomWaitingSharingPreview() {
     }
 }
 
-@Preview(name = "房间等待 · 房主收到共享申请", showBackground = true, widthDp = 400, heightDp = 860)
+@Preview(name = "房间等待 · 房主收到共享申请", showBackground = true, widthDp = 400, heightDp = 900)
 @Composable
 private fun RoomWaitingPendingPreview() {
     RoomPreviewSurface {
@@ -786,6 +889,29 @@ private fun RoomWaitingPendingPreview() {
             chatMessages = emptyList(),
             selfId = UserId("u-host"),
             reconnecting = true,
+            onCopyRoomId = {},
+            onRequestShare = {},
+            onRespondShareRequest = {},
+            onStartSharing = {},
+            onStopSharing = {},
+            onStartWatching = {},
+            onSendChat = {},
+            onOpenInvite = {},
+            onOpenManage = {},
+            onLeave = {},
+        )
+    }
+}
+
+@Preview(name = "房间等待 · 已批准待推流", showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+private fun RoomWaitingApprovedPreview() {
+    RoomPreviewSurface {
+        RoomWaitingScreen(
+            room = previewRoomState().let { it.copy(sharerId = UserId("u-me")) },
+            chatMessages = previewChat(),
+            selfId = UserId("u-me"),
+            reconnecting = false,
             onCopyRoomId = {},
             onRequestShare = {},
             onRespondShareRequest = {},

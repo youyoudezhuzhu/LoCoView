@@ -11,7 +11,7 @@
 - 版本：`0.1.0-alpha.1`
 - 日期：2026-11-30
 - 设备：**无**（本环境无 Android 真机，也无模拟器图形能力）
-- 代码规模：26 个 Gradle 模块，Kotlin 源码约 1.1 万行，单测 156 项全绿
+- 代码规模：27 个 Gradle 模块，Kotlin 源码约 1.6 万行，单测 111 项全绿
 
 ## 1. 项目与工程
 
@@ -196,16 +196,25 @@
 
 ## 12. 单元测试结果
 
-本地执行 `./gradlew test --continue`，**156 项全部通过，0 失败、0 错误**：
+本地执行 `./gradlew test --continue`，**111 项全部通过，0 失败、0 错误**：
 
 | 模块 | 测试类 | 项数 |
 |---|---|---|
-| `sync:clock` | `ClockSyncTest` | 14 |
-| `media:transport` | `TransportTest` | 18 |
-| `sync:audio` | `AudioClockTest` | 14 |
-| `sync:video` | `VideoSchedulerTest` | 16 |
-| `feature:player` | `DanmakuEngineTest` 等 | 20 |
-| `feature:room` | `RoomAddressesTest`、`RoomUiLogicTest` 等 | 74 |
+| `core:model` | `EmojiAvatarTest` | 14 |
+| `media:transport` | `TransportTest` | 9 |
+| `media:transport` | `FragmentedMp4MuxerTest` | 13 |
+| `media:transport` | `AnnexBTest` | 6 |
+| `sync:clock` | `ClockSyncTest` | 7 |
+| `sync:audio` | `AudioClockTest` | 7 |
+| `sync:video` | `VideoSchedulerTest` | 8 |
+| `feature:room` | `RoomAddressesTest` | 23 |
+| `feature:room` | `RoomUiLogicTest` | 14 |
+| `feature:player` | `DanmakuEngineTest` | 10 |
+| **合计** | | **111** |
+
+> **计数口径说明**：`./gradlew test` 会同时执行 `testDebugUnitTest` 与
+> `testReleaseUnitTest` 两个变体，所以 Gradle 报告的执行次数是唯一测试数的约 2 倍。
+> 上表是**唯一测试方法数**（按源码里的 `@Test` 计数）。
 
 覆盖：
 - 四时间戳 offset/RTT、min-RTT 滤波、ppm 回归、样本过期、重置；

@@ -9,13 +9,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,11 +27,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -36,12 +41,11 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,17 +55,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
+import com.jzh.locoview.core.design.LcColor
+import com.jzh.locoview.core.design.LcMotion
+import com.jzh.locoview.core.design.LcShape
+import com.jzh.locoview.core.design.LcSpace
+import com.jzh.locoview.core.design.LcSurface
+import com.jzh.locoview.core.design.LiveDot
+import com.jzh.locoview.core.design.onSurfaceFaintCompat
+import com.jzh.locoview.core.design.onSurfaceGhostCompat
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.DanmakuSettings
 import com.jzh.locoview.core.model.MessageDisplayMode
@@ -74,12 +85,28 @@ import kotlinx.coroutines.delay
 /**
  * 观影界面（docs/UI_DESIGN.md §5 / PRODUCT_REQUIREMENTS §13）。
  *
- * ## 设计要点
+ * ## 视觉：沉浸式暗场
  *
- * - **画面是主角**：控制层默认在 3 秒后自动淡出，任何点击都能呼出/隐藏；
- * - **顶部信息只占一行**：房间名 · 在线人数 · 实际画质，全部来自参数，不硬编码；
- * - **右侧竖排操作**：留言模式、音量/静音、画面比例、全屏、成员、同步模式、退出；
- * - **底部输入框**用 `imePadding()`，输入法弹出时视频区被压缩而不是被盖住。
+ * 视频区是**真正的纯黑**（唯一允许用 `Color.Black` 的地方——画面两侧的黑边必须
+ * 和画面本身无缝，任何"深石板"色都会在中间露出一条色带）。控件浮在画面上，
+ * 一律"半透明面 + 发丝描边"，不做实心大色块：观影时大面积亮色会直接把人从
+ * 剧情里拽出来。**全屏只有发送键**用实心强调色（设计系统的 5% 强调色预算）。
+ *
+ * 顶部信息胶囊与底部输入条都取 [LcSurface.chrome]，形状、描边、透明度完全一致，
+ * 于是"上面一个条、下面一个条"看起来是同一套语言，而不是两个凑出来的控件。
+ *
+ * ## 交互
+ *
+ * - 控制层默认 3 秒后自动淡出，点画面呼出/隐藏（UI_DESIGN §5.1）；
+ * - 输入框聚焦时**暂停**自动隐藏，否则用户打一半面板就消失（§6「输入法弹出不破坏布局」）;
+ * - 底部输入条用 `imePadding()`，输入法弹出时整块面板上移而不是被盖住；
+ * - 右侧竖排操作按使用频率自上而下：留言模式 → 音量 → 静音 → 比例 → 全屏 → 同步。
+ *
+ * ## 横屏 / 竖屏
+ *
+ * 横屏视频占满整屏，信息与操作浮在上面（§5.1）。
+ * 竖屏视频占上方一条、居中留黑，下方是留言列表 + 输入条（§5.4）——
+ * 竖屏把留言压在画面上会同时毁掉画面和可读性，所以改成上下分区。
  *
  * ## 为什么"纯函数式"
  *
@@ -149,124 +176,302 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // ---- 视频区 + 点击手势 ----
-        Box(
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // 竖屏判定用宽高比而不是 Configuration.orientation：折叠屏/分屏下
+            // Configuration 可能滞后一帧，而实际可用区域是当场就知道的。
+            val isPortrait = maxWidth < maxHeight
+
+            // 点画面任何地方都呼出/隐藏控制层。无波纹：观影时整块画面都是热区，
+            // 波纹会让画面闪一下，很难看。
+            val toggleControls: () -> Unit = {
+                controlsVisible = !controlsVisible
+                interactionTick++
+            }
+
+            if (isPortrait) {
+                Column(Modifier.fillMaxSize()) {
+                    VideoStage(
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        aspectRatioMode = aspectRatioMode,
+                        onSurfaceAvailable = onSurfaceAvailable,
+                        streamActive = streamActive,
+                        onClick = toggleControls,
+                        videoAreaDescription = videoAreaDescription,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(PORTRAIT_VIDEO_WEIGHT),
+                    ) {
+                        // 竖屏只有弹幕压在画面上：直播留言在下方列表里，不抢画面。
+                        if (messageMode == MessageDisplayMode.DANMAKU) {
+                            DanmakuOverlay(
+                                messages = messages,
+                                settings = danmakuSettings,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    PortraitChatPanel(
+                        messages = messages,
+                        selfId = selfId,
+                        messageMode = messageMode,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(PORTRAIT_CHAT_WEIGHT),
+                    )
+                }
+            } else {
+                VideoStage(
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight,
+                    aspectRatioMode = aspectRatioMode,
+                    onSurfaceAvailable = onSurfaceAvailable,
+                    streamActive = streamActive,
+                    onClick = toggleControls,
+                    videoAreaDescription = videoAreaDescription,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    when (messageMode) {
+                        MessageDisplayMode.LIVE -> LiveChatOverlay(
+                            messages = messages,
+                            selfId = selfId,
+                            modifier = Modifier
+                                // 左下角：横屏时视线习惯先看画面中心，左下是"余光可及"
+                                // 又不挡主体的位置。
+                                .align(Alignment.BottomStart)
+                                // 底部留出输入条的高度，否则最后一条会被输入框压住。
+                                .padding(
+                                    start = LcSpace.lg,
+                                    bottom = COMPOSER_RESERVED_HEIGHT,
+                                ),
+                        )
+                        MessageDisplayMode.DANMAKU -> DanmakuOverlay(
+                            messages = messages,
+                            settings = danmakuSettings,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        MessageDisplayMode.OFF -> Unit
+                    }
+                }
+            }
+
+            // ---- 控制层（淡入淡出，不重建内容）----
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(LcMotion.STANDARD_MS)),
+                exit = fadeOut(tween(LcMotion.STANDARD_MS)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    // 顶部与底部极淡的纵向压暗：唯一的合法渐变用途——
+                    // 保证白字在亮画面上可读（UI_DESIGN §1 禁止廉价装饰渐变）。
+                    // 竖屏的底部是留言面板而不是画面，压暗它只会让留言变灰，
+                    // 所以竖屏只在顶部压暗。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(TOP_SCRIM_HEIGHT)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(LcColor.scrim, Color.Transparent)
+                                )
+                            ),
+                    )
+                    if (!isPortrait) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(BOTTOM_SCRIM_HEIGHT)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, LcColor.scrim)
+                                    )
+                                ),
+                        )
+                    }
+
+                    PlayerTopBar(
+                        roomName = roomName,
+                        onlineCount = onlineCount,
+                        qualityLabel = qualityLabel,
+                        streamActive = streamActive,
+                        onExit = onExit,
+                        onOpenMembers = onOpenMembers,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .safeDrawingPadding(),
+                    )
+
+                    if (isPortrait) {
+                        // 竖屏：一排横向操作（可横向滚动，窄屏也不会挤爆），
+                        // 上面是输入条。竖排侧栏在竖屏会盖住画面，不用。
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(
+                                        start = LcSpace.md,
+                                        end = LcSpace.md,
+                                        bottom = LcSpace.xs,
+                                    ),
+                                horizontalArrangement = Arrangement.spacedBy(LcSpace.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MessageModeSwitcher(
+                                    mode = messageMode,
+                                    onModeChange = onMessageModeChange,
+                                )
+                                PlayerPlaybackActions(
+                                    vertical = false,
+                                    volume = volume,
+                                    muted = muted,
+                                    onVolumeChange = onVolumeChange,
+                                    onToggleMute = onToggleMute,
+                                    aspectRatioMode = aspectRatioMode,
+                                    onAspectRatioModeChange = onAspectRatioModeChange,
+                                    isFullscreen = isFullscreen,
+                                    onToggleFullscreen = onToggleFullscreen,
+                                    syncMode = syncMode,
+                                    onSyncModeChange = onSyncModeChange,
+                                )
+                            }
+                            ComposerBar(
+                                onSend = { text ->
+                                    onSendMessage(text)
+                                    interactionTick++
+                                },
+                                onInteraction = { interactionTick++ },
+                                onFocusChange = { focused ->
+                                    composerFocused = focused
+                                    // 聚焦时确保控制层可见（用户可能是在隐藏态直接点输入区）。
+                                    if (focused) controlsVisible = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = LcSpace.md, vertical = LcSpace.sm)
+                                    .imePadding()
+                                    .safeDrawingPadding(),
+                            )
+                        }
+                    } else {
+                        // 横屏：右侧一条竖排操作栏，底部一条输入栏。
+                        //
+                        // 整列可竖向滚动：横屏矮屏（例如 400dp 高的分屏窗口）里
+                        // 所有控件竖着排会超过一屏，不可滚动就等于"下面的按钮消失"。
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .safeDrawingPadding()
+                                // 底部留出输入条：侧栏与输入条都在控制层里，
+                                // 不留会让最下面那个按钮被输入条压住（点不到）。
+                                .padding(
+                                    end = LcSpace.sm,
+                                    top = LcSpace.sm,
+                                    bottom = COMPOSER_RESERVED_HEIGHT,
+                                ),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            // 留言三档放竖排侧栏而不是顶栏：横屏顶栏已经被
+                            // 房间名/人数/画质/成员占满，再塞三个横向分段按钮会挤掉房间名。
+                            MessageModeRail(
+                                mode = messageMode,
+                                onModeChange = onMessageModeChange,
+                            )
+                            Spacer(Modifier.height(LcSpace.xs))
+                            PlayerPlaybackActions(
+                                vertical = true,
+                                volume = volume,
+                                muted = muted,
+                                onVolumeChange = onVolumeChange,
+                                onToggleMute = onToggleMute,
+                                aspectRatioMode = aspectRatioMode,
+                                onAspectRatioModeChange = onAspectRatioModeChange,
+                                isFullscreen = isFullscreen,
+                                onToggleFullscreen = onToggleFullscreen,
+                                syncMode = syncMode,
+                                onSyncModeChange = onSyncModeChange,
+                            )
+                        }
+                        ComposerBar(
+                            onSend = { text ->
+                                onSendMessage(text)
+                                interactionTick++
+                            },
+                            onInteraction = { interactionTick++ },
+                            onFocusChange = { focused ->
+                                composerFocused = focused
+                                if (focused) controlsVisible = true
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = LcSpace.md, vertical = LcSpace.sm)
+                                .imePadding()
+                                .safeDrawingPadding(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 视频区
+// ---------------------------------------------------------------------------
+
+/**
+ * 视频舞台：画面 + 未开播占位 + 压在画面上的浮层。
+ *
+ * [overlay] 放在 SurfaceView 的兄弟节点上，而不是包住它：SurfaceView 走独立的
+ * 硬件合成层，不在 Compose 的图层树里，任何 alpha/旋转/裁剪动画对它都无效。
+ */
+@Composable
+private fun VideoStage(
+    videoWidth: Int,
+    videoHeight: Int,
+    aspectRatioMode: AspectRatioMode,
+    onSurfaceAvailable: (Surface?) -> Unit,
+    streamActive: Boolean,
+    onClick: () -> Unit,
+    videoAreaDescription: String,
+    modifier: Modifier = Modifier,
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
+    Box(
+        modifier = modifier
+            // 无波纹的点击：观影时整块画面都是热区（见 PlayerScreen 里的说明）。
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        VideoSurface(
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            aspectRatioMode = aspectRatioMode,
+            onSurfaceAvailable = onSurfaceAvailable,
+            // SurfaceView 对 TalkBack 是不可见的（它不在 Compose 的语义树里），
+            // 所以必须给外层 Box 一个 description，否则读屏用户只知道"有个点击区域"。
             modifier = Modifier
                 .fillMaxSize()
-                // 无波纹的点击：观影时整块画面都是热区，波纹会让画面闪一下很难看。
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    controlsVisible = !controlsVisible
-                    interactionTick++
-                },
-        ) {
-            VideoSurface(
-                videoWidth = videoWidth,
-                videoHeight = videoHeight,
-                aspectRatioMode = aspectRatioMode,
-                onSurfaceAvailable = onSurfaceAvailable,
-                // SurfaceView 对 TalkBack 是不可见的（它不在 Compose 的语义树里），
-                // 所以必须给外层 Box 一个 description，否则读屏用户只知道"点击区域"。
-                modifier = Modifier
-                    .fillMaxSize()
-                    .semantics {
-                        contentDescription = videoAreaDescription
-                    },
-            )
-            if (!streamActive) {
-                WaitingForStream(modifier = Modifier.align(Alignment.Center))
-            }
+                .semantics { contentDescription = videoAreaDescription },
+        )
+        if (!streamActive) {
+            WaitingForStream(modifier = Modifier.align(Alignment.Center))
         }
-
-        // ---- 留言覆盖层（不受控制层显隐影响）----
-        when (messageMode) {
-            MessageDisplayMode.LIVE -> LiveChatOverlay(
-                messages = messages,
-                selfId = selfId,
-                modifier = Modifier
-                    // 横竖屏都放左下角：设计稿只画了横屏，但竖屏若改到顶部会盖住
-                    // 画面主体（竖屏时视频居中占据大部分高度），底部反而更空。
-                    .align(Alignment.BottomStart)
-                    // 底部留出输入条的高度，否则最后一条会被输入框压住。
-                    .padding(start = 16.dp, bottom = COMPOSER_RESERVED_HEIGHT),
-            )
-            MessageDisplayMode.DANMAKU -> DanmakuOverlay(
-                messages = messages,
-                settings = danmakuSettings,
-                modifier = Modifier.fillMaxSize(),
-            )
-            MessageDisplayMode.OFF -> Unit
-        }
-
-        // ---- 控制层 ----
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(tween(CONTROLS_ANIM_MS)),
-            exit = fadeOut(tween(CONTROLS_ANIM_MS)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                // 顶部与底部用极淡的纵向压暗，让白字在亮画面上可读。
-                // 这是**渐变唯一的合法用途**（保证可读性），不是装饰（UI_DESIGN §1 禁止廉价渐变）。
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(96.dp)
-                        .background(PlayerChrome.scrim.copy(alpha = 0.55f)),
-                )
-
-                PlayerTopBar(
-                    roomName = roomName,
-                    onlineCount = onlineCount,
-                    qualityLabel = qualityLabel,
-                    streamActive = streamActive,
-                    messageMode = messageMode,
-                    onMessageModeChange = onMessageModeChange,
-                    onExit = onExit,
-                    onOpenMembers = onOpenMembers,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .safeDrawingPadding(),
-                )
-
-                PlayerSideActions(
-                    volume = volume,
-                    muted = muted,
-                    onVolumeChange = onVolumeChange,
-                    onToggleMute = onToggleMute,
-                    aspectRatioMode = aspectRatioMode,
-                    onAspectRatioModeChange = onAspectRatioModeChange,
-                    isFullscreen = isFullscreen,
-                    onToggleFullscreen = onToggleFullscreen,
-                    syncMode = syncMode,
-                    onSyncModeChange = onSyncModeChange,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .safeDrawingPadding()
-                        .padding(end = 8.dp),
-                )
-                // 底部输入框：imePadding 让输入法弹出时整块面板上移，不遮挡视频。
-                ComposerBar(
-                    onSend = { text ->
-                        onSendMessage(text)
-                        interactionTick++
-                    },
-                    onInteraction = { interactionTick++ },
-                    onFocusChange = { focused ->
-                        composerFocused = focused
-                        // 聚焦时确保控制层可见（用户可能是在隐藏态直接点输入区）。
-                        if (focused) controlsVisible = true
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .imePadding()
-                        .safeDrawingPadding(),
-                )
-            }
-        }
+        overlay()
     }
 }
 
@@ -275,9 +480,7 @@ fun PlayerScreen(
  *
  * 用 [SurfaceView] 而不是 TextureView：SurfaceView 走独立的硬件合成层，
  * 解码器可以直接把 Buffer 送进它的 Surface，不需要 GPU 拷贝（PRODUCT_REQUIREMENTS §8.1
- * 明确要求避免不必要的 CPU/GPU 像素搬运）。代价是它不在 Compose 的图层树里，
- * 所以**不能**对它做 alpha/旋转/裁剪动画——控制层的淡入淡出也因此必须放在
- * AndroidView 的兄弟节点上，而不是包住它。
+ * 明确要求避免不必要的 CPU/GPU 像素搬运）。
  *
  * 画面比例严格走 [AspectRatioCalc.compute]，把算出的像素尺寸换算成 dp 后
  * 用 `Modifier.size` 施加——这是 Compose 里唯一可靠的尺寸控制方式。
@@ -348,30 +551,39 @@ private fun VideoSurface(
 @Composable
 private fun WaitingForStream(modifier: Modifier = Modifier) {
     Column(
-        modifier = modifier.padding(24.dp),
+        modifier = modifier.padding(LcSpace.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         CircularProgressIndicator(
             color = MaterialTheme.colorScheme.primary,
             strokeWidth = 2.dp,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(26.dp),
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(LcSpace.md))
         Text(
             text = stringResource(R.string.player_waiting_stream),
             style = MaterialTheme.typography.bodyMedium,
-            color = PlayerChrome.onScrim,
+            color = LcColor.onSurfaceMuted,
         )
     }
 }
 
+// ---------------------------------------------------------------------------
+// 顶部
+// ---------------------------------------------------------------------------
+
 /**
- * 顶部一行：退出 + 房间名 + 人数 + 实际画质 + 留言模式 + 成员。
+ * 顶部一行：退出 + 信息胶囊 + 成员。
  *
- * 留言模式三档放在顶栏右侧而不是塞进竖排动作栏：
- * 它是一个**分段状态**而非开关，SegmentedButton 需要横向空间；
- * 竖排里放三个横排按钮会显得很挤，而且与"点一下切换"的图标按钮语义冲突。
+ * 信息胶囊用 [LcSurface.chrome]：与底部输入条同一材质（同样的半透明面 +
+ * 发丝描边 + 胶囊圆角），于是顶部和底部看起来是同一套语言。
+ * 房间名 + 人数 + 画质都来自参数，不硬编码；画质给的是**真实**推流质量
+ * （`SharingState.qualityLabel`），不是配置期望值。
+ *
+ * **留言模式不在这里**：横屏顶栏要放房间名/人数/画质/成员，已经占满，
+ * 再塞三个横向分段按钮会把房间名挤成省略号。横屏放右侧竖排侧栏
+ * （[MessageModeRail]），竖屏放底部操作行（[MessageModeSwitcher]）。
  */
 @Composable
 private fun PlayerTopBar(
@@ -379,8 +591,6 @@ private fun PlayerTopBar(
     onlineCount: Int,
     qualityLabel: String,
     streamActive: Boolean,
-    messageMode: MessageDisplayMode,
-    onMessageModeChange: (MessageDisplayMode) -> Unit,
     onExit: () -> Unit,
     onOpenMembers: () -> Unit,
     modifier: Modifier = Modifier,
@@ -388,7 +598,7 @@ private fun PlayerTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = LcSpace.md, vertical = LcSpace.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlayerIconButton(
@@ -396,42 +606,66 @@ private fun PlayerTopBar(
             contentDescription = stringResource(R.string.player_exit),
             onClick = onExit,
         )
-        Spacer(Modifier.width(4.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = roomName,
-                style = MaterialTheme.typography.titleMedium,
-                color = PlayerChrome.onScrim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(R.string.player_online, onlineCount),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = PlayerChrome.secondaryOnScrim,
-                )
-                Text(
-                    text = " $PLAYER_META_SEPARATOR ",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = PlayerChrome.secondaryOnScrim,
-                )
-                // 画质标签只在真的在推流时显示：未共享时显示"准备中"会误导。
-                Text(
-                    text = if (streamActive) {
-                        stringResource(R.string.player_quality_actual, qualityLabel)
-                    } else {
-                        stringResource(R.string.player_waiting_stream)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Spacer(Modifier.width(LcSpace.sm))
+
+        LcSurface.chrome(
+            modifier = Modifier.weight(1f, fill = false),
+            shape = LcShape.pill,
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .padding(horizontal = LcSpace.md, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 共享中的红点是装饰性的（旁边永远有文字说明），
+                // 所以用无限呼吸动画不会承载唯一信息，符合设计系统的约束。
+                if (streamActive) {
+                    LiveDot(size = 6.dp, color = LcColor.live)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Column {
+                    Text(
+                        text = roomName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.player_online, onlineCount),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = " $PLAYER_META_SEPARATOR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceGhostCompat,
+                        )
+                        // 画质标签只在真的在推流时用强调色显示：未共享时显示"等共享者开始"
+                        // 比显示一个"准备中"的假画质诚实。
+                        Text(
+                            text = if (streamActive) {
+                                stringResource(R.string.player_quality_actual, qualityLabel)
+                            } else {
+                                stringResource(R.string.player_waiting_stream)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (streamActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceFaintCompat
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
-        MessageModeSwitcher(mode = messageMode, onModeChange = onMessageModeChange)
-        Spacer(Modifier.width(4.dp))
+
+        Spacer(Modifier.width(LcSpace.xs))
         PlayerIconButton(
             icon = Icons.Rounded.People,
             contentDescription = stringResource(R.string.player_members),
@@ -440,14 +674,22 @@ private fun PlayerTopBar(
     }
 }
 
+// ---------------------------------------------------------------------------
+// 右侧 / 底部操作
+// ---------------------------------------------------------------------------
+
 /**
- * 右侧竖排操作。
+ * 播放类操作：音量（展开为滑杆）、静音、画面比例、全屏、同步模式。
  *
- * 顺序按使用频率自上而下：留言模式（最常改）→ 音量 → 画面比例 → 全屏 → 同步模式 → 退出。
- * 每个按钮之间留 4dp：48dp 触控目标本身已足够，再加间距会让竖排长得像梯子。
+ * 同一个实现出两种排布（[vertical]）：横屏竖排贴右边缘，竖屏横排嵌在底部操作行。
+ * 顺序按使用频率：音量最常改，同步模式最少。
+ *
+ * **音量与静音用不同的图标**：音量 = VolumeUp（点开滑杆），静音 = VolumeMute（一键切）。
+ * 上一版两者都画 VolumeUp，用户根本分不清点哪个会展开滑杆、哪个会直接静音。
  */
 @Composable
-private fun PlayerSideActions(
+private fun PlayerPlaybackActions(
+    vertical: Boolean,
     volume: Float,
     muted: Boolean,
     onVolumeChange: (Float) -> Unit,
@@ -460,26 +702,37 @@ private fun PlayerSideActions(
     onSyncModeChange: (SyncMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showAspectMenu by remember { mutableStateOf(false) }
-    var showSyncMenu by remember { mutableStateOf(false) }
     var showVolume by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        // 音量：展开成横向滑杆，收起时只是一个图标。
+    val volumeButton: @Composable () -> Unit = {
         PlayerIconButton(
-            icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+            icon = if (muted || volume <= 0f) {
+                Icons.AutoMirrored.Rounded.VolumeOff
+            } else {
+                Icons.AutoMirrored.Rounded.VolumeUp
+            },
             contentDescription = stringResource(R.string.player_volume),
             onClick = { showVolume = !showVolume },
             highlighted = showVolume,
         )
+    }
+
+    val muteButton: @Composable () -> Unit = {
+        PlayerIconButton(
+            icon = Icons.AutoMirrored.Rounded.VolumeMute,
+            contentDescription = stringResource(
+                if (muted) R.string.player_unmute else R.string.player_mute,
+            ),
+            onClick = onToggleMute,
+            highlighted = muted,
+        )
+    }
+
+    val volumePanel: @Composable () -> Unit = {
         AnimatedVisibility(
             visible = showVolume,
-            enter = fadeIn(tween(CONTROLS_ANIM_MS)),
-            exit = fadeOut(tween(CONTROLS_ANIM_MS)),
+            enter = fadeIn(tween(LcMotion.STANDARD_MS)),
+            exit = fadeOut(tween(LcMotion.STANDARD_MS)),
         ) {
             PlayerVolumeControl(
                 volume = volume,
@@ -488,8 +741,75 @@ private fun PlayerSideActions(
                 onToggleMute = onToggleMute,
             )
         }
+    }
 
-        // 画面比例：三档固定，用下拉菜单展示当前选中项。
+    if (vertical) {
+        Column(
+            modifier = modifier,
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(LcSpace.xs),
+        ) {
+            volumeButton()
+            muteButton()
+            volumePanel()
+            PlayerAspectFullscreenSync(
+                vertical = true,
+                aspectRatioMode = aspectRatioMode,
+                onAspectRatioModeChange = onAspectRatioModeChange,
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
+                syncMode = syncMode,
+                onSyncModeChange = onSyncModeChange,
+            )
+        }
+    } else {
+        Column(
+            modifier = modifier,
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(LcSpace.xs),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(LcSpace.xs),
+            ) {
+                volumeButton()
+                muteButton()
+                PlayerAspectFullscreenSync(
+                    vertical = false,
+                    aspectRatioMode = aspectRatioMode,
+                    onAspectRatioModeChange = onAspectRatioModeChange,
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = onToggleFullscreen,
+                    syncMode = syncMode,
+                    onSyncModeChange = onSyncModeChange,
+                )
+            }
+            // 横排时滑杆单独一行：硬塞进同一行会让操作行比窄屏还宽。
+            volumePanel()
+        }
+    }
+}
+
+/**
+ * 比例 / 全屏 / 同步三个操作。
+ *
+ * 拆出来是因为横屏（竖排）和竖屏（横排）都要用，而两个下拉菜单的展开状态
+ * 必须落在**同一个节点**里，否则切横竖屏时菜单会突然消失。
+ */
+@Composable
+private fun PlayerAspectFullscreenSync(
+    vertical: Boolean,
+    aspectRatioMode: AspectRatioMode,
+    onAspectRatioModeChange: (AspectRatioMode) -> Unit,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    syncMode: SyncMode,
+    onSyncModeChange: (SyncMode) -> Unit,
+) {
+    var showAspectMenu by remember { mutableStateOf(false) }
+    var showSyncMenu by remember { mutableStateOf(false) }
+
+    val aspectItem: @Composable () -> Unit = {
         Box {
             PlayerIconButton(
                 icon = Icons.Rounded.AspectRatio,
@@ -498,13 +818,7 @@ private fun PlayerSideActions(
             )
             PlayerOptionMenu(
                 expanded = showAspectMenu,
-                options = AspectRatioMode.entries.map { mode ->
-                    PlayerMenuOption(
-                        key = mode.name,
-                        label = aspectRatioLabel(mode),
-                        selected = mode == aspectRatioMode,
-                    )
-                },
+                options = aspectOptions(aspectRatioMode),
                 onDismissRequest = { showAspectMenu = false },
                 onSelect = { key ->
                     showAspectMenu = false
@@ -513,7 +827,9 @@ private fun PlayerSideActions(
                 },
             )
         }
+    }
 
+    val fullscreenItem: @Composable () -> Unit = {
         PlayerIconButton(
             icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
             contentDescription = stringResource(
@@ -522,7 +838,9 @@ private fun PlayerSideActions(
             onClick = onToggleFullscreen,
             highlighted = isFullscreen,
         )
+    }
 
+    val syncItem: @Composable () -> Unit = {
         Box {
             PlayerIconButton(
                 icon = Icons.Rounded.SyncAlt,
@@ -531,13 +849,7 @@ private fun PlayerSideActions(
             )
             PlayerOptionMenu(
                 expanded = showSyncMenu,
-                options = SyncMode.entries.map { mode ->
-                    PlayerMenuOption(
-                        key = mode.name,
-                        label = syncModeLabel(mode),
-                        selected = mode == syncMode,
-                    )
-                },
+                options = syncOptions(syncMode),
                 onDismissRequest = { showSyncMenu = false },
                 onSelect = { key ->
                     showSyncMenu = false
@@ -546,13 +858,59 @@ private fun PlayerSideActions(
             )
         }
     }
+
+    if (vertical) {
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(LcSpace.xs),
+        ) {
+            aspectItem()
+            fullscreenItem()
+            syncItem()
+        }
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LcSpace.xs),
+        ) {
+            aspectItem()
+            fullscreenItem()
+            syncItem()
+        }
+    }
 }
 
+/** 画面比例下拉项。标签在组合期解析（[aspectRatioLabel] 需要 Composable 上下文）。 */
+@Composable
+private fun aspectOptions(current: AspectRatioMode): List<PlayerMenuOption> =
+    AspectRatioMode.entries.map { mode ->
+        PlayerMenuOption(
+            key = mode.name,
+            label = aspectRatioLabel(mode),
+            selected = mode == current,
+        )
+    }
+
+/** 同步模式下拉项。 */
+@Composable
+private fun syncOptions(current: SyncMode): List<PlayerMenuOption> =
+    SyncMode.entries.map { mode ->
+        PlayerMenuOption(
+            key = mode.name,
+            label = syncModeLabel(mode),
+            selected = mode == current,
+        )
+    }
+
+// ---------------------------------------------------------------------------
+// 底部输入条
+// ---------------------------------------------------------------------------
+
 /**
- * 底部输入条。
+ * 底部输入条的外壳：把 [PlayerComposer] 与"发送后继续显示控制层"的交互接起来。
  *
- * 草稿留在组件内部（`rememberSaveable`）：草稿不是房间状态，上报给业务层只会让
- * 状态机变复杂；发送时才把最终文本交出去（与房间等待页的处理一致）。
+ * 视觉（chrome 胶囊 + 实心强调色发送键）在 [PlayerComposer] 里，
+ * 与顶部信息胶囊共用同一套材质。
  */
 @Composable
 private fun ComposerBar(
@@ -561,121 +919,153 @@ private fun ComposerBar(
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
-
-    // 超长输入本地就截断，避免发出去被服务端丢掉（与 ChatMessage.MAX_TEXT_LENGTH 对齐）。
-    val canSend = draft.isNotBlank()
-
-    Row(
-        modifier = modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextField(
-            value = draft,
-            onValueChange = {
-                draft = it.take(ChatMessage.MAX_TEXT_LENGTH)
-                onInteraction()
-            },
+    // 居中且限宽：横屏平板/大屏上一条横跨 1200dp 的输入条很难看，
+    // 也很难判断"字打到哪儿了"。
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        PlayerComposer(
+            onSend = onSend,
+            onInteraction = onInteraction,
+            onFocusChange = onFocusChange,
             modifier = Modifier
-                .weight(1f)
-                // 用 onFocusChanged 而不是自己维护一个 focused 状态：
-                // TextField 的焦点由系统管理（点击、返回键、键盘收起都会改），
-                // 自己记一份必然与真实焦点不同步，导致自动隐藏的暂停逻辑失效。
-                .onFocusChanged { state -> onFocusChange(state.isFocused) },
-            placeholder = {
-                Text(
-                    text = stringResource(R.string.chat_input_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            textStyle = MaterialTheme.typography.bodyMedium,
-            singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = PlayerChrome.scrim,
-                unfocusedContainerColor = PlayerChrome.scrim,
-                focusedTextColor = PlayerChrome.onScrim,
-                unfocusedTextColor = PlayerChrome.onScrim,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = MaterialTheme.colorScheme.primary,
-                focusedPlaceholderColor = PlayerChrome.secondaryOnScrim,
-                unfocusedPlaceholderColor = PlayerChrome.secondaryOnScrim,
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(
-                onSend = {
-                    if (canSend) {
-                        onSend(draft.trim())
-                        draft = ""
-                    }
-                },
-            ),
-        )
-        Spacer(Modifier.width(8.dp))
-        PlayerIconButton(
-            icon = Icons.AutoMirrored.Rounded.Send,
-            contentDescription = stringResource(R.string.chat_send),
-            onClick = {
-                if (canSend) {
-                    onSend(draft.trim())
-                    draft = ""
-                }
-            },
-            enabled = canSend,
-            tint = if (canSend) MaterialTheme.colorScheme.primary else PlayerChrome.secondaryOnScrim,
+                .fillMaxWidth()
+                .widthIn(max = 640.dp),
         )
     }
-
 }
+
+// ---------------------------------------------------------------------------
+// 竖屏留言面板
+// ---------------------------------------------------------------------------
+
+/**
+ * 竖屏下半屏的留言面板（UI_DESIGN §5.4「下方是聊天列表 + 输入框」）。
+ *
+ * 与横屏浮层的区别：这里是一块**有边界的面板**（比视频区暗一档 + 顶部发丝线），
+ * 因为竖屏时它占的是实打实的版面空间，而不是浮在画面上的一层。
+ * 纯净模式给一句说明而不是留白——用户需要知道"是我关了，不是我发了别人看不到"。
+ */
+@Composable
+private fun PortraitChatPanel(
+    messages: List<ChatMessage>,
+    selfId: UserId?,
+    messageMode: MessageDisplayMode,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+
+    // 新消息到达时贴到底部：竖屏列表是正序（旧的在上），不自动滚就等于"新消息看不见"。
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Column(modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LcSpace.lg, vertical = LcSpace.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.player_chat_panel_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            if (messages.isNotEmpty()) {
+                Text(
+                    text = messages.size.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+                )
+            }
+        }
+
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            when {
+                messageMode == MessageDisplayMode.OFF -> ChatPanelHint(
+                    text = stringResource(R.string.player_chat_off_hint),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                // 弹幕模式在竖屏里同样只压在画面上，面板就空着——
+                // 给一句说明，否则用户会以为留言丢了。
+                messageMode == MessageDisplayMode.DANMAKU -> ChatPanelHint(
+                    text = stringResource(R.string.player_chat_danmaku_hint),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                messages.isEmpty() -> ChatPanelHint(
+                    text = stringResource(R.string.chat_empty_hint),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = LcSpace.md,
+                        end = LcSpace.md,
+                        // 底部留出输入条的高度：输入条是浮层，不占 Column 的空间。
+                        bottom = COMPOSER_RESERVED_HEIGHT,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(LcSpace.sm),
+                ) {
+                    items(items = messages, key = { it.id }) { message ->
+                        LiveChatRow(
+                            message = message,
+                            isSelf = message.senderId == selfId,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatPanelHint(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+        modifier = modifier.padding(horizontal = LcSpace.xxxl),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 常量
+// ---------------------------------------------------------------------------
 
 /** 3 秒自动隐藏（UI_DESIGN §5.1）。 */
 private const val CONTROLS_AUTO_HIDE_MS = 3_000L
 
-/** 底部输入条（含内边距）的预留高度，直播留言浮层据此避让。 */
-private val COMPOSER_RESERVED_HEIGHT = 72.dp
+/** 底部输入条（含内边距）的预留高度，留言浮层据此避让。 */
+private val COMPOSER_RESERVED_HEIGHT = 76.dp
 
-/** 控制层动画时长，取 UI_DESIGN §1 的 180–240ms 区间中值。 */
-private const val CONTROLS_ANIM_MS = 200
+/** 顶部压暗层高度：盖住状态栏 + 信息胶囊即可，再高就开始压画面。 */
+private val TOP_SCRIM_HEIGHT = 104.dp
+
+/** 底部压暗层高度：盖住输入条。 */
+private val BOTTOM_SCRIM_HEIGHT = 112.dp
+
+/** 竖屏：视频区与留言面板的高度配比（视频略小于一半，保证留言能看清两行）。 */
+private const val PORTRAIT_VIDEO_WEIGHT = 0.44f
+private const val PORTRAIT_CHAT_WEIGHT = 0.56f
 
 // ---------------------------------------------------------------------------
 // 预览
 // ---------------------------------------------------------------------------
 
-private fun previewPlayerMessages(): List<ChatMessage> = listOf(
-    ChatMessage(
-        id = "p1",
-        senderId = UserId("u-panda"),
-        senderNickname = "安静的放映员",
-        senderAvatar = "🐼",
-        text = "这段好好笑",
-        sentAtMs = 1_000L,
-    ),
-    ChatMessage(
-        id = "p2",
-        senderId = UserId("u-fox"),
-        senderNickname = "阿狸",
-        senderAvatar = "🦊",
-        text = "哈哈",
-        sentAtMs = 1_100L,
-    ),
-    ChatMessage(
-        id = "p3",
-        senderId = UserId("u-cat"),
-        senderNickname = "小猫",
-        senderAvatar = "🐱",
-        text = "😂",
-        sentAtMs = 1_200L,
-        isReaction = true,
-    ),
-)
-
 /**
  * 横屏预览（默认形态）。
  *
  * 控制层在预览里必须可见，否则 Preview 里只看得到一块黑底——
- * 所以预览直接传 `messageMode = LIVE` 并且不触发自动隐藏；
- * 想看控制层隐藏态请参考 [PlayerScreenLandscape] 之外的竖屏预览。
+ * 所以预览直接传 `streamActive = true` 并且不触发自动隐藏。
  */
 @Preview(
     name = "观影 · 横屏（直播留言）",
@@ -689,9 +1079,9 @@ private fun PlayerScreenLandscapePreview() {
         PlayerScreen(
             roomName = "周末观影",
             onlineCount = 4,
-            qualityLabel = "超清 1080P60",
+            qualityLabel = "1080P60",
             streamActive = true,
-            messages = previewPlayerMessages(),
+            messages = previewChatMessages(),
             selfId = UserId("u-fox"),
             messageMode = MessageDisplayMode.LIVE,
             onMessageModeChange = {},
@@ -717,7 +1107,7 @@ private fun PlayerScreenLandscapePreview() {
     }
 }
 
-/** 竖屏预览：视频居中，下方聊天 + 输入框（UI_DESIGN §5.4）。 */
+/** 竖屏预览：视频居中在上，下方留言面板 + 输入条（UI_DESIGN §5.4）。 */
 @Preview(
     name = "观影 · 竖屏（弹幕）",
     widthDp = 400,
@@ -730,9 +1120,9 @@ private fun PlayerScreenPortraitPreview() {
         PlayerScreen(
             roomName = "周末观影",
             onlineCount = 2,
-            qualityLabel = "高清 1080P",
+            qualityLabel = "1080P",
             streamActive = true,
-            messages = previewPlayerMessages(),
+            messages = previewChatMessages(),
             selfId = null,
             messageMode = MessageDisplayMode.DANMAKU,
             onMessageModeChange = {},

@@ -15,7 +15,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -30,6 +32,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.sp
+import com.jzh.locoview.core.design.LcColor
+import com.jzh.locoview.core.design.LcShape
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.DanmakuArea
 import com.jzh.locoview.core.model.DanmakuSettings
@@ -51,6 +55,9 @@ import kotlin.math.min
  * - 因此没有子组合、没有逐条动画、也没有逐帧的测量/布局，
  *   弹幕再多也只是多几段 `drawText`。
  *
+ * **这条性能路径是硬约束**：视觉可以改（描边色、字色、圆角底板），但驱动逻辑
+ * 必须保持"单循环 + 帧计数"，不要退化成逐条动画。
+ *
  * ## 分轨避让
  *
  * 轨道数 = 可用高度能排几行 × 密度系数（0.3 / 0.6 / 1.0），上限 6 轨（设计稿上限）。
@@ -59,11 +66,15 @@ import kotlin.math.min
  * 这也是本实现只支持统一速度的原因（`DanmakuSettings` 本身也只有一个速度）。
  * 若某条弹幕找不到安全轨道则**丢弃**：弹幕是瞬时内容，堆积比丢失更糟。
  *
- * ## 可读性
+ * ## 可读性（新设计系统）
  *
- * 亮画面上纯白字会消失。每条先画黑色描边再填充白字：描边抗高亮画面比单靠阴影稳
- * （UI_DESIGN §5.2 要求「保证可读」），阴影保留一层做柔化。
- * 两者都跟随 [DanmakuSettings.opacityPercent]，用户调透明度时整体一起变淡。
+ * 亮画面上纯白字会消失，所以三层叠加：
+ * 1. 圆角底板 [LcColor.chatBubble]（[LcShape.bubble] 圆角）——给字一个稳定的"底"；
+ * 2. 描边 [LcColor.danmakuStroke]——抗高亮画面比单靠阴影稳（UI_DESIGN §5.2）；
+ * 3. 填充 [LcColor.onSurface]（冷白，和全应用主文字同一个色相，不是刺眼的纯白）。
+ *
+ * 三层都跟随 [DanmakuSettings.opacityPercent]，用户调透明度时整体一起变淡。
+ * 底板只多一次 `drawRoundRect`，与文字绘制同量级，不影响帧率。
  */
 
 /**
@@ -244,7 +255,8 @@ fun DanmakuOverlay(
     val textStyle = remember(fontSizeSp) {
         TextStyle(
             fontSize = fontSizeSp.sp,
-            color = Color.White,
+            // 冷白而不是 #FFF：和全应用主文字同一色相，长看更不刺眼。
+            color = LcColor.onSurface,
             shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 4f),
         )
     }
@@ -252,6 +264,12 @@ fun DanmakuOverlay(
     // 单轨行高：字号折算成像素再乘系数，给描边和上下留白留出空间，避免相邻轨道贴字。
     val lineHeightPx = remember(fontSizeSp, density.fontScale, density.density) {
         with(density) { fontSizeSp.sp.toPx() } * LINE_HEIGHT_FACTOR
+    }
+
+    // 底板圆角：取设计系统的 radiusSm（10dp）折算成像素。
+    // 不在 draw 里现算 Dp→px，避免每帧每条的重复换算。
+    val plateCornerPx = remember(density.density) {
+        with(density) { LcShape.sm.toPx() }
     }
 
     // 引擎随会影响轨道划分的设置重建：字号/密度/区域变了，旧轨道布局不再成立。
@@ -368,19 +386,35 @@ fun DanmakuOverlay(
                 // 排版结果在入场时就算好并缓存了，这里只查表，不在每帧重新测量。
                 val layout = layoutCache[item.text] ?: return@forEach
                 val topLeft = Offset(item.x, item.lane * lineHeightPx)
-                // 先描边后填充：反过来黑边会盖住白字边缘的一半，字会显细。
+
+                // 1) 圆角底板：给文字一个稳定的底，亮画面上也不会"消失"。
+                //    圆角取设计系统的 bubble 档，padding 让底板比字大一圈。
+                drawRoundRect(
+                    color = LcColor.chatBubble,
+                    topLeft = Offset(topLeft.x - PLATE_PAD_X, topLeft.y - PLATE_PAD_Y),
+                    size = Size(
+                        width = layout.size.width + PLATE_PAD_X * 2f,
+                        height = layout.size.height + PLATE_PAD_Y * 2f,
+                    ),
+                    alpha = opacity * PLATE_ALPHA,
+                    cornerRadius = CornerRadius(plateCornerPx),
+                )
+
+                // 2) 描边：先描边后填充，反过来黑边会盖住白字边缘的一半，字会显细。
                 drawText(
                     textLayoutResult = layout,
                     topLeft = topLeft,
                     alpha = opacity,
-                    color = Color.Black,
+                    color = LcColor.danmakuStroke,
                     drawStyle = Stroke(width = STROKE_PX),
                 )
+
+                // 3) 填充：冷白 + 轻阴影柔化边缘。
                 drawText(
                     textLayoutResult = layout,
                     topLeft = topLeft,
                     alpha = opacity,
-                    color = Color.White,
+                    color = LcColor.onSurface,
                     shadow = textStyle.shadow,
                 )
             }
@@ -425,6 +459,13 @@ private const val STROKE_PX = 4f
 /** 已见 id 集合上限：只用于去重，不需要永久记忆。 */
 private const val MAX_SEEN_IDS = 512
 
+/** 圆角底板的内边距（px）：横向多留一点，读起来不局促。 */
+private const val PLATE_PAD_X = 10f
+private const val PLATE_PAD_Y = 3f
+
+/** 底板的透明度系数：只做"垫底"，不能盖住画面。 */
+private const val PLATE_ALPHA = 0.55f
+
 // ---------------------------------------------------------------------------
 // 预览
 // ---------------------------------------------------------------------------
@@ -443,7 +484,7 @@ internal fun previewDanmakuSettings(): DanmakuSettings = DanmakuSettings(
     widthDp = 640,
     heightDp = 360,
     showBackground = true,
-    backgroundColor = 0xFF1A1E24,
+    backgroundColor = 0xFF0E1014,
 )
 @Composable
 private fun DanmakuOverlayPreview() {
@@ -461,7 +502,7 @@ private fun DanmakuOverlayPreview() {
     widthDp = 640,
     heightDp = 360,
     showBackground = true,
-    backgroundColor = 0xFF1A1E24,
+    backgroundColor = 0xFF0E1014,
 )
 @Composable
 private fun DanmakuOverlayFullPreview() {

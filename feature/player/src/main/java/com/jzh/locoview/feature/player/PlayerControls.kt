@@ -1,35 +1,59 @@
 package com.jzh.locoview.feature.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jzh.locoview.core.design.LcColor
+import com.jzh.locoview.core.design.LcShape
+import com.jzh.locoview.core.design.LcSpace
+import com.jzh.locoview.core.design.LcSurface
+import com.jzh.locoview.core.design.onSurfaceFaintCompat
+import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.media.renderer.AspectRatioMode
 import com.jzh.locoview.sync.multidevice.SyncMode
@@ -37,41 +61,56 @@ import com.jzh.locoview.sync.multidevice.SyncMode
 /**
  * 观影界面的可复用控件（docs/UI_DESIGN.md §5）。
  *
- * 为什么这套控件用自己的颜色而不是 MaterialTheme 的 surface：
- * 1. 控件浮在**视频画面**上，画面亮度不可控；只有固定深色蒙层 + 浅色图标才能保证
- *    在任何一帧画面上都有足够对比度（UI_DESIGN §8 要求 ≥4.5:1）。
- * 2. 运行时主题 `ui/Theme.kt` 在 app 模块里，依赖方向是 app → feature，feature 反向
- *    依赖会成环；所以观影浮层的固定色收敛成 [PlayerChrome]，只抄设计稿里必要的几个值。
+ * ## 为什么观影浮层用自己的固定色，而不是 `MaterialTheme.colorScheme.surface`
  *
- * 所有控件只接受"值 + 回调"，不持有 Room / 解码器等业务对象，
- * 这样既能 @Preview，也能在没有 ViewModel 时单独验证交互。
+ * 控件浮在**视频画面**上，画面亮度完全不可控：亮场景下浅色底会直接消失，
+ * 所以**圆钮**的底色取 [LcColor] 的深色令牌 + 半透明，并且固定不跟随浅色主题——
+ * 观影界面本身就是暗场，圆钮直接压在画面上。
+ *
+ * 反过来，凡是躺在一个**容器里**的控件（[LcSurface.chrome] 胶囊内的输入框、
+ * 分段控件、滑杆），文字与轨道一律用 `MaterialTheme.colorScheme` 的对应色阶：
+ * 容器本身是主题面，硬编码深色文字会在浅色主题下变成隐形文本。
+ *
+ * ## 视觉语言（与 feature/home 对齐）
+ *
+ * - **不用实心大色块**：圆钮 = 半透明面色 + 0.5dp 发丝描边，浮在画面上；
+ * - **强调色只给主操作**：唯一填充 `colorScheme.primary` 的是发送键，
+ *   其余"已开启"状态用 `primaryContainer`（低饱和暖色容器），面积远小于 5%；
+ * - 圆角只从 [LcShape] 取（胶囊给 chrome 容器、`radiusSm` 给菜单项），
+ *   间距只从 [LcSpace] 取。
  */
-
-/** 观影浮层的固定配色（深色沉浸场景，刻意不随浅色主题变化）。 */
 internal object PlayerChrome {
-    /** 面板底：黑色 60%（UI_DESIGN §5.2 对直播浮层的明确要求）。 */
-    val scrim: Color = Color(0x99000000)
+    /**
+     * 直接压在**视频画面**上的文字/图标（冷白，不是纯白）。
+     *
+     * 只有"没有容器托着、直接画在画面上"的东西才用它。凡是躺在
+     * [LcSurface.chrome] 或其它主题面里的文字，一律用 `MaterialTheme.colorScheme`
+     * 的对应色阶——否则浅色主题下会出现"浅底浅字"的隐形文本。
+     */
+    val onScrim: Color = LcColor.onSurface
 
-    /** 单个图标按钮的底：更淡，避免一排按钮连成一块死黑色。 */
-    val buttonScrim: Color = Color(0x66000000)
+    /** 画面上的装饰性文字/禁用图标。 */
+    val ghostOnScrim: Color = LcColor.onSurfaceGhost
 
-    /** 蒙层上的主文字。 */
-    val onScrim: Color = Color(0xFFE6E8EB)
+    /** 圆钮底：半透明面色，叠在画面上仍有"是有边界的控件"的暗示，但不糊成黑块。 */
+    val buttonFill: Color = LcColor.surfaceHigh.copy(alpha = 0.55f)
 
-    /** 蒙层上的次要文字（昵称、提示）。62% 白，压在 60% 黑上仍 ≥4.5:1。 */
-    val secondaryOnScrim: Color = Color(0x9EE6E8EB)
+    /** 圆钮描边（发丝）。 */
+    val hairline: Color = LcColor.hairline.copy(alpha = 0.85f)
 }
 
 /** 触控目标 48dp（UI_DESIGN §8：所有图标按钮 ≥48dp）。 */
 internal val PlayerTouchTarget = 48.dp
 
+/** 圆钮的视觉直径。比热区小一圈，一排按钮才不会连成一条黑边。 */
+private val PlayerButtonVisualSize = 40.dp
+
 /**
  * 圆形图标按钮。
  *
- * 为什么"视觉 40dp、热区 48dp"：横屏里一排 5 个控件如果都用实心大圆，
- * 会在画面上糊成一条黑边；收敛视觉、保留热区，兼顾观感与可点性。
- * [highlighted] 用于"当前已开启"的状态（静音中、全屏中），用主题强调色表达，
- * 而不是靠换图标——换图标会让用户以为点了别的功能。
+ * 三层：48dp 热区 → 40dp 半透明圆 → 19dp 图标。
+ * [highlighted] 用 `primaryContainer` 而不是实心 `primary`：观影界面的强调色预算
+ * 留给发送键，这里只需要"当前已开启"的可辨差异。
  */
 @Composable
 fun PlayerIconButton(
@@ -83,35 +122,131 @@ fun PlayerIconButton(
     enabled: Boolean = true,
     tint: Color = PlayerChrome.onScrim,
 ) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.size(PlayerTouchTarget),
-        colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (highlighted) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-            } else {
-                PlayerChrome.buttonScrim
-            },
-            contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimary else tint,
-            disabledContentColor = PlayerChrome.secondaryOnScrim,
-        ),
+    val fill = when {
+        !enabled -> Color.Transparent
+        highlighted -> MaterialTheme.colorScheme.primaryContainer
+        else -> PlayerChrome.buttonFill
+    }
+    val contentColor = when {
+        !enabled -> PlayerChrome.ghostOnScrim
+        highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> tint
+    }
+    Box(
+        modifier = modifier
+            .size(PlayerTouchTarget)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(PlayerButtonVisualSize)
+                .clip(CircleShape)
+                .background(fill)
+                .then(
+                    // 透明底（禁用态）不描边，否则会出现一个"空的圈"。
+                    if (fill == Color.Transparent) {
+                        Modifier
+                    } else {
+                        Modifier.border(0.5.dp, PlayerChrome.hairline, CircleShape)
+                    }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(19.dp),
+                tint = contentColor,
+            )
+        }
+    }
+}
+
+/**
+ * 无底色的图标按钮：只给"已经躺在一个 chrome 容器里"的场景用
+ * （音量滑杆内部的静音键），避免容器里再叠一层圆钮。
+ */
+@Composable
+internal fun PlayerGlyphButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(19.dp),
+            tint = tint,
         )
     }
 }
 
 /**
- * 音量滑杆 + 静音按钮（横向）。
+ * 主操作按钮（发送）。
  *
- * 为什么用横向而不是竖向：横屏里竖向滑杆会和右侧竖排的动作栏抢同一块垂直空间，
- * 而且长条热区容易和"点击画面呼出控制层"的手势打架。
- * 静音态下把滑杆值显示为 0，但**不回写** volume——取消静音要能恢复原音量，
- * 那个记忆在上层，UI 只反映当前值。
+ * 全屏唯一的实心强调色——这是设计系统允许的"5% 强调色"里最重要的那一笔。
+ * 不可发送时**不画实心底**，只留在原地变灰：位置不跳动，用户不会误点。
+ */
+@Composable
+internal fun PlayerPrimaryButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(PlayerTouchTarget)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(PlayerButtonVisualSize)
+                .clip(CircleShape)
+                .background(
+                    if (enabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        // 不可发送：用主题的低阶面色，而不是硬编码深色——
+                        // 这个钮躺在 chrome 里，硬编码深色在浅色主题下会变成一块黑斑。
+                        MaterialTheme.colorScheme.surfaceVariant
+                    }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(18.dp),
+                tint = if (enabled) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceFaintCompat
+                },
+            )
+        }
+    }
+}
+
+/**
+ * 音量滑杆 + 静音键（横向），整体是一个 chrome 胶囊。
+ *
+ * 静音态下把滑杆显示为 0，但**不回写** volume——取消静音要能恢复原音量，
+ * 那份记忆在上层，UI 只反映当前值。
  */
 @Composable
 fun PlayerVolumeControl(
@@ -121,15 +256,15 @@ fun PlayerVolumeControl(
     onToggleMute: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .background(PlayerChrome.scrim, RoundedCornerShape(24.dp))
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onToggleMute, modifier = Modifier.size(PlayerTouchTarget)) {
-            Icon(
-                imageVector = if (muted || volume <= 0f) {
+    LcSurface.chrome(modifier = modifier, shape = LcShape.pill) {
+        Row(
+            modifier = Modifier.padding(horizontal = LcSpace.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 图标反映"当前音量状态"，与侧栏那个静音钮共用同一套图标语义：
+            // VolumeOff = 已静音/零音量，VolumeUp = 有声音。
+            PlayerGlyphButton(
+                icon = if (muted || volume <= 0f) {
                     Icons.AutoMirrored.Rounded.VolumeOff
                 } else {
                     Icons.AutoMirrored.Rounded.VolumeUp
@@ -137,29 +272,32 @@ fun PlayerVolumeControl(
                 contentDescription = stringResource(
                     if (muted) R.string.player_unmute else R.string.player_mute,
                 ),
-                tint = PlayerChrome.onScrim,
-                modifier = Modifier.size(20.dp),
+                onClick = onToggleMute,
+            )
+            Slider(
+                value = if (muted) 0f else volume,
+                onValueChange = onVolumeChange,
+                modifier = Modifier.width(112.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    // 滑杆躺在一个 chrome（主题面）里，所以轨道也要跟主题走，
+                    // 否则浅色主题下会出现"亮轨道 + 亮底"的隐形轨道。
+                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
             )
         }
-        Slider(
-            value = if (muted) 0f else volume,
-            onValueChange = onVolumeChange,
-            modifier = Modifier.width(120.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = PlayerChrome.secondaryOnScrim.copy(alpha = 0.35f),
-            ),
-        )
     }
 }
 
 /**
- * 留言三档切换（直播 / 弹幕 / 纯净，PRODUCT_REQUIREMENTS §7）。
+ * 留言三档切换（直播 / 弹幕 / 纯净，PRODUCT_REQUIREMENTS §7）——**横排**版本，给竖屏控件条用。
  *
- * 用 SegmentedButton 而不是三个独立开关：三种模式**互斥**，
- * 分段控件天然表达"当前是哪一个"，不需要额外加一行文字解释状态。
- * 顺序固定为 LIVE → DANMAKU → OFF（与枚举一致），避免每次刷新后位置变化导致误点。
+ * 三种模式互斥，分段控件天然表达"当前是哪一个"，不需要额外一行文字解释状态。
+ * 顺序固定 LIVE → DANMAKU → OFF（枚举顺序），避免位置跳动导致误点。
+ *
+ * 纯文字不带图标：竖屏一行要同时放下分段控件和四个圆钮，图标会让它撑出屏幕。
+ * 带图标的竖排版本见 [MessageModeRail]。
  */
 @Composable
 fun MessageModeSwitcher(
@@ -167,26 +305,183 @@ fun MessageModeSwitcher(
     onModeChange: (MessageDisplayMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val entries = MessageDisplayMode.entries
-    SingleChoiceSegmentedButtonRow(modifier = modifier) {
-        entries.forEachIndexed { index, value ->
-            SegmentedButton(
-                selected = mode == value,
-                onClick = { onModeChange(value) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = entries.size),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.primary,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                    inactiveContainerColor = PlayerChrome.scrim,
-                    inactiveContentColor = PlayerChrome.onScrim,
-                ),
-                label = {
+    LcSurface.chrome(modifier = modifier, shape = LcShape.pill) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MessageDisplayMode.entries.forEach { value ->
+                val selected = value == mode
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(LcShape.pill)
+                        .background(
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .clickable { onModeChange(value) }
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = messageModeLabel(value),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            // 分段控件整体在一个 chrome 面上，文字用主题的三级色
+                            // （onSurfaceFaintCompat）而不是浮层固定色：浅色主题下也不会隐形。
+                            MaterialTheme.colorScheme.onSurfaceFaintCompat
+                        },
                         maxLines = 1,
                     )
-                },
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 留言三档切换——**竖排**版本，给横屏右侧竖排操作栏用。
+ *
+ * 竖排里放三个横排按钮会挤成一梯子，所以整组收进一个 chrome 胶囊，
+ * 每项 = 图标 + 标签，选中项用 `primaryContainer` 圆角底。
+ */
+@Composable
+internal fun MessageModeRail(
+    mode: MessageDisplayMode,
+    onModeChange: (MessageDisplayMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LcSurface.chrome(modifier = modifier, shape = LcShape.pill) {
+        Column(modifier = Modifier.padding(3.dp)) {
+            MessageDisplayMode.entries.forEach { value ->
+                val selected = value == mode
+                val contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceFaintCompat
+                }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(LcShape.pill)
+                        .background(
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .clickable { onModeChange(value) }
+                        .padding(horizontal = LcSpace.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = messageModeIcon(value),
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = contentColor,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = messageModeLabel(value),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 三种留言模式的图标（仅供分段控件使用，所以是普通函数不是 @Composable）。 */
+private fun messageModeIcon(mode: MessageDisplayMode): ImageVector = when (mode) {
+    MessageDisplayMode.LIVE -> Icons.Rounded.Forum
+    MessageDisplayMode.DANMAKU -> Icons.Rounded.Subtitles
+    MessageDisplayMode.OFF -> Icons.Rounded.VisibilityOff
+}
+
+/**
+ * 底部输入条（chrome 胶囊 + 发送键）。
+ *
+ * 为什么不用 `TextField`：M3 的 TextField 自带一层 container/indicator，
+ * 和 [LcSurface.chrome] 叠起来会出现"胶囊里套胶囊"的双层底。
+ * 这里用 `BasicTextField`，外层只有一个 chrome 面，视觉上与顶部胶囊同一套语言。
+ *
+ * 草稿留在组件内部（`rememberSaveable`）：草稿不是房间状态，
+ * 上报给业务层只会让状态机变复杂；发送时才把最终文本交出去。
+ */
+@Composable
+fun PlayerComposer(
+    onSend: (String) -> Unit,
+    onInteraction: () -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+
+    // 超长输入本地就截断，避免发出去被服务端丢掉（与 ChatMessage.MAX_TEXT_LENGTH 对齐）。
+    val canSend = draft.isNotBlank()
+
+    val send = {
+        if (canSend) {
+            onSend(draft.trim())
+            draft = ""
+        }
+    }
+
+    LcSurface.chrome(modifier = modifier, shape = LcShape.pill) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .padding(start = LcSpace.lg, end = LcSpace.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (draft.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.chat_input_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it.take(ChatMessage.MAX_TEXT_LENGTH)
+                        onInteraction()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        // 用 onFocusChanged 而不是自己维护聚焦状态：焦点由系统管理
+                        //（点击、返回键、键盘收起都会改），自己记一份必然不同步，
+                        // 导致"输入中暂停自动隐藏"的逻辑失效。
+                        .onFocusChanged { state -> onFocusChange(state.isFocused) },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    singleLine = true,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }),
+                )
+            }
+            Spacer(Modifier.width(LcSpace.sm))
+            PlayerPrimaryButton(
+                icon = Icons.AutoMirrored.Rounded.Send,
+                contentDescription = stringResource(R.string.chat_send),
+                enabled = canSend,
+                onClick = send,
             )
         }
     }
@@ -208,8 +503,8 @@ data class PlayerMenuOption(
 /**
  * 通用下拉菜单（画面比例、同步模式共用）。
  *
- * 为什么不用 ExposedDropdownMenuBox：这里没有输入框，锚点只是一个图标按钮；
- * 普通 DropdownMenu 更轻，也不会给按钮引入 TextField 的语义。
+ * 弹层吃的是主题色（`surfaceContainerHigh` + 描边），所以不用再手写配色：
+ * app 注入的 [com.jzh.locoview.core.design.LoCoViewTheme] 已经是设计系统那套。
  * 左侧留一个 18dp 的勾选位：不选中时也占位，菜单项标题才不会左右跳动。
  */
 @Composable
@@ -224,7 +519,17 @@ fun PlayerOptionMenu(
         DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest) {
             options.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text(option.label, style = MaterialTheme.typography.bodyMedium) },
+                    text = {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (option.selected) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    },
                     onClick = { onSelect(option.key) },
                     leadingIcon = {
                         Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
@@ -233,6 +538,7 @@ fun PlayerOptionMenu(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }

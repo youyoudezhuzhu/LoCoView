@@ -55,6 +55,7 @@
     <string name="room_waiting_role_host">房主</string>
     <string name="room_waiting_role_sharer">共享者</string>
     <string name="room_waiting_seat_empty">空位</string>
+    <string name="room_waiting_members_hint">点成员可以打开管理面板</string>
 
     <!-- 房间等待：未共享时的引导卡（需求明确禁止大片空白播放器区域） -->
     <string name="sharing_empty_title">还没有人共享屏幕</string>
@@ -105,8 +106,13 @@
     <string name="room_invite_title">邀请成员</string>
     <string name="room_invite_body">让对方在首页点「输入 IP 加入」，或者扫下面的二维码。</string>
     <string name="room_invite_room_id">房间号 %1$s</string>
+    <string name="room_invite_room_id_label">房间号</string>
     <string name="room_invite_address">地址 %1$s</string>
+    <string name="room_invite_address_label">局域网地址（对方手动输入）</string>
     <string name="room_invite_address_unknown">地址：等待网络就绪</string>
+    <string name="room_invite_browser_label">浏览器打开（不用装 App）</string>
+    <string name="room_invite_browser_pending">开始共享屏幕后，这里会出现一个能在浏览器里打开的地址</string>
+    <string name="room_invite_browser_note">手机或电脑连同一个 Wi-Fi，浏览器打开上面的地址就能看</string>
     <string name="room_invite_qr_placeholder">二维码占位</string>
     <string name="room_invite_qr_note">二维码入口还在做；现在优先用局域网自动发现，找不到再手动输地址。</string>
     <string name="room_invite_copy">复制地址</string>
@@ -123,6 +129,11 @@
     <string name="member_list_host_only_note">只有房主可以移除成员或关闭房间。</string>
     <string name="member_list_watching">观看中</string>
     <string name="member_list_not_watching">未观看</string>
+
+    <!-- 加入密码房间 -->
+    <string name="join_password_title">加入「%1$s」</string>
+    <string name="join_password_body">这是一个密码房间，请输入房间密码。</string>
+    <string name="join_password_action">加入</string>
 
     <!-- 手动 IP 加入 -->
     <string name="join_ip_title">输入 IP 加入</string>

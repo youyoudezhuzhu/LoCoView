@@ -1,11 +1,15 @@
 package com.jzh.locoview.feature.room
 
-import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -24,19 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -46,15 +40,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jzh.locoview.core.design.LcMotion
+import com.jzh.locoview.core.design.LcSpace
+import com.jzh.locoview.core.design.onSurfaceFaintCompat
 import com.jzh.locoview.room.membership.PasswordGate
 
 /** 房间名长度上限。超长名字在首页卡片、顶部标题里都会被截断，不如一开始就不让输。 */
@@ -168,12 +165,14 @@ fun rememberCreateRoomFormState(
  * - 房间名放最上面且自动聚焦，因为这是唯一"必填"的东西；
  * - 密码做成开关 + 条件输入，默认关闭——大多数家庭场景不需要密码，
  *   把密码框一直摊着会让创建流程显得很重；
- * - 人数上限用分段 chip 而不是滑杆：1–8 是有限离散值，chip 一步到位，
+ * - 人数上限用分段选择而不是滑杆：1–8 是有限离散值，一步到位，
  *   滑杆在 1–8 这么小的区间里很难精确选中。
+ *
+ * 视觉上这一屏是"暗场里的表单"：不画输入框边框（聚焦时才亮），
+ * 只有一个主按钮（创建），取消是纯文字。表单越安静，越不像工具软件。
  *
  * 纯函数式：状态与回调全部来自参数/状态对象，方便预览与快照测试。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateRoomSheet(
     state: CreateRoomFormState,
@@ -181,13 +180,7 @@ fun CreateRoomSheet(
     onCreate: (name: String, password: String?, maxMembers: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
+    RoomBottomSheet(onDismiss = onDismiss, modifier = modifier) {
         CreateRoomForm(
             state = state,
             onDismiss = onDismiss,
@@ -200,7 +193,6 @@ fun CreateRoomSheet(
  * 表单本体。从弹层里拆出来是刻意的：
  * `@Preview` 不需要（也不能）真的弹一个 ModalBottomSheet，直接预览表单即可。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CreateRoomForm(
     state: CreateRoomFormState,
@@ -218,41 +210,32 @@ fun CreateRoomForm(
             .verticalScroll(rememberScrollState())
             .imePadding()
             .navigationBarsPadding()
-            .padding(start = 22.dp, end = 22.dp, bottom = 20.dp),
+            .padding(horizontal = LcSpace.pageH, vertical = LcSpace.lg),
     ) {
         Text(
             text = stringResource(R.string.create_room_title),
             style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = stringResource(R.string.create_room_subtitle),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(LcSpace.xs))
+        RoomSubtitle(stringResource(R.string.create_room_subtitle))
+        Spacer(Modifier.height(LcSpace.xxl))
 
-        OutlinedTextField(
+        // ---- 房间名 ----
+        RoomTextField(
             value = state.name,
             onValueChange = { state.name = it.take(ROOM_NAME_MAX_LENGTH) },
-            label = { Text(stringResource(R.string.create_room_name_label)) },
-            placeholder = { Text(stringResource(R.string.create_room_name_hint)) },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            label = stringResource(R.string.create_room_name_label),
+            placeholder = stringResource(R.string.create_room_name_hint),
+            supportingText = stringResource(
+                R.string.create_room_name_counter,
+                state.name.length,
+                ROOM_NAME_MAX_LENGTH,
+            ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            supportingText = {
-                Text(
-                    text = stringResource(
-                        R.string.create_room_name_counter,
-                        state.name.length,
-                        ROOM_NAME_MAX_LENGTH,
-                    ),
-                )
-            },
-            modifier = Modifier.fillMaxWidth(),
         )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(LcSpace.xl))
 
         // ---- 密码开关 ----
         Row(
@@ -260,24 +243,27 @@ fun CreateRoomForm(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Icons.Rounded.Key,
+                imageVector = Icons.Rounded.Key,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(RoomSize.iconSm),
+                tint = MaterialTheme.colorScheme.onSurfaceFaintCompat,
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(LcSpace.md))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.create_room_use_password),
                     style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
+                Spacer(Modifier.height(LcSpace.xxs))
                 Text(
                     text = stringResource(R.string.create_room_use_password_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(
+            Spacer(Modifier.width(LcSpace.md))
+            RoomToggle(
                 checked = state.passwordEnabled,
                 onCheckedChange = {
                     state.passwordEnabled = it
@@ -287,17 +273,19 @@ fun CreateRoomForm(
             )
         }
 
-        AnimatedVisibility(visible = state.passwordEnabled) {
+        AnimatedVisibility(
+            visible = state.passwordEnabled,
+            enter = expandVertically(tween(LcMotion.STANDARD_MS)) + fadeIn(tween(LcMotion.QUICK_MS)),
+            exit = shrinkVertically(tween(LcMotion.STANDARD_MS)) + fadeOut(tween(LcMotion.QUICK_MS)),
+        ) {
             Column {
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                Spacer(Modifier.height(LcSpace.lg))
+                RoomTextField(
                     value = state.password,
                     onValueChange = { state.password = it.take(PasswordGate.MAX_LENGTH + 8) },
-                    label = { Text(stringResource(R.string.create_room_password_label)) },
-                    placeholder = { Text(stringResource(R.string.create_room_password_hint)) },
-                    singleLine = true,
+                    label = stringResource(R.string.create_room_password_label),
+                    placeholder = stringResource(R.string.create_room_password_hint),
                     isError = visibleProblem != null,
-                    shape = RoundedCornerShape(16.dp),
                     visualTransformation = if (state.passwordVisible) {
                         VisualTransformation.None
                     } else {
@@ -308,8 +296,14 @@ fun CreateRoomForm(
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(onDone = { state.passwordVisible = false }),
-                    trailingIcon = {
-                        IconButton(onClick = { state.passwordVisible = !state.passwordVisible }) {
+                    trailing = {
+                        Box(
+                            modifier = Modifier
+                                .size(RoomSize.touch - LcSpace.lg)
+                                .clip(CircleShape)
+                                .clickable { state.passwordVisible = !state.passwordVisible },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
                                 imageVector = if (state.passwordVisible) {
                                     Icons.Rounded.VisibilityOff
@@ -320,80 +314,71 @@ fun CreateRoomForm(
                                     if (state.passwordVisible) R.string.create_room_password_hide
                                     else R.string.create_room_password_show
                                 ),
+                                modifier = Modifier.size(RoomSize.iconSm),
+                                tint = MaterialTheme.colorScheme.onSurfaceFaintCompat,
                             )
                         }
                     },
-                    supportingText = {
-                        Text(
-                            text = visibleProblem?.let { passwordProblemMessage(it) }
-                                ?: stringResource(
-                                    R.string.create_room_password_hint,
-                                ),
-                            color = if (visibleProblem != null) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = visibleProblem?.let { passwordProblemMessage(it) }
+                        ?: stringResource(R.string.create_room_password_hint),
+                    supportingIsError = visibleProblem != null,
                 )
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(LcSpace.xxl))
 
-        // ---- 人数上限：离散 chip，1–8 ----
+        // ---- 人数上限：离散分段，1–8 ----
         Text(
             text = stringResource(R.string.create_room_max_members),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (n in ROOM_MAX_MEMBERS_MIN..ROOM_MAX_MEMBERS_MAX) {
-                FilterChip(
-                    selected = state.maxMembers == n,
-                    onClick = { state.maxMembers = n },
-                    label = { Text(n.toString()) },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(LcSpace.md))
+        RoomSegmented(
+            options = (ROOM_MAX_MEMBERS_MIN..ROOM_MAX_MEMBERS_MAX).map { it.toString() },
+            selectedIndex = state.maxMembers - ROOM_MAX_MEMBERS_MIN,
+            onSelect = { index -> state.maxMembers = index + ROOM_MAX_MEMBERS_MIN },
+        )
+        Spacer(Modifier.height(LcSpace.md))
         Text(
             text = stringResource(R.string.create_room_max_members_value, state.maxMembers) +
                 " · " + stringResource(R.string.create_room_max_members_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+            lineHeight = 16.sp,
         )
 
         if (state.errorMessage != null) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(LcSpace.md))
             Text(
                 text = stringResource(R.string.create_room_failed, state.errorMessage.orEmpty()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Start,
             )
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(LcSpace.xxl))
+
+        // ---- 底部：唯一的实心强调色只给「创建」 ----
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(LcSpace.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onDismiss, enabled = !state.creating) {
-                Text(stringResource(R.string.common_cancel))
-            }
-            Spacer(Modifier.width(8.dp))
-            Button(
+            RoomTextAction(
+                text = stringResource(R.string.common_cancel),
+                onClick = onDismiss,
+                enabled = !state.creating,
+            )
+            Spacer(Modifier.weight(1f))
+            RoomPrimaryPill(
+                text = stringResource(
+                    if (state.creating) R.string.create_room_action_creating
+                    else R.string.create_room_action
+                ),
                 onClick = {
-                    if (!state.canSubmit) return@Button
+                    if (!state.canSubmit) return@RoomPrimaryPill
                     onCreate(
                         state.name.trim(),
                         state.password.takeIf { state.passwordEnabled },
@@ -401,15 +386,7 @@ fun CreateRoomForm(
                     )
                 },
                 enabled = state.canSubmit,
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (state.creating) R.string.create_room_action_creating
-                        else R.string.create_room_action
-                    )
-                )
-            }
+            )
         }
     }
 }
@@ -418,7 +395,7 @@ fun CreateRoomForm(
 // Preview
 // ---------------------------------------------------------------------------
 
-@Preview(name = "创建房间 · 无密码", showBackground = true, heightDp = 780)
+@Preview(name = "创建房间 · 无密码", showBackground = true, widthDp = 400, heightDp = 700)
 @Composable
 private fun CreateRoomFormPreview() {
     RoomPreviewSurface {
@@ -430,7 +407,7 @@ private fun CreateRoomFormPreview() {
     }
 }
 
-@Preview(name = "创建房间 · 密码过短", showBackground = true, heightDp = 860)
+@Preview(name = "创建房间 · 密码过短", showBackground = true, widthDp = 400, heightDp = 820)
 @Composable
 private fun CreateRoomFormPasswordErrorPreview() {
     RoomPreviewSurface {
@@ -448,7 +425,7 @@ private fun CreateRoomFormPasswordErrorPreview() {
 }
 
 /** 空名称：按钮必须禁用。这个 Preview 是用来"看死的"，防止有人把 enabled 写回 true。 */
-@Preview(name = "创建房间 · 名称为空", showBackground = true, heightDp = 780)
+@Preview(name = "创建房间 · 名称为空", showBackground = true, widthDp = 400, heightDp = 700)
 @Composable
 private fun CreateRoomFormEmptyNamePreview() {
     RoomPreviewSurface {

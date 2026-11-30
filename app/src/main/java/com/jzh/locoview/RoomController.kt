@@ -215,11 +215,18 @@ class RoomController(
             // 把采集管线接到枢纽：**这一步是之前缺失的接线**
             pipeline.bindSink(
                 onVideo = { bytes, captureNanos, keyFrame, isConfig ->
+                    // ① 分发给 App 观众（自定义 UDP 通道）
                     hub.submitVideo(bytes, captureNanos, keyFrame, isConfig)
+                    // ② 分发给浏览器观众（fMP4 over HTTP）
+                    //    browserBridge 可能还没创建（下面才 startBrowserMode），
+                    //    用可空引用判断，第一帧丢了也没关系——fMP4 本来就从 IDR 开始。
+                    browserBridge?.onEncodedFrame(bytes, captureNanos, keyFrame, isConfig)
                     container.diagnostics.inc("count.videoFramesSent")
                 },
                 onAudio = { pcm, frames, tsNanos ->
                     hub.submitAudio(pcm, tsNanos)
+                    // 浏览器模式第一版只推视频：音频需要独立的 SourceBuffer 与
+                    // 音画同步，复杂度高一个量级，留到后续版本（见 docs/KNOWN_ISSUES.md）
                 },
             )
             // 浏览器模式：如果用户在开始共享时勾选了，就一起开

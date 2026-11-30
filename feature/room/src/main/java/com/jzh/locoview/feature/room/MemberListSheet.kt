@@ -15,19 +15,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PersonRemove
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,10 +29,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
+import com.jzh.locoview.core.design.LcShape
+import com.jzh.locoview.core.design.LcSpace
+import com.jzh.locoview.core.design.onSurfaceFaintCompat
+import com.jzh.locoview.core.design.onSurfaceGhostCompat
 import com.jzh.locoview.core.model.Member
 import com.jzh.locoview.core.model.RoomRole
 import com.jzh.locoview.core.model.UserId
@@ -52,8 +49,10 @@ import com.jzh.locoview.core.model.UserId
  *
  * 权限只影响**操作按钮**，不影响列表内容：普通成员也能看到谁是房主、谁在共享，
  * 这是"一起看电影"的氛围，不该做成权限黑箱。
+ *
+ * 视觉上与网格保持一致：**不画分割线**，靠 44dp 行高 + 12dp 间距把行分开；
+ * 行本身可点（点击不做事，只提供按压反馈的语义）——真正可点的是右侧的移除按钮。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemberListSheet(
     members: List<Member>,
@@ -65,13 +64,7 @@ fun MemberListSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
+    RoomBottomSheet(onDismiss = onDismiss, modifier = modifier) {
         MemberListContent(
             members = members,
             maxMembers = maxMembers,
@@ -104,39 +97,43 @@ fun MemberListContent(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(bottom = 8.dp),
+            .padding(bottom = LcSpace.sm),
     ) {
+        // 标题区：主标题是数字，副标题才是"成员"——因为人数是会变的东西，
+        // 用户每次打开这个弹层想知道的是"现在几个人"。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = LcSpace.pageH),
+            verticalAlignment = Alignment.Bottom,
         ) {
-            Text(
-                text = stringResource(R.string.member_list_title, ordered.size, maxMembers),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.member_list_title, ordered.size, maxMembers),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(LcSpace.xs))
+                RoomSubtitle(stringResource(R.string.member_list_subtitle))
+            }
             if (isHost) {
-                TextButton(onClick = { confirmingClose = true }) {
-                    Text(
-                        text = stringResource(R.string.member_list_close_room),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+                RoomTextAction(
+                    text = stringResource(R.string.member_list_close_room),
+                    onClick = { confirmingClose = true },
+                    danger = true,
+                )
             }
         }
-        Text(
-            text = stringResource(R.string.member_list_subtitle),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 2.dp),
-        )
-        Spacer(Modifier.height(8.dp))
+
+        Spacer(Modifier.height(LcSpace.lg))
 
         LazyColumn(
-            // 8 人上限 × 一人一行 ≈ 560dp，再高就滚动，弹层不该顶到状态栏
-            modifier = Modifier.heightIn(max = 460.dp),
+            modifier = Modifier.heightIn(max = RoomSize.memberListMax),
+            contentPadding = PaddingValues(
+                start = LcSpace.pageH,
+                end = LcSpace.pageH,
+            ),
+            verticalArrangement = Arrangement.spacedBy(LcSpace.xs),
         ) {
             items(ordered, key = { it.userId.value }) { member ->
                 MemberRow(
@@ -145,92 +142,75 @@ fun MemberListContent(
                     canKick = isHost && member.role != RoomRole.HOST && member.userId != selfId,
                     onKick = { kicking = member },
                 )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.padding(horizontal = 22.dp),
-                )
             }
         }
 
         if (!isHost) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(LcSpace.sm))
             Text(
                 text = stringResource(R.string.member_list_host_only_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 22.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceGhostCompat,
+                modifier = Modifier.padding(horizontal = LcSpace.pageH),
             )
         }
-        Spacer(Modifier.height(8.dp))
+
+        Spacer(Modifier.height(LcSpace.md))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp),
+                .padding(horizontal = LcSpace.pageH),
             horizontalArrangement = Arrangement.End,
         ) {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_done)) }
+            RoomSecondaryPill(
+                text = stringResource(R.string.common_done),
+                onClick = onDismiss,
+            )
         }
     }
 
     // ---- 踢人确认 ----
     val target = kicking
     if (target != null) {
-        AlertDialog(
+        RoomDialog(
             onDismissRequest = { kicking = null },
-            title = {
-                Text(stringResource(R.string.member_list_kick_confirm_title, target.nickname))
+            title = stringResource(R.string.member_list_kick_confirm_title, target.nickname),
+            message = stringResource(R.string.member_list_kick_confirm_body),
+            confirmText = stringResource(R.string.member_list_kick),
+            confirmDanger = true,
+            onConfirm = {
+                kicking = null
+                onKick(target)
             },
-            text = { Text(stringResource(R.string.member_list_kick_confirm_body)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        kicking = null
-                        onKick(target)
-                    }
-                ) {
-                    Text(
-                        text = stringResource(R.string.member_list_kick),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { kicking = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { kicking = null },
         )
     }
 
     // ---- 关房确认 ----
     if (confirmingClose) {
-        AlertDialog(
+        RoomDialog(
             onDismissRequest = { confirmingClose = false },
-            title = { Text(stringResource(R.string.member_list_close_room_confirm_title)) },
-            text = { Text(stringResource(R.string.member_list_close_room_confirm_body)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmingClose = false
-                        onCloseRoom()
-                    }
-                ) {
-                    Text(
-                        text = stringResource(R.string.member_list_close_room),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+            title = stringResource(R.string.member_list_close_room_confirm_title),
+            message = stringResource(R.string.member_list_close_room_confirm_body),
+            confirmText = stringResource(R.string.member_list_close_room),
+            confirmDanger = true,
+            onConfirm = {
+                confirmingClose = false
+                onCloseRoom()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmingClose = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { confirmingClose = false },
         )
     }
 }
 
-/** 一行成员：头像 + 昵称（+ 角色徽章）+ 观看状态 + 踢人按钮。 */
+/**
+ * 一行成员：头像 + 昵称（+ 身份徽章）+ 观看状态 + 踢人按钮。
+ *
+ * 观看状态用**小圆点 + 文字**而不是只有圆点：圆点在色弱用户眼里可能分不出
+ * 绿/灰，文字是信息的第一载体，圆点只是加速扫视。
+ */
 @Composable
 private fun MemberRow(
     member: Member,
@@ -241,68 +221,83 @@ private fun MemberRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 22.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .clip(LcShape.radiusMd)
+            .background(
+                if (isSelf) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                } else {
+                    Color.Transparent
+                }
+            )
+            .padding(start = LcSpace.md, end = LcSpace.xs, top = LcSpace.sm, bottom = LcSpace.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MemberAvatar(
             avatar = member.avatar,
             size = AvatarSize.MEDIUM,
-            badge = member.role.takeIf { it != RoomRole.MEMBER },
+            badge = member.role,
             highlighted = isSelf,
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(LcSpace.md))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = member.nickname,
                     style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (isSelf) {
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(LcSpace.sm))
                     Text(
                         text = stringResource(R.string.common_you),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceFaintCompat,
                     )
                 }
                 if (member.role != RoomRole.MEMBER) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(LcSpace.sm))
                     RoleBadge(role = member.role)
                 }
             }
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(LcSpace.xxs))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .size(RoomSize.watchDot)
+                        .clip(CircleShape)
                         .background(
-                            if (member.watchingMedia) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline
+                            if (member.watchingMedia) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
                         ),
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(LcSpace.sm))
                 Text(
                     text = stringResource(
                         if (member.watchingMedia) R.string.member_list_watching
                         else R.string.member_list_not_watching
                     ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (member.watchingMedia) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceGhostCompat
+                    },
                 )
             }
         }
         if (canKick) {
-            IconButton(onClick = onKick) {
-                Icon(
-                    imageVector = Icons.Rounded.PersonRemove,
-                    contentDescription = stringResource(R.string.member_list_kick),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            RoomCircleButton(
+                icon = Icons.Rounded.PersonRemove,
+                contentDescription = stringResource(R.string.member_list_kick),
+                onClick = onKick,
+                tint = MaterialTheme.colorScheme.onSurfaceFaintCompat,
+            )
         }
     }
 }
@@ -341,7 +336,7 @@ internal fun previewMembers(): List<Member> = listOf(
     ),
 )
 
-@Preview(name = "成员列表 · 房主视角", showBackground = true, widthDp = 380)
+@Preview(name = "成员列表 · 房主视角", showBackground = true, widthDp = 380, heightDp = 560)
 @Composable
 private fun MemberListHostPreview() {
     RoomPreviewSurface {
@@ -357,7 +352,7 @@ private fun MemberListHostPreview() {
     }
 }
 
-@Preview(name = "成员列表 · 普通成员视角", showBackground = true, widthDp = 380)
+@Preview(name = "成员列表 · 普通成员视角", showBackground = true, widthDp = 380, heightDp = 560)
 @Composable
 private fun MemberListMemberPreview() {
     RoomPreviewSurface {

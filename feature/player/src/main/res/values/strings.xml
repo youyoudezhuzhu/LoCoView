@@ -36,6 +36,9 @@
     <string name="chat_send">发送</string>
     <string name="chat_empty_hint">还没有人留言</string>
     <string name="chat_self_prefix">你</string>
+    <string name="player_chat_panel_title">留言</string>
+    <string name="player_chat_off_hint">已切到纯净模式，你在顶部可以重新打开留言</string>
+    <string name="player_chat_danmaku_hint">弹幕正飘在画面上</string>
 
     <!-- 弹幕 -->
     <string name="danmaku_with_nickname">%1$s：</string>

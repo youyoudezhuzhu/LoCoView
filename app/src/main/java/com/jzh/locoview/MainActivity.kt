@@ -134,6 +134,8 @@ private fun LoCoViewRoot() {
         .collectAsState()
     val shareInfo by (controller?.shareInfo ?: kotlinx.coroutines.flow.MutableStateFlow(null))
         .collectAsState()
+    val browserMode by (controller?.browserMode ?: kotlinx.coroutines.flow.MutableStateFlow(null))
+        .collectAsState()
 
     // 屏幕录制授权 → 启动前台服务 → 开始采集
     val captureLauncher = rememberLauncherForActivityResult(
@@ -149,10 +151,14 @@ private fun LoCoViewRoot() {
                 config = SourceConfig(
                     targetWidth = 1920,
                     targetHeight = 1080,
-                    targetFps = 60,
+                    // 浏览器模式强制 H.264（MSE 基本不支持 H.265），
+                    // 所以共享时统一用 H.264，避免"开了浏览器模式却黑屏"。
+                    codec = com.jzh.locoview.core.model.VideoCodecPreference.H264,
                     videoBitrateBps = 16_000_000,
                     captureAudio = true,
                 ),
+                // 默认同时开启浏览器模式：局域网里没装 App 的人也能直接看
+                enableBrowserMode = true,
             )
         }
     }
@@ -217,6 +223,11 @@ private fun LoCoViewRoot() {
                         container.scanner.start()
                     },
                     onOpenSettings = { showSettings = true },
+                    browserModeUrl = browserMode?.takeIf { it.enabled }?.url,
+                    onOpenBrowserMode = {
+                        val url = browserMode?.url ?: return@HomeScreen
+                        joinError = "浏览器打开：$url（用同一局域网内的设备访问）"
+                    },
                 )
                 // 错误提示：底部浮动横幅，可关闭。
                 // 为什么不占满屏：首页的主内容是房间列表，一条错误不该把它挤掉；
@@ -560,6 +571,8 @@ private fun LoCoViewRoot() {
                         onCopyRoomId = { /* 内部处理 */ },
                         onCopyAddress = { /* 内部处理 */ },
                         onDismiss = { showInvite = false },
+                        browserModeUrl = browserMode?.takeIf { it.enabled }?.url,
+                        onCopyBrowserUrl = { /* 内部处理 */ },
                     )
                 }
             }

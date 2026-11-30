@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +30,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jzh.locoview.core.design.LcColor
+import com.jzh.locoview.core.design.LcMotion
+import com.jzh.locoview.core.design.LcShape
+import com.jzh.locoview.core.design.LcSpace
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.UserId
 
@@ -42,13 +45,18 @@ import com.jzh.locoview.core.model.UserId
  * 2. 最多 3–5 条（默认 4），新消息从下往上推，旧消息淡出；
  * 3. 每条都有半透明深色底 + 文字阴影，保证在任意亮度画面上都可读。
  *
- * 实现选择：用 `LazyColumn(reverseLayout = true)` 而不是 `Column` + 手动位移。
+ * ## 视觉（套用新设计系统）
+ *
+ * 气泡底用 [LcColor.chatBubble]（半透明冷石板），圆角 [LcShape.bubble]（20dp），
+ * 昵称用次级文字、正文用主文字——层级靠**字重和色阶**拉开，而不是加粗描边。
+ * 容器本身不画背景：条数少的时候遮挡自然就少，而不是固定占一块 4 行的黑块。
+ *
+ * ## 为什么用 `LazyColumn(reverseLayout = true)`
+ *
  * - reverseLayout 让列表天然"贴着底边生长"，新消息出现在底部、旧消息被推向顶部，
  *   正是设计稿要的方向，不需要自己算偏移量；
  * - 每个 item 加 `animateItem()`，插入/移除时自动做淡入淡出与位移动画
- *   （180–240ms，符合 UI_DESIGN §1 的动效时长约定）；
- * - 容器本身**不画背景**，只有每条气泡自己画底色——
- *   这样"条数少的时候遮挡就少"，而不是固定占一块 4 行的黑块。
+ *   （时长取 [LcMotion.STANDARD_MS]，符合设计系统的动效约定）。
  */
 @Composable
 fun LiveChatOverlay(
@@ -71,11 +79,11 @@ fun LiveChatOverlay(
         Text(
             text = stringResource(R.string.chat_empty_hint),
             style = MaterialTheme.typography.labelMedium,
-            color = PlayerChrome.secondaryOnScrim,
+            color = LcColor.onSurfaceFaint,
             modifier = modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(PlayerChrome.scrim.copy(alpha = 0.5f))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .clip(LcShape.radiusSm)
+                .background(LcColor.chatBubble.copy(alpha = 0.55f))
+                .padding(horizontal = LcSpace.md, vertical = 6.dp),
         )
         return
     }
@@ -100,9 +108,9 @@ fun LiveChatOverlay(
                 message = message,
                 isSelf = message.senderId == selfId,
                 modifier = Modifier.animateItem(
-                    fadeInSpec = tween(durationMillis = CHAT_ANIM_MS),
-                    placementSpec = tween(durationMillis = CHAT_ANIM_MS),
-                    fadeOutSpec = tween(durationMillis = CHAT_ANIM_MS),
+                    fadeInSpec = tween(durationMillis = LcMotion.STANDARD_MS),
+                    placementSpec = tween(durationMillis = LcMotion.STANDARD_MS),
+                    fadeOutSpec = tween(durationMillis = LcMotion.QUICK_MS),
                 ),
             )
         }
@@ -112,26 +120,26 @@ fun LiveChatOverlay(
 /**
  * 单条留言：Emoji 头像 + 昵称 + 内容。
  *
- * 昵称用次要色小字号（设计稿要求），内容用主文字色；
+ * 昵称用次级色小字号，内容用主文字色；
  * 纯 Emoji 互动（[ChatMessage.isReaction]）放大到 20sp——观影时"哈哈哈"通常就是一个表情，
  * 和正文一样大是浪费，这一点与房间等待页的处理保持一致。
  */
 @Composable
-private fun LiveChatRow(
+internal fun LiveChatRow(
     message: ChatMessage,
     isSelf: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(PlayerChrome.scrim)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .clip(LcShape.bubble)
+            .background(LcColor.chatBubble)
+            .padding(horizontal = LcSpace.sm, vertical = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = message.senderAvatar,
-            fontSize = 15.sp,
+            fontSize = 14.sp,
             // 头像本身是 Emoji，不需要 contentDescription：
             // 昵称就在右边，TalkBack 读两遍头像没有信息增益。
             modifier = Modifier.padding(end = 6.dp),
@@ -144,7 +152,7 @@ private fun LiveChatRow(
                     color = if (isSelf) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        PlayerChrome.secondaryOnScrim
+                        LcColor.onSurfaceMuted
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -154,15 +162,15 @@ private fun LiveChatRow(
                     Text(
                         text = stringResource(R.string.chat_self_prefix),
                         style = LiveChatNicknameStyle,
-                        color = PlayerChrome.secondaryOnScrim,
-                        modifier = Modifier.padding(start = 4.dp),
+                        color = LcColor.onSurfaceFaint,
+                        modifier = Modifier.padding(start = LcSpace.xs),
                     )
                 }
             }
             Text(
                 text = message.text,
                 style = LiveChatBodyStyle,
-                fontSize = if (message.isReaction) 20.sp else 14.sp,
+                fontSize = if (message.isReaction) 19.sp else 14.sp,
                 // 最多两行：一条超长消息不应该把整个浮层撑成一大块。
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -178,10 +186,10 @@ private val LiveChatNicknameStyle = TextStyle(
     shadow = Shadow(color = Color.Black, offset = Offset.Zero, blurRadius = 6f),
 )
 
-/** 正文：14sp 基准 + 更强阴影（UI_DESIGN §5.2「半透明/阴影保证可读」）。 */
+/** 正文：14sp 基准 + 阴影（UI_DESIGN §5.2「半透明/阴影保证可读」）。 */
 private val LiveChatBodyStyle = TextStyle(
     fontSize = 14.sp,
-    color = PlayerChrome.onScrim,
+    color = LcColor.onSurface,
     shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 6f),
 )
 
@@ -197,17 +205,14 @@ const val MAX_LIVE_CHAT_LINES: Int = 5
  * 而容器本身不画背景，多算几个 dp 完全不可见（只有气泡自己绘制）。
  * 反过来若让高度自由增长，4 条长消息会瞬间盖住半个画面。
  */
-private val LiveChatRowSlotHeight = 52.dp
-private val LiveChatRowSpacing = 4.dp
-
-/** 与 UI_DESIGN §1 的动效区间对齐（180–240ms）。 */
-private const val CHAT_ANIM_MS = 220
+private val LiveChatRowSlotHeight = 50.dp
+private val LiveChatRowSpacing = LcSpace.xs
 
 // ---------------------------------------------------------------------------
 // 预览
 // ---------------------------------------------------------------------------
 
-private fun previewChatMessages(): List<ChatMessage> = listOf(
+internal fun previewChatMessages(): List<ChatMessage> = listOf(
     ChatMessage(
         id = "m1",
         senderId = UserId("u-panda"),
@@ -243,10 +248,10 @@ private fun previewChatMessages(): List<ChatMessage> = listOf(
     ),
 )
 
-@Preview(name = "直播留言浮层 · 4 条", widthDp = 420, heightDp = 240, showBackground = true, backgroundColor = 0xFF20242A)
+@Preview(name = "直播留言浮层 · 4 条", widthDp = 420, heightDp = 240, showBackground = true, backgroundColor = 0xFF0E1014)
 @Composable
 private fun LiveChatOverlayPreview() {
-    PlayerPreviewSurface(modifier = Modifier.padding(12.dp)) {
+    PlayerPreviewSurface(modifier = Modifier.padding(LcSpace.md)) {
         Box(Modifier.fillMaxWidth()) {
             LiveChatOverlay(
                 messages = previewChatMessages(),
@@ -257,10 +262,10 @@ private fun LiveChatOverlayPreview() {
     }
 }
 
-@Preview(name = "直播留言浮层 · 空", widthDp = 420, heightDp = 160, showBackground = true, backgroundColor = 0xFF20242A)
+@Preview(name = "直播留言浮层 · 空", widthDp = 420, heightDp = 160, showBackground = true, backgroundColor = 0xFF0E1014)
 @Composable
 private fun LiveChatOverlayEmptyPreview() {
-    PlayerPreviewSurface(modifier = Modifier.padding(12.dp)) {
+    PlayerPreviewSurface(modifier = Modifier.padding(LcSpace.md)) {
         LiveChatOverlay(messages = emptyList())
     }
 }

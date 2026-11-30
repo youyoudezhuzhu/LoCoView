@@ -32,6 +32,9 @@
     <string name="chat_send">Send</string>
     <string name="chat_empty_hint">No messages yet</string>
     <string name="chat_self_prefix">You</string>
+    <string name="player_chat_panel_title">Messages</string>
+    <string name="player_chat_off_hint">Clean mode is on. Reopen messages from the top bar.</string>
+    <string name="player_chat_danmaku_hint">Danmaku is flying over the video</string>
 
     <!-- Danmaku -->
     <string name="danmaku_with_nickname">%1$s: </string>

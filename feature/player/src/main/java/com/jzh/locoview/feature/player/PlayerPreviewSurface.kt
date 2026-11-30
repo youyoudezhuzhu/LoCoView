@@ -8,47 +8,78 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.jzh.locoview.core.design.LcColor
 
 /**
  * 仅用于 `@Preview` 的深色主题外壳。
  *
- * 为什么 feature 模块不直接用 app 的 `LoCoViewTheme`：依赖方向是 app → feature，
- * feature 反向依赖会成环。真正的运行时主题由 app 注入，这里只抄
- * docs/UI_DESIGN.md §2 的最小配色子集，让 Preview 的观感与真机一致
- * （深色为主、爆米花橙做唯一强调色）。
+ * ## 为什么不是直接用 app 的 `LoCoViewTheme`
  *
- * 这是**刻意的重复**：预览不该在生产代码路径上引入依赖。
- * 若哪天设计稿改了主题色，改 app/Theme.kt 时记得同步这里。
+ * 依赖方向是 app → feature，feature 反向依赖会成环。
+ *
+ * ## 但配色**不再抄一份**
+ *
+ * 上一版把强调色/底色手抄成字面值，结果设计系统换色后预览还停在旧橙色上，
+ * 看到的效果与真机不是一回事。现在直接从 [LcColor]（core:design 的公开令牌）
+ * 组装 ColorScheme——这是 feature 模块本来就 `api` 依赖的模块，
+ * 没有引入新依赖，也不会再有一份会和设计系统脱节的色值。
+ *
+ * 槽位顺序与 `core/design/Theme.kt` 的 `DarkScheme` 保持一致，
+ * 这样预览看到的层级关系与真机一致（尤其 surfaceContainer 四级阶梯，
+ * 本模块的 chrome / 气泡 / 面板都直接吃它们）。
  */
 private val PreviewDarkColors = darkColorScheme(
-    primary = Color(0xFFE8A33D),
-    onPrimary = Color(0xFF2A1A00),
-    primaryContainer = Color(0xFF5C3D00),
-    onPrimaryContainer = Color(0xFFFFDDB0),
-    background = Color(0xFF0D0F12),
-    onBackground = Color(0xFFE6E8EB),
-    surface = Color(0xFF121417),
-    onSurface = Color(0xFFE6E8EB),
-    surfaceVariant = Color(0xFF1E2126),
-    onSurfaceVariant = Color(0xFFB8BDC4),
-    outline = Color(0xFF3A3F47),
-    outlineVariant = Color(0xFF252A31),
-    error = Color(0xFFFFB4AB),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
+    primary = LcColor.accent,
+    onPrimary = LcColor.onAccent,
+    primaryContainer = LcColor.accentContainer,
+    onPrimaryContainer = LcColor.onAccentContainer,
+    inversePrimary = LcColor.accentPressed,
+
+    secondary = LcColor.onSurfaceMuted,
+    onSecondary = LcColor.surfaceLow,
+    secondaryContainer = LcColor.surfaceHigh,
+    onSecondaryContainer = LcColor.onSurface,
+
+    tertiary = LcColor.onSurfaceFaint,
+    onTertiary = LcColor.surfaceLow,
+
+    background = LcColor.theaterBase,
+    onBackground = LcColor.onSurface,
+
+    surface = LcColor.surfaceLow,
+    onSurface = LcColor.onSurface,
+    surfaceVariant = LcColor.surfaceContainer,
+    onSurfaceVariant = LcColor.onSurfaceMuted,
+    surfaceTint = LcColor.accent,
+
+    surfaceContainerLowest = LcColor.surfaceLowest,
+    surfaceContainerLow = LcColor.surfaceLow,
+    surfaceContainer = LcColor.surfaceContainer,
+    surfaceContainerHigh = LcColor.surfaceHigh,
+    surfaceContainerHighest = LcColor.surfaceHighest,
+
+    error = LcColor.danger,
+    onError = LcColor.onDanger,
+    errorContainer = LcColor.dangerContainer,
+    onErrorContainer = LcColor.onDangerContainer,
+
+    outline = LcColor.outline,
+    outlineVariant = LcColor.hairline,
+    scrim = LcColor.scrim,
 )
 
+/** 与 `core/design/Theme.kt` 的 `AppTypography` 同比例的最小副本（预览只需要用到的几档）。 */
 private val PreviewTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.Medium),
     titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Medium),
     titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+    titleSmall = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 16.sp),
     bodyMedium = TextStyle(fontSize = 14.sp),
-    bodySmall = TextStyle(fontSize = 12.sp),
+    bodySmall = TextStyle(fontSize = 12.5.sp),
     labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium),
