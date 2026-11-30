@@ -12,6 +12,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # GitHub 的 ubuntu runner 预装了 Android SDK；显式指过去，避免依赖
+  # android-actions/setup-android（在 ubuntu-26.04 上会因 cmdline-tools 版本
+  # 判定失败后执行已废弃的 `sdkmanager tools` 而报错退出）。
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
 jobs:
   build:
     name: Build & Test
@@ -30,16 +37,47 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # 只补装项目需要的 platform 与 build-tools，不碰 runner 预装的其余部分。
+      # `|| true`：预装已有该包时 sdkmanager 会返回非 0，但环境已可用。
+      - name: Ensure Android SDK packages
+        run: |
+          set -x
+          SDK="${ANDROID_HOME}"
+          echo "SDK dir: $SDK"
+          ls "$SDK" || true
+          echo "--- 已有 platforms ---"; ls "$SDK/platforms" || true
+          echo "--- 已有 build-tools ---"; ls "$SDK/build-tools" || true
+
+          SDKMGR="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)"
+          echo "sdkmanager: $SDKMGR"
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" || true
+          else
+            echo "::warning::未找到 sdkmanager，依赖 runner 预装 SDK"
+          fi
+
+          echo "--- 安装后 platforms ---"; ls "$SDK/platforms" || true
+          echo "--- 安装后 build-tools ---"; ls "$SDK/build-tools" || true
+
+      # 校验：缺 platform 时提前失败，比后面 Gradle 报错更好读
+      - name: Verify SDK has compileSdk 36
+        run: |
+          test -d "$ANDROID_HOME/platforms/android-36" || {
+            echo "::error::缺少 platforms/android-36，无法编译（compileSdk=36）"; exit 1; }
+          echo "OK: android-36 存在"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # 写入 local.properties（该文件被 .gitignore 忽略，CI 里必须现生成）
+      - name: Write local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
       - name: Unit tests
         run: ./gradlew test --continue --stacktrace
 
-      # Lint 与 APK 分开：lint 失败不应该挡住产物，但要能在报告里看到问题
+      # Lint 与 APK 分开：lint 失败不该挡住产物，但要在报告里看得到
       - name: Android Lint
         continue-on-error: true
         run: ./gradlew lint --stacktrace
@@ -47,7 +85,6 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      # release 构建只验"配置是否可用"，不签名（密钥不进仓库）
       - name: Verify release build config
         continue-on-error: true
         run: ./gradlew :app:assembleRelease --stacktrace
@@ -99,12 +136,16 @@ jobs:
           for f in apk/*.apk; do
             cp "$f" "dist/LoCoView-${GITHUB_REF_NAME}-debug.apk"
           done
+          sha256sum dist/*.apk > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
           ls -lh dist
 
       - name: Create / update Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') }}
