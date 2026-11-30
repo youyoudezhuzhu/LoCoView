@@ -21,7 +21,7 @@
 | Kotlin + Compose + MD3 | Gradle 多模块，`kotlin.plugin.compose` | `build.gradle.kts`、`gradle/libs.versions.toml` | 编译通过 | ✅ |
 | 最低 Android 10（API 29） | `minSdk = 29` | `app/build.gradle.kts` | 构建检查 | ✅ |
 | 模块化架构 | 26 个模块，单向依赖 | `settings.gradle.kts`、各 `build.gradle.kts` | `./gradlew projects` | ✅ |
-| 自动构建 CI | GitHub Actions: test/lint/assembleDebug/assembleRelease | `.github/workflows/build.yml` | CI 运行 | 🔴 **CI 未能执行**（账号 Billing 限制，见 KNOWN_ISSUES K-CI-1）；workflow 本身已本地校验 YAML 通过 |
+| 自动构建 CI | GitHub Actions: test/lint/assembleDebug/assembleRelease | `.github/workflows/build.yml` | 云端 run `46335164232` | ✅ **全部步骤通过**（仓库转 Public 后 Actions 可用） |
 | APK 产物 | `:app:assembleDebug` | — | 本地构建 | ✅ 本地构建成功 |
 | 版本管理 | 语义化版本 + CHANGELOG | `CHANGELOG.md` | 人工审阅 | ✅ |
 | 文档 11 份 | docs/ 下 11 个 md | `docs/` | 文件存在 | ✅ |
@@ -222,18 +222,26 @@
 
 | 项 | 结果 |
 |---|---|
-| 命令 | `./gradlew :app:assembleDebug` |
-| 结果 | **BUILD SUCCESSFUL** |
-| 产物 | `app/build/outputs/apk/debug/app-debug.apk` |
-| 大小 | 62 MB（debug，含全部模块 + 未裁剪资源） |
+| 命令 | `./gradlew :app:assembleDebug`（**云端 GitHub Actions 执行**，非本地） |
+| 结果 | **BUILD SUCCESSFUL**（CI 步骤 10/14 通过） |
+| 产物 | GitHub Release 资产 `LoCoView-v0.1.0-alpha.1-debug.apk` |
+| 大小 | 65,090,418 字节（约 62 MB，debug） |
+| SHA-256 | `07714b75b475855ad5ade1cd06757a3d40f37b24f07e79eceda02c2d06763a3d` |
+| 获取方式 | 匿名从 Release 下载并校验，哈希与 `SHA256SUMS.txt` 一致 |
 | 包名 | `com.jzh.locoview` |
 | versionName | `0.1.0-alpha.1`（versionCode 1） |
 | minSdk / targetSdk | 29 / 36 |
 | 签名 | debug 签名（release 需自备 keystore，见 CI 配置） |
 
-**说明**：能构建成功 ≠ 功能可用。APK 内的媒体分发通道（`RoomController` 里的
-`onVideoFrame` / `onAudioFrame`）仍是 TODO 桩，帧在当前版本被丢弃。见 §13 与
-`docs/KNOWN_ISSUES.md` K-ENG-3。
+**说明**：能构建成功 ≠ 功能可用。媒体链路代码已接线但**未在任何真机上跑过**。
+见 §13 与 `docs/KNOWN_ISSUES.md` K-ENG-3。
+
+**Lint**：`0 error`（硬门禁），剩余 114 项 warning 主要是
+`UnusedResources`（已清理）、`NewerVersionAvailable`（依赖版本提示）、
+`PluralsCandidate`（中英单复数）——均不阻断构建。
+
+**CI 也验证了 lint 能真正拦住问题**：首次云端跑时 lint 报了 4 个真实错误
+（缺 `RECORD_AUDIO` 运行时检查、缺英文翻译、死字符串键），已全部修复。
 
 ## 13. 阶段完成度
 

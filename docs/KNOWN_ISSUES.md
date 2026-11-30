@@ -69,8 +69,9 @@
 
 | # | 问题 | 状态 | 说明 |
 |---|---|---|---|
-| K-CI-1 | **GitHub Actions 无法执行**：私有仓库 Actions 分钟数/账单受限 | 🔴 | 实测报错：`The job was not started because recent account payments have failed or your spending limit needs to be increased`。**这不是 workflow 配置问题**——YAML 已本地校验通过、步骤拆分合理。两条 run（`fdb38e4`、`47e57eb`）都在启动阶段被拒，因此**没有任何 CI 结论**。需在 GitHub 账号的 Billing 里处理，或把仓库转为 public / 换用自建 runner。 |
-| K-CI-2 | 因此 `build.yml` 与 `pr-check.yml` 的**实际有效性未经验证** | 🔵 | 本地等价命令（`test`/`lint`/`assembleDebug`）已跑通，但 GitHub 侧未跑 |
+| K-CI-1 | ~~GitHub Actions 无法执行~~ **已解决**：仓库转 Public 后 Actions 免费额度可用 | ✅ | 私有期报 `recent account payments have failed or your spending limit needs to be increased`；转 Public 后正常 |
+| K-CI-2 | ~~CI 有效性未验证~~ **已验证**：云端完整跑通 | ✅ | run `46335164232`：test/lint/assembleDebug/assembleRelease 全绿，release job 自动发布产物 |
+| K-CI-3 | `android-actions/setup-android@v3` 在 ubuntu-26.04 runner 上崩溃 | ✅ 已绕过 | 该 action 把预装 cmdline-tools 20.0 判为"版本错误"，自行下载 16.0 后执行已移除的 `sdkmanager tools` 包，退出码 1。已改为直接用 runner 预装 SDK（`ANDROID_HOME=/usr/local/lib/android/sdk`）+ 显式补装 `platforms;android-36` |
 
 ## 6. 文档一致性
 
