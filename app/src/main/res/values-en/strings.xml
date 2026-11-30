@@ -1,96 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 见 values/strings.xml 顶部说明 -->
 <resources>
     <string name="app_name">LoCoView</string>
-    <string name="slogan">Different screens, the same scene.</string>
 
-    <string name="home_nearby_rooms">Nearby rooms</string>
-    <string name="home_no_rooms_title">No rooms found yet</string>
-    <string name="home_no_rooms_hint">Make sure everyone is on the same Wi-Fi, or ask the host to create a room</string>
-    <string name="home_create_room">Create room</string>
-    <string name="home_join_by_qr">Scan QR</string>
-    <string name="home_join_by_ip">Join by IP</string>
-    <string name="home_lan_connected">Connected to %1$s</string>
-    <string name="home_lan_unknown">Not connected</string>
-    <string name="home_scanning">Looking for rooms…</string>
-    <string name="home_scan_failed">Auto-discovery failed. Try QR or manual IP.</string>
-    <string name="home_members_format">%1$d/%2$d</string>
-    <string name="home_password_locked">Password</string>
-    <string name="home_sharing_now">Sharing</string>
-    <string name="home_idle">Idle</string>
-
-    <string name="action_cancel">Cancel</string>
-    <string name="action_confirm">OK</string>
-    <string name="action_save">Save</string>
-    <string name="action_next">Next</string>
-    <string name="action_back">Back</string>
-    <string name="action_retry">Retry</string>
-    <string name="action_start_share">Start sharing</string>
     <string name="action_stop_share">Stop sharing</string>
-    <string name="action_leave">Leave room</string>
-    <string name="action_close_room">Close room</string>
-    <string name="action_send">Send</string>
-
-    <string name="create_room_title">Create room</string>
-    <string name="create_room_name_label">Room name</string>
-    <string name="create_room_name_hint">e.g. Movie night</string>
-    <string name="create_room_use_password">Require password</string>
-    <string name="create_room_password_label">Password</string>
-    <string name="create_room_password_hint">At least 4 characters</string>
-    <string name="create_room_max_members">Max members</string>
-
-    <string name="room_waiting_title">Waiting for members</string>
-    <string name="room_host_label">Host</string>
-    <string name="room_members_label">Members</string>
-    <string name="room_not_sharing">Nobody is sharing yet</string>
-    <string name="room_not_sharing_hint">Request to share and everyone can watch together</string>
-    <string name="room_you_are_sharer">You are sharing</string>
-    <string name="room_request_share">Request to share</string>
-    <string name="room_share_requested">Requested, waiting for host</string>
-    <string name="room_share_approved">Host approved your request</string>
-    <string name="room_share_denied">Host declined your request</string>
-    <string name="room_kick">Remove member</string>
-
-    <string name="player_exit">Exit</string>
-    <string name="player_members">Members</string>
-    <string name="player_volume">Volume</string>
-    <string name="player_mute">Mute</string>
-    <string name="player_aspect">Aspect</string>
-    <string name="player_aspect_original">Original</string>
-    <string name="player_aspect_fit">Fit</string>
-    <string name="player_aspect_fill">Fill</string>
-    <string name="player_fullscreen">Fullscreen</string>
-    <string name="player_quality_actual">Actual %1$s</string>
-    <string name="player_online">%1$d online</string>
-
-    <string name="chat_mode_live">Live</string>
-    <string name="chat_mode_danmaku">Danmaku</string>
-    <string name="chat_mode_off">Clean</string>
-    <string name="chat_input_hint">Say something…</string>
-
-    <string name="share_audio_toggle">Share system audio</string>
-    <string name="share_quality_label">Quality</string>
-    <string name="share_codec_label">Codec</string>
-    <string name="share_sync_mode_label">Sync mode</string>
-    <string name="share_permission_note">You will be asked for screen recording permission. Video stays on your local network.</string>
     <string name="share_notification_channel">Screen sharing</string>
     <string name="share_notification_title">LoCoView is sharing your screen</string>
     <string name="share_notification_text">%1$s · %2$d watching</string>
-
-    <string name="settings_title">Settings</string>
-    <string name="settings_profile">Profile</string>
-    <string name="settings_default_quality">Default quality</string>
-    <string name="settings_sync_mode">Default sync mode</string>
-    <string name="settings_display_mode">Message display</string>
-    <string name="settings_danmaku">Danmaku</string>
-    <string name="settings_advanced">Advanced media</string>
-    <string name="settings_diagnostics">Diagnostics</string>
-    <string name="settings_about">About LoCoView</string>
-    <string name="settings_version">Version %1$s</string>
-    <string name="settings_licenses">Licenses</string>
-    <string name="settings_github">GitHub project</string>
-    <string name="settings_signature">by jzh</string>
-
-    <string name="perm_screen_capture_denied">Screen capture permission denied</string>
-    <string name="error_network">Network error, check you are on the same Wi-Fi</string>
-    <string name="error_generic">Something went wrong: %1$s</string>
 </resources>

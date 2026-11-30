@@ -27,7 +27,7 @@ dependencies {
     api(project(":core:model"))
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(libs.kotlinx.coroutines.test)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.core.ktx)

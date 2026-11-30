@@ -1,5 +1,6 @@
 package com.jzh.locoview.media.source
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.view.Surface
@@ -127,6 +128,15 @@ class ScreenSharePipeline(
         )
     }
 
+    /**
+     * 尝试启动内部音频采集。**失败不阻断视频**——这是产品决策：
+     * 没有录音权限 / 目标 App 禁止采集时，用户至少还能看画面。
+     *
+     * 权限前置条件：`RECORD_AUDIO` 必须由调用方（UI 层）先取得；
+     * 这里不重复申请（服务/管线层不做 UI 交互），但 [InternalAudioCapture.start]
+     * 内部会再检查一次并抛可展示的错误，被下面的 catch 转成"仅无音频"。
+     */
+    @android.annotation.SuppressLint("MissingPermission")
     private fun tryStartAudio(): Boolean = try {
         val a = InternalAudioCapture(context, projectionForAudio())
             .also { audio = it }

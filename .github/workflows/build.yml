@@ -77,9 +77,9 @@ jobs:
       - name: Unit tests
         run: ./gradlew test --continue --stacktrace
 
-      # Lint 与 APK 分开：lint 失败不该挡住产物，但要在报告里看得到
+      # Lint 是硬性门槛：当前 0 error（真机/CI 都通过），
+      # 再出现 error 说明引入了真问题，应挡住合并而不是静默。
       - name: Android Lint
-        continue-on-error: true
         run: ./gradlew lint --stacktrace
 
       - name: Build debug APK

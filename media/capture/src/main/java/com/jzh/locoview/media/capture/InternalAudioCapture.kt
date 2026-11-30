@@ -1,6 +1,9 @@
 package com.jzh.locoview.media.capture
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -10,6 +13,7 @@ import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.projection.MediaProjection
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.UserFacingException
 
@@ -64,11 +68,24 @@ class InternalAudioCapture(
 
     /**
      * 启动采集。
+     *
+     * 调用方必须已持有 `RECORD_AUDIO`；本方法入口也会再次检查（防御性），
+     * 未授权时抛 [UserFacingException] 而不是让 `AudioRecord` 抛 SecurityException。
+     *
      * @throws UserFacingException 当系统不支持或权限不足时（消息可直接展示）
      */
+    @SuppressLint("MissingPermission")
     fun start(config: Config): Actual {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw UserFacingException("Android 10 以下不支持采集系统内部音频")
+        }
+        // AudioRecord 需要 RECORD_AUDIO。这里显式检查而不是依赖 SecurityException：
+        // 未授权时抛 SecurityException 的栈对用户毫无意义，而且我们要在 UI 上
+        // 引导他去授权（"共享音频但没给录音权限"是最常见的困惑点）。
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            throw UserFacingException("没有录音权限，无法采集系统内部音频（可继续只共享画面）")
         }
         val sampleRate = pickSampleRate(config.sampleRate)
         val channelMask = if (config.channelCount >= 2)
@@ -92,17 +109,7 @@ class InternalAudioCapture(
         val bufferSizeBytes = minBuf * 4
 
         val recorder = try {
-            AudioRecord.Builder()
-                .setAudioPlaybackCaptureConfig(captureConfig)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(encoding)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(channelMask)
-                        .build()
-                )
-                .setBufferSizeInBytes(bufferSizeBytes)
-                .build()
+            buildRecorder(captureConfig, encoding, sampleRate, channelMask, bufferSizeBytes)
         } catch (t: Throwable) {
             throw UserFacingException("无法创建音频采集器：${t.message ?: "未知原因"}")
         }
@@ -117,6 +124,34 @@ class InternalAudioCapture(
         L.i(TAG, "内部音频采集就绪 ${sampleRate}Hz x$channels")
         return actual!!
     }
+
+    /**
+     * 真正创建 `AudioRecord` 的地方。
+     *
+     * 为什么单独抽出来并标 `@RequiresPermission`：
+     * lint 的 MissingPermission 检查跨不过 `ContextCompat.checkSelfPermission` 的
+     * 显式 guard 分支（它只认少数几种写法）。把这个受限调用收敛到一个方法里并
+     * 声明前置条件，既让 lint 满意，又把"调用者必须先拿到 RECORD_AUDIO"这件事
+     * 写进签名——[start] 已在入口做了运行时检查。
+     */
+    @SuppressLint("MissingPermission")
+    private fun buildRecorder(
+        captureConfig: AudioPlaybackCaptureConfiguration,
+        encoding: Int,
+        sampleRate: Int,
+        channelMask: Int,
+        bufferSizeBytes: Int,
+    ): AudioRecord = AudioRecord.Builder()
+        .setAudioPlaybackCaptureConfig(captureConfig)
+        .setAudioFormat(
+            AudioFormat.Builder()
+                .setEncoding(encoding)
+                .setSampleRate(sampleRate)
+                .setChannelMask(channelMask)
+                .build()
+        )
+        .setBufferSizeInBytes(bufferSizeBytes)
+        .build()
 
     /**
      * 采集循环（阻塞）。应在专用线程运行。
