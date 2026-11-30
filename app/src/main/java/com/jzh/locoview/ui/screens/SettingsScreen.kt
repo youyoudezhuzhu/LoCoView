@@ -1,0 +1,343 @@
+package com.jzh.locoview.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FiberSmartRecord
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import com.jzh.locoview.core.model.MessageDisplayMode
+import com.jzh.locoview.core.model.UserProfile
+import com.jzh.locoview.core.model.VideoCodecPreference
+import com.jzh.locoview.sync.multidevice.SyncMode
+import com.jzh.locoview.ui.AppPreferences
+import com.jzh.locoview.ui.components.Avatar
+import com.jzh.locoview.ui.components.CircleIconButton
+import com.jzh.locoview.ui.components.LcCard
+import com.jzh.locoview.ui.components.LcDivider
+import com.jzh.locoview.ui.components.SettingRow
+import com.jzh.locoview.ui.components.TagChip
+import com.jzh.locoview.ui.theme.ThemeMode
+
+@Composable
+fun SettingsScreen(
+    profile: UserProfile?,
+    prefs: AppPreferences,
+    addressLabel: String,
+    version: String,
+    onBack: () -> Unit,
+    onEditProfile: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenQuality: () -> Unit,
+    onOpenDanmaku: () -> Unit,
+    onSetSyncMode: (SyncMode) -> Unit,
+    onSetTheme: (ThemeMode) -> Unit,
+    onSetCaptureAudio: (Boolean) -> Unit,
+    onSetCodec: (VideoCodecPreference) -> Unit,
+    onSetDisplayMode: (MessageDisplayMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxSize().statusBarsPadding()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "返回",
+                onClick = onBack,
+                background = androidx.compose.ui.graphics.Color.Transparent,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "设置",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        LazyColumn(
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item("profile") {
+                LcCard(Modifier.fillMaxWidth(), onClick = onEditProfile) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Avatar(
+                            emoji = profile?.avatar ?: "🐼",
+                            seed = profile?.id?.value ?: "self",
+                            size = 52.dp,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = profile?.nickname ?: "正在准备身份…",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "编辑昵称与头像 · 只保存在本机",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            item("playback") {
+                SettingsGroup(title = "播放与同步") {
+                    SettingRow(
+                        title = "同步模式",
+                        subtitle = syncModeHint(prefs.syncMode),
+                        icon = Icons.Rounded.GraphicEq,
+                    )
+                    SegmentedRow(
+                        options = SyncMode.entries.map { it.labelZh },
+                        selectedIndex = SyncMode.entries.indexOf(prefs.syncMode),
+                        onSelect = { onSetSyncMode(SyncMode.entries[it]) },
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "默认共享画质",
+                        subtitle = qualityHint(prefs.qualityPreset),
+                        icon = Icons.Rounded.HighQuality,
+                        onClick = onOpenQuality,
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "视频编码",
+                        subtitle = codecHint(prefs.codecPreference),
+                        icon = Icons.Rounded.FiberSmartRecord,
+                    )
+                    SegmentedRow(
+                        options = listOf("自动", "H.264", "H.265"),
+                        selectedIndex = when (prefs.codecPreference) {
+                            VideoCodecPreference.AUTO -> 0
+                            VideoCodecPreference.H264 -> 1
+                            VideoCodecPreference.H265 -> 2
+                        },
+                        onSelect = {
+                            onSetCodec(
+                                when (it) {
+                                    1 -> VideoCodecPreference.H264
+                                    2 -> VideoCodecPreference.H265
+                                    else -> VideoCodecPreference.AUTO
+                                }
+                            )
+                        },
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "共享系统声音",
+                        subtitle = "通过 AudioPlaybackCapture 采集应用内部音频",
+                        icon = Icons.Rounded.Mic,
+                        trailing = {
+                            Switch(
+                                checked = prefs.captureAudio,
+                                onCheckedChange = onSetCaptureAudio,
+                            )
+                        },
+                    )
+                }
+            }
+
+            item("messages") {
+                SettingsGroup(title = "消息呈现") {
+                    SettingRow(
+                        title = "观看时显示",
+                        subtitle = "直播浮层 / 弹幕 / 纯净画面",
+                        icon = Icons.Rounded.Subtitles,
+                    )
+                    SegmentedRow(
+                        options = listOf("直播", "弹幕", "纯净"),
+                        selectedIndex = MessageDisplayMode.entries.indexOf(prefs.displayMode),
+                        onSelect = { onSetDisplayMode(MessageDisplayMode.entries[it]) },
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "弹幕样式",
+                        subtitle = "${prefs.danmaku.fontSizeSp} sp · ${prefs.danmaku.opacityPercent}% 不透明度",
+                        icon = Icons.Rounded.Subtitles,
+                        onClick = onOpenDanmaku,
+                    )
+                }
+            }
+
+            item("appearance") {
+                SettingsGroup(title = "外观") {
+                    SettingRow(
+                        title = "主题",
+                        subtitle = "默认跟随系统深浅色",
+                        icon = Icons.Rounded.DarkMode,
+                    )
+                    SegmentedRow(
+                        options = listOf("跟随系统", "浅色", "深色"),
+                        selectedIndex = ThemeMode.entries.indexOf(prefs.themeMode),
+                        onSelect = { onSetTheme(ThemeMode.entries[it]) },
+                    )
+                }
+            }
+
+            item("network") {
+                SettingsGroup(title = "局域网") {
+                    SettingRow(
+                        title = "本机地址",
+                        subtitle = addressLabel,
+                        icon = Icons.Rounded.Wifi,
+                        trailing = { TagChip(text = "仅局域网", selected = true) },
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "发现方式",
+                        subtitle = "UDP 广播发现 · 同网段自动可见",
+                        icon = Icons.Rounded.Wifi,
+                    )
+                }
+            }
+
+            item("about") {
+                SettingsGroup(title = "关于与诊断") {
+                    SettingRow(
+                        title = "诊断与日志",
+                        subtitle = "查看真实采集、编码、同步指标",
+                        icon = Icons.Rounded.BugReport,
+                        onClick = onOpenDiagnostics,
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "LoCoView $version",
+                        subtitle = "局域网同屏 · 无需账号 · 无云端服务器",
+                        icon = Icons.Rounded.Info,
+                    )
+                }
+            }
+
+            item("footer") {
+                Text(
+                    text = "身份、偏好与聊天都只保存在本机；连接仅发生在同一局域网。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+        )
+        LcCard(Modifier.fillMaxWidth()) {
+            Column { content() }
+        }
+    }
+}
+
+@Composable
+private fun SegmentedRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .padding(bottom = 12.dp)
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else androidx.compose.ui.graphics.Color.Transparent
+                    )
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+private fun syncModeHint(mode: SyncMode): String = when (mode) {
+    SyncMode.REALTIME -> "最低延迟，允许更多丢帧"
+    SyncMode.SYNC -> "多端对齐，兼顾画质与延迟"
+    SyncMode.STABLE -> "更多缓冲，抗网络波动"
+}
+
+private fun qualityHint(q: com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality): String =
+    if (q.width == 0) "跟随屏幕原始分辨率 · ${q.fps} FPS"
+    else "${q.width}×${q.height} · ${q.fps} FPS · ${q.bitrate / 1_000_000} Mbps"
+
+private fun codecHint(pref: VideoCodecPreference): String = when (pref) {
+    VideoCodecPreference.AUTO -> "优先 H.265，不支持时回退 H.264"
+    VideoCodecPreference.H264 -> "兼容性最好"
+    VideoCodecPreference.H265 -> "同画质更省带宽，部分设备不支持"
+}

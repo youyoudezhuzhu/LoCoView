@@ -43,6 +43,9 @@ class UserStore(private val context: Context) {
         val DEFAULT_QUALITY = stringPreferencesKey("default_quality")
         val SYNC_MODE = stringPreferencesKey("sync_mode")
         val RECENT_IP = stringPreferencesKey("recent_ip")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val CAPTURE_AUDIO = booleanPreferencesKey("capture_audio")
+        val VIDEO_CODEC = stringPreferencesKey("video_codec")
         /** 最近用过的头像 Emoji，逗号分隔（最多 8 个）。 */
         val RECENT_AVATARS = stringPreferencesKey("recent_avatars")
     }
@@ -113,6 +116,30 @@ class UserStore(private val context: Context) {
 
     suspend fun setSyncMode(value: String) {
         context.userDataStore.edit { it[Keys.SYNC_MODE] = value }
+    }
+
+    /** 外观：SYSTEM / LIGHT / DARK。 */
+    val themeMode: Flow<String> =
+        context.userDataStore.data.map { it[Keys.THEME_MODE] ?: "SYSTEM" }
+
+    suspend fun setThemeMode(value: String) {
+        context.userDataStore.edit { it[Keys.THEME_MODE] = value }
+    }
+
+    /** 共享时是否采集系统内部音频（默认开启）。 */
+    val captureAudio: Flow<Boolean> =
+        context.userDataStore.data.map { it[Keys.CAPTURE_AUDIO] ?: true }
+
+    suspend fun setCaptureAudio(value: Boolean) {
+        context.userDataStore.edit { it[Keys.CAPTURE_AUDIO] = value }
+    }
+
+    /** 编码格式偏好：AUTO / H264 / H265。 */
+    val videoCodec: Flow<String> =
+        context.userDataStore.data.map { it[Keys.VIDEO_CODEC] ?: "AUTO" }
+
+    suspend fun setVideoCodec(value: String) {
+        context.userDataStore.edit { it[Keys.VIDEO_CODEC] = value }
     }
 
     /**

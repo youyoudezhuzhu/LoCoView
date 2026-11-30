@@ -108,7 +108,11 @@ class RoomController(
     private fun observeHostState(s: RoomSession) {
         val srv = s.server ?: return
         scope.launch {
-            srv.state.collect { _room.value = it }
+            srv.state.collect { room ->
+                _room.value = room
+                // 成员数/共享状态变化后立即更新局域网广播，否则首页卡片会一直是旧数据。
+                runCatching { s.updateAdvertisement(room.summary) }
+            }
         }
         scope.launch {
             srv.chat.collect { _chat.value = it }
@@ -177,14 +181,10 @@ class RoomController(
         val pipeline = ScreenSharePipeline(
             context = ctx,
             clock = container.clock,
-            onVideoFrame = { bytes, captureNanos, keyFrame, isConfig ->
-                // TODO(1B): 接入 MediaSender 的 UDP 分发
-                // 目前媒体分发通道尚未接线，帧在这里被丢弃——这是已知未完成项，
-                // 见 docs/ACCEPTANCE_REPORT.md §7 与 docs/KNOWN_ISSUES.md K-ENG-3。
-            },
-            onAudioFrame = { pcm, frames, tsNanos ->
-                // 同上：音频分发待接线
-            },
+            // 真正的分发在下方 bindSink() 接入 MediaHub；这里的回调保持为空，
+            // 避免同一帧被发送两次。
+            onVideoFrame = { _, _, _, _ -> },
+            onAudioFrame = { _, _, _ -> },
             onStopped = { reason ->
                 _shareError.value = reason
                 stopSharing()
@@ -201,9 +201,11 @@ class RoomController(
                 scope = mediaScope,
                 clock = container.clock,
                 port = 0, // 系统分配
+                // 房间级媒体令牌：任何成员都持有同一个令牌，因此成员共享时
+                // 观看者也能通过共享者本机的校验（旧实现只认共享者自己的票据）。
                 validateTicket = { token ->
-                    session?.server?.validateMediaTicket(token)
-                        ?: session?.client?.currentTicket()?.let { t -> if (t == token) token else null }
+                    val expected = _room.value?.mediaToken.orEmpty()
+                    expected.isNotBlank() && token == expected
                 },
                 onNeedKeyFrame = {
                     sharePipeline?.requestKeyFrame()
@@ -246,6 +248,7 @@ class RoomController(
     private fun notifyShareStarted(info: SourceInfo, mediaPort: Int) {
         val s = session ?: return
         val hasAudio = info.audioEnabled
+        val address = com.jzh.locoview.core.network.LanAddress.primaryHostAddress().orEmpty()
         when {
             s.isHost ->
                 s.server?.hostSelfStartSharing(
@@ -258,6 +261,7 @@ class RoomController(
                     sampleRate = info.audioSampleRate,
                     channels = info.audioChannels,
                     mediaPort = mediaPort,
+                    sharerAddress = address,
                 )
             else ->
                 s.client?.startSharing(
@@ -270,6 +274,7 @@ class RoomController(
                     sampleRate = info.audioSampleRate,
                     channels = info.audioChannels,
                     mediaPort = mediaPort,
+                    sharerAddress = address,
                 )
         }
     }
@@ -426,7 +431,19 @@ class RoomController(
     }
 
     fun respondShare(applicantId: UserId, accept: Boolean) {
-        session?.client?.respondShare(applicantId, accept)
+        val s = session ?: return
+        if (s.isHost) {
+            s.server?.hostRespondShare(applicantId, accept)
+        } else {
+            s.client?.respondShare(applicantId, accept)
+        }
+    }
+
+    /** 房间内修改昵称/头像：房主与成员走不同通道，改完立即广播。 */
+    fun updateProfile(nickname: String, avatar: String) {
+        val s = session ?: return
+        if (s.isHost) s.server?.hostUpdateProfile(nickname, avatar)
+        else s.client?.updateProfile(nickname, avatar)
     }
 
     // ---------------- 管理 ----------------
@@ -475,7 +492,8 @@ class RoomController(
      * 房主自己没有"与自己对钟"的需求，此时返回一个空实例（RoomClock 会退化为不受信）。
      */
     /** 观看者向共享者订阅媒体时用的票据（房主自己不需要）。 */
-    fun currentTicket(): String? = session?.client?.currentTicket()
+    fun currentTicket(): String? = _room.value?.mediaToken?.takeIf { it.isNotBlank() }
+        ?: session?.client?.currentTicket()
 
     fun clockSyncForViewer(): com.jzh.locoview.sync.clock.ClockSync =
         session?.client?.clockSync ?: com.jzh.locoview.sync.clock.ClockSync(container.clock)

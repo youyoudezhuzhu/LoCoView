@@ -26,9 +26,9 @@
 
 | 层 | 运行环境 | 覆盖对象 | 当前状态 | 触发频率 |
 |---|---|---|---|---|
-| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`room:*` 的纯逻辑、`core:network` | **部分已实现**（4 个文件 31 项） | 每次提交（CI） |
+| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 75 项**（9 个测试类） | 每次提交（CI） |
 | L2 集成测试（loopback socket） | 本机 / CI，真实 `Socket` + `DatagramSocket` | `room:server` + `room:client` 握手、`room:discovery` 收发、`core:network` 分帧 | 未测（无测试文件） | 每次提交（CI） |
-| L3 真机端到端 | 3–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | 未测（**代码尚不存在**，见 §10） | 每个版本 |
+| L3 真机端到端 | 2–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | **仅单台模拟器验证编码启动与 UI**；接收端未测（见 §10） | 每个版本 |
 | L4 压力与长稳 | 真机，≥2h / ≥4h | 连续运行、内存泄漏、发热降频、编码器重建 | 未测 | 每个里程碑版本 |
 | L5 弱网 | 真机 + 可控损伤（丢包/延迟/限速） | 抖动缓冲、RESYNC 频率、公平性 | 未测 | 每个里程碑版本 |
 | L6 兼容性矩阵 | 多档真机 | OEM/API/编解码器差异 | 未测 | 版本候选期 |
@@ -44,8 +44,7 @@
 
 ### 2.1 已实现（已读代码确认，非推测）
 
-本地复跑 `./gradlew :sync:clock:testDebugUnitTest :sync:audio:testDebugUnitTest
-:sync:video:testDebugUnitTest :media:transport:testDebugUnitTest` 通过，31 项 / 0 失败。
+本地复跑 `./gradlew test` 通过，**75 项 / 0 失败**。
 测试文件：
 
 | 测试文件 | 项数 | 覆盖点 |
@@ -54,13 +53,18 @@
 | `media/transport/src/test/.../TransportTest.kt` | 9 | 分片→重组内容一致；帧长恰好等于一片时单片传输；丢片时重组不出帧并计入 `droppedIncomplete`；乱序分片仍能重组；重复分片被忽略且不重复拼接；畸形包（magic 错/版本错/`fragCount=0`）不崩；seq 回绕不影响 1000 帧连续重组；`frameId` 单调递增；500KB 超大帧分片后单片 ≤ `MAX_DATAGRAM_BYTES` |
 | `sync/audio/src/test/.../AudioClockTest.kt` | 7 | 未写入时媒体时间为 0；按采样率推进；媒体时间不超已写入量；`onTimestamp` 锚定后统计 reanchor 次数；缓冲深度由写入与已播放差计算；`resetFrames()` 回到未锚定；underrun 计数 |
 | `sync/video/src/test/.../VideoSchedulerTest.kt` | 8 | 视频提前 → `WAIT` 且 `waitMs` 正确；轻微落后 → `RENDER_NOW`；落后 > 40ms → `DROP` 且计入统计；落后 > 400ms → `RESYNC`；连续丢 13 帧 → `RESYNC`；渲染成功后连续丢帧计数清零；统计能反映渲染/丢弃数量；恰好等于阈值边界按渲染处理 |
+| `core/model/src/test/.../EmojiAvatarTest.kt` | 14 | Emoji 头像合法性、昵称裁剪与默认值 |
+| `core/network/src/test/.../LanAddressTest.kt` | 5 | IPv4 / IPv6 的 `host:port` 格式化（含重复方括号）、`likelySameSubnet` 的 /24 粗判与 IPv6 放行 |
+| `media/transport/src/test/.../FragmentedMp4MuxerTest.kt` | 13 | fMP4 初始化段 box 结构、`trun.dataOffset`、分片序号与解码时间 |
+| `media/transport/src/test/.../AnnexBTest.kt` | 6 | 3 字节 / 4 字节起始码切分与 AVCC 长度前缀 |
+| `app/src/test/.../QrPayloadTest.kt` | 6 | 二维码编解码往返、密码不入码、IPv6、拒绝外部 scheme / 非法端口 |
 
 ### 2.2 待补（按模块，读代码确认「有类无测试」）
 
 | 模块 | 现有类 | 待补测试点 |
 |---|---|---|
-| `core:network` | `FrameCodec`、`WireProtocol`、`LanAddress`、`JsonExt` | 长度前缀半包读取、`len > 256KiB` 直接抛异常且不分配内存（需求 §12 防耗尽）、`len <= 0` 视为违规、PING/PONG 编解码往返、`LanAddress` 的 IPv4 优先与 IPv6 方括号拼接、`likelySameSubnet` 边界 |
-| `core:model` | `Room`、`User`、`Chat` | 序列化往返、昵称长度上限 16、聊天文本上限 200、`RoomState.revision` 单调 |
+| `core:network` | `FrameCodec`、`WireProtocol`、`JsonExt` | 长度前缀半包读取、`len > 256KiB` 直接抛异常且不分配内存（需求 §12 防耗尽）、`len <= 0` 视为违规、PING/PONG 编解码往返（`LanAddress` 已覆盖） |
+| `core:model` | `Room`、`Chat` | 序列化往返、聊天文本上限 200、`RoomState.revision` 单调（Emoji 头像已覆盖） |
 | `room:membership` | `PasswordGate` | PBKDF2 相同密码相同 salt 结果一致、错误密码返回 false、长度 4–32 校验、控制字符拒绝、**日志不得出现明文**（需配合 `L.redact`） |
 | `room:chat` | `ChatRateLimiter`、`ChatStore` | 8 条/5s 滑动窗口边界（第 8 条允许、第 9 条拒绝）、窗口滑过后恢复、`ChatStore` 200 条环形裁剪、按 `id` 去重、`recent(n)` 顺序 |
 | `room:server` | `RoomServer`、`TicketRegistry`、`Encoders` | 票据签发/校验/过期/吊销（`revokeAll(userId)`）、`MAX_SESSIONS=16` 拒绝、非房主发 `share_response` 被拒（需求 §12 T5）、`captureNanos` 打点编解码 |
@@ -71,8 +75,8 @@
 | `media:encoder` | `VideoEncoderConfig` | `negotiate()` 的降级链（1080P60 不支持时的真实回退值，需求 §8.3「不得只改 UI」）、`buildFormat` 字段映射、profile/level 失败重试 AUTO |
 | `media:decoder` | `VideoDecoder` | `submitFrame` 在未 configure 时的行为、`requestKeyFrame`/`reset` 后的状态、`drain()` 幂等 |
 | `media:renderer` | `AspectRatioCalc`、`AspectRatioMode` | 原始宽高比计算、`fromName` 未知值回退、各模式在横竖屏下的输出矩形 |
-| `sync:multi-device` | （仍为空，`SyncProfile` 尚未落地） | 三种模式的参数表差异、`RoomClock` 的 offset+drift 换算、公平性：慢端不拖慢全房间（需求 §10） |
-| `core:diagnostics` | （仍为空） | 指标类型标记（实测/估算/配置/模拟，需求 §14）不得混淆 |
+| `sync:multi-device` | `SyncProfile`、`RoomClock`、`SyncMetrics` | 三种模式的参数表差异、`RoomClock` 的 offset+drift 换算、公平性：慢端不拖慢全房间（需求 §10） |
+| `core:diagnostics` | `DiagnosticsCollector` | 指标类型标记（实测/估算/配置/模拟，需求 §14）不得混淆 |
 
 > **注意（会随时间失效）**：上表与 §10 B1 的「空/非空」判断取自本次写文档时的代码快照。
 > `media/capture|encoder|decoder|renderer`、`media:transport` 的 `MediaSender/MediaReceiver` 正在被并行开发，
@@ -357,7 +361,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 补充要求：
 - 新增业务类**必须**带单测，否则 PR 不合入（`CONTRIBUTING.md`「提交前」）；
-- 单测总时长控制在 5 分钟内（当前 31 项约 2 分钟，见本地复跑）；
+- 单测总时长控制在 5 分钟内（当前 75 项约 1–2 分钟，见本地复跑）；
 - L2 loopback 集成测试落地后进 CI，但必须绑定动态端口，避免并发冲突。
 
 ### 9.2 真机（每次版本）
@@ -383,7 +387,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 | # | 盲区 | 说明 |
 |---|---|---|
-| B1 | **端到端链路目前无法测** | 采集/编码/解码/渲染类正在并行落地（本文件写入时 `media/capture` 2 个、`media/encoder` 1 个、`media/decoder` 1 个、`media/renderer` 1 个 Kotlin 文件），但 `feature/*` 与 `core/diagnostics` 仍为 0，`app/MainActivity.kt` 只有一行 `Text("LoCoView")`，**没有可组装运行的链路**。§3–§7 只能等 1B–1E 落地后执行 |
+| B1 | **端到端链路只有单机证据** | 采集 → 编码 → 分发 → 解码 → 渲染已全部接线；编码启动与诊断导出已在单台模拟器验证，但接收端解码、音频输出与同步必须在第二台设备上测。§3–§7 仍待双机执行 |
 | B2 | 音画同步方法参数未定标 | 34.3cm≈1ms、1–3ms、1–5ms、±1 帧等均为 MiPlay 经验值，**需本次实测确认**；不同手机扬声器/麦克风频响差异会改变包络检测阈值 |
 | B3 | 蓝牙/HDMI 输出延迟无法软件测 | 只能在真机上用外部录音测（SYNC_ENGINE 盲区 S2）；每款耳机延迟不同，不能给通用结论 |
 | B4 | `AudioTrack.getTimestamp` 机型差异 | 部分低端机返回 `ERROR_INVALID_OPERATION`（SYNC_ENGINE 盲区 S1），此时音频时钟退化，音画偏差可能超验收 |
@@ -397,4 +401,4 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 | B12 | 测量工具本身未定标 | §4–§6 的脚本只做过**合成信号自检**（生成→解析一致），没有对真实设备做过已知偏差注入的校准实验 |
 | B13 | 旧版本兼容 | 房间协议目前无版本协商字段，多版本混连行为未定义、未测 |
 
-**结论**：当前能给出的可信结论只有 L1 单测层（4 文件 31 项，本地复跑通过），其余全部「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
+**结论**：当前能给出的可信结论只有 L1 单测层（9 个测试类、75 项，本地复跑通过）与单台模拟器上的 UI / 编码启动 / 诊断导出，其余全部「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。

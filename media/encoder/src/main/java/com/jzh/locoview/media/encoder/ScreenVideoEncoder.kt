@@ -145,7 +145,7 @@ class ScreenVideoEncoder(
                 L.i(TAG, "编码器输出格式: $format")
             }
         }, handler)
-        c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        configureWithFallback(c, fmt, n)
         val s = c.createInputSurface()
         c.start()
         codec = c
@@ -153,6 +153,31 @@ class ScreenVideoEncoder(
         negotiated = n
         L.i(TAG, "编码器已启动 ${n.encoderName} ${n.width}x${n.height}@${n.fps} ${n.bitrate / 1_000_000}Mbps")
         return n
+    }
+
+    /**
+     * 部分设备/编码器会拒绝可选 key（CBR、low-latency、operating-rate 等），
+     * 表现为 `configure` 抛空消息的 IllegalArgumentException。
+     * 先按协商格式配置；失败则退到"只用必需字段"的最小格式，避免整场共享无法开始。
+     */
+    private fun configureWithFallback(
+        codec: MediaCodec,
+        format: MediaFormat,
+        n: VideoEncoderConfig.Negotiated,
+    ) {
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            return
+        } catch (t: Throwable) {
+            L.w(TAG, "完整编码格式被拒绝（${t.message}），改用最小格式重试")
+        }
+        val minimal = MediaFormat.createVideoFormat(n.mime, n.width, n.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, n.bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, n.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        }
+        codec.configure(minimal, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
     }
 
     /** 请求立即产出关键帧（新观看者加入时调用）。 */

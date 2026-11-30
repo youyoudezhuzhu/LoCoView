@@ -1,184 +1,176 @@
 # 第一阶段验收报告
 
-> **重要声明**：本报告按需求逐条对照，严格区分三种状态：
-> - ✅ **已实现**：代码存在且逻辑完整（可编译、有单测或有明确调用链）
-> - 🔵 **待真机验证**：代码存在但未在真机跑通（性能/兼容性未经实测）
+> **重要声明**：本报告按需求逐条对照，严格区分四种状态：
+> - ✅ **已实现**：代码存在且逻辑完整，并经过单测或模拟器实际运行验证
+> - 🔵 **代码完整、未验证**：逻辑已接线，但需要两台以上设备或真机才能确认
 > - ⬜ **未实现**：本阶段未做
+> - ⚪ **已知限制**：设计上不解决，已在文档中说明
 >
-> **本报告不包含任何真机测试结果。** 所有"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，
-> 全部标记为待验证。没有真机环境时，不得把"编译通过"当作"功能通过"。
+> **本报告不包含任何双机联调或真机性能数据。** 所有"目标值"来自
+> `docs/PRODUCT_REQUIREMENTS.md` §15，全部标记为待验证。
+> 模拟器只能证明"代码能运行、界面能操作"，不能证明"多人观影真的同步"。
 
 - 版本：`0.1.0-alpha.1`
 - 日期：2026-11-30
-- 设备：**无**（本环境无 Android 真机，也无模拟器图形能力）
-- 代码规模：27 个 Gradle 模块，Kotlin 源码约 1.6 万行，单测 111 项全绿
+- 验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机、无第二台设备）
+- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 75 项
+- 本轮验证方式：模拟器 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
 
 ## 1. 项目与工程
 
-| 需求 | 实现方式 | 源码 | 验证方法 | 状态 |
+| 需求 | 实现方式 | 源码 | 验证 | 状态 |
 |---|---|---|---|---|
-| GitHub 私有仓库 | `youyoudezhuzhu/LoCoView`（private） | — | 仓库存在 | ✅ |
-| Kotlin + Compose + MD3 | Gradle 多模块，`kotlin.plugin.compose` | `build.gradle.kts`、`gradle/libs.versions.toml` | 编译通过 | ✅ |
+| Kotlin + Compose + MD3 | Gradle 多模块，Compose BOM | `build.gradle.kts`、`gradle/libs.versions.toml` | 本地构建通过 | ✅ |
 | 最低 Android 10（API 29） | `minSdk = 29` | `app/build.gradle.kts` | 构建检查 | ✅ |
-| 模块化架构 | 26 个模块，单向依赖 | `settings.gradle.kts`、各 `build.gradle.kts` | `./gradlew projects` | ✅ |
-| 自动构建 CI | GitHub Actions: test/lint/assembleDebug/assembleRelease | `.github/workflows/build.yml` | 云端 run `46335164232` | ✅ **全部步骤通过**（仓库转 Public 后 Actions 可用） |
-| APK 产物 | `:app:assembleDebug` | — | 本地构建 | ✅ 本地构建成功 |
+| 模块化架构 | 21 个模块，单向依赖 | `settings.gradle.kts` | `./gradlew projects` | ✅ |
+| 自动构建 CI | GitHub Actions：test / lint / assembleDebug / assembleRelease | `.github/workflows/build.yml` | **本轮重做后尚未推送验证** | 🔵 |
+| APK 产物 | `:app:assembleDebug` | — | 本地构建成功（70,320,130 字节，debug） | ✅ |
 | 版本管理 | 语义化版本 + CHANGELOG | `CHANGELOG.md` | 人工审阅 | ✅ |
-| 文档 11 份 | docs/ 下 11 个 md | `docs/` | 文件存在 | ✅ |
 | 许可证 | Apache-2.0 + NOTICE + 第三方声明 | `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` | 人工审阅 | ✅ |
+| UI 设计文档 | 设计语言、页面、截图 | `docs/UI_DESIGN.md`、`docs/images/` | 与本轮实现一致 | ✅ |
 
 ## 2. 用户系统
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| 自动生成 UUID | `UserId.generate()` | `core/model/User.kt` | ✅ |
-| 默认昵称 + Emoji 头像 | `UserProfile.default()` | 同上 | ✅ |
-| 无需填写信息进入首页 | `UserStore.ensureProfile()` | `core/storage/UserStore.kt` | 🔵（UI 未接） |
-| 修改昵称/头像 | `UserProfile.sanitizeNickname` + `RoomClient.updateProfile` | 同上 + `room/client/RoomClient.kt` | ✅ |
-| 内置 Emoji 面板 24 个 | `UserProfile.AVATAR_CHOICES` | `core/model/User.kt` | ✅（数据层；UI 待做） |
-| 本地持久化 | DataStore Preferences | `core/storage/UserStore.kt` | 🔵 |
-| 重名允许，UUID 区分 | `RoomServer` 按 `UserId` 去重 | `room/server/RoomServer.kt` | ✅ |
+| 自动生成 UUID | `UserId.generate()` | 模拟器首次启动可见默认资料 | ✅ |
+| 默认昵称 + Emoji 头像 | `UserProfile.default()` | 首页显示真实资料 | ✅ |
+| 无需填写信息进入首页 | `UserStore.ensureProfile()` | 模拟器冷启动直接进入首页 | ✅ |
+| 修改昵称/头像 | `ProfileEditorSheet` → `SessionViewModel.updateProfile` | 模拟器可打开并保存 | ✅ |
+| 内置 Emoji 面板 | `UserProfile.AVATAR_CHOICES` + 自定义输入 | UI 已接 | ✅ |
+| 本地持久化 | DataStore Preferences | 重启后资料保留 | ✅ |
+| 重名允许，UUID 区分 | `RoomServer` 按 `UserId` 去重 | 单测 + 代码审阅 | ✅ |
 | 不需要注册/登录/云端 | 无相关代码、无网络请求 | 全仓 grep 无 | ✅ |
 
 ## 3. 局域网发现
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| UDP 广播发现 | `RoomBeacon` + `RoomAdvertiser` + `RoomScanner` | `room/discovery/*.kt` | 🔵（未真机） |
-| mDNS/NSD | **未实现**（见 K-ROOM-2） | — | ⬜ |
-| 手动 IP 兜底 | 协议支持（`RoomSummary.hostAddress/controlPort`） | `core/model/Room.kt` | 🔵（UI 未接） |
-| 二维码加入 | **未实现**（协议有 roomId 短码） | — | ⬜ |
-| 卡片 8 项信息 | `RoomSummary` 字段齐全 | `core/model/Room.kt` | ✅（数据层） |
-| 状态变化及时更新 | `RoomAdvertiser.publish()` 变化即补发 | `room/discovery/RoomAdvertiser.kt` | ✅ |
-| 不依赖公网 DNS/服务器 | 纯 UDP 广播 + 直连 | — | ✅ |
-| Wi-Fi 切换/热点/无互联网 | 多网卡广播地址枚举 | `RoomAdvertiser.broadcastTargets()` | 🔵 |
-| IPv4/IPv6 | IPv4 广播；IPv6 仅直连 | `core/network/LanAddress.kt` | 🔵（部分） |
-| AP 隔离 | 无法解决，靠二维码兜底 | — | ⚪ 已知限制 |
+| UDP 广播发现 | `RoomBeacon` + `RoomAdvertiser` + `RoomScanner` | 代码审阅；模拟器网络下扫描器提示不可用 | 🔵 |
+| 状态变化及时更新 | `RoomAdvertiser.publish()` 变化即补发 | 代码审阅 | 🔵 |
+| 手动 IP 兜底 | `JoinSheet` 解析 `host[:port]`、IPv6、裸地址；`LanAddress.formatHostPort` | 单测 5 项 | ✅ |
+| 二维码加入 | `QrPayload` 生成 + `QrScannerScreen` CameraX/ZXing 扫描 | 生成与分享已在模拟器验证；**扫描未验证** | 🔵 |
+| 二维码不含密码 | 只写 `lock=1`，密码不进二维码 | 单测 | ✅ |
+| mDNS/NSD | **未实现** | — | ⬜ |
+| IPv6 | 直连与二维码支持；UDP 广播仅 IPv4 | 地址格式化单测 | 🔵（部分） |
+| 不依赖公网 DNS/服务器 | 纯 UDP 广播 + 直连 | 代码审阅 | ✅ |
+| AP 隔离 | 无法解决，靠二维码/手动地址兜底 | — | ⚪ |
 
 ## 4. 房间系统
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| 创建房间（名称/密码/人数） | `RoomServer(roomName, password, maxMembers)` | `room/server/RoomServer.kt` | ✅ |
-| 三种角色 | `RoomRole.HOST/SHARER/MEMBER` | `core/model/Room.kt` | ✅ |
-| 房主 ≠ 共享者 | 角色独立字段 | 同上 | ✅ |
-| 共享申请与审批 | `share_request` / `share_response` | `RoomServer.handleShareRequest/Response` | ✅ |
-| 同时只有一个共享源 | 服务端强校验 `sharing.active` | 同上 | ✅ |
-| 房主权限（5 项） | 改设置/审批/停止共享/踢人/关房 | `RoomServer` 对应 handler | ✅ |
-| 共享者权限（5 项） | 开始/停止/画质/音频/统计 | `RoomClient.startSharing/stopSharing` | ✅（统计待接） |
-| 成员权限（7 项） | 观看/发言/申请/音量/偏好/离开 | `RoomClient` | ✅ |
-| 房间服务在房主手机 | 进程内单例 `RoomServer` | 同上 | ✅ |
-| 共享者直发观看者 | transport 独立端口，房主不转发媒体 | `media/transport/*` | ✅（架构上） |
-| 无房主迁移 | 未实现（预留） | — | ⬜ 计划内 |
-| 关房通知全员 | `close()` 广播 `room_closed` | `RoomServer.close` | ✅ |
-| 断线重连 | 指数退避 0.5→8s，30s 宽限 | `room/client/RoomClient.kt` | ✅ |
+| 创建房间（名称/密码/人数） | `RoomServer` + `CreateRoomSheet` | 模拟器创建成功 | ✅ |
+| 三种角色 | `RoomRole.HOST/SHARER/MEMBER` | 单机房间页可见 | ✅ |
+| 房主 ≠ 共享者 | 角色与 `sharerId` 独立 | 代码审阅 | ✅ |
+| 共享申请与审批 | `share_request` / `share_response`；房主侧 `ShareRequestCard` | 单测 + 代码审阅；**双人未验证** | 🔵 |
+| 房主自己开始共享 | `hostSelfStartSharing()` + `RoomController` 路径 | 模拟器实际启动编码 | ✅ |
+| 同时只有一个共享源 | 服务端强校验 `sharing.active` | 代码审阅 | ✅ |
+| 房主权限 | 改设置/审批/停止共享/踢人/关房 | UI 与 API 已接 | 🔵 |
+| 成员权限 | 观看/发言/申请/音量/偏好/离开 | UI 已接 | ✅ |
+| 房间服务在房主手机 | 进程内单例 `RoomServer` | 代码审阅 | ✅ |
+| 共享者直发观看者 | 共享者独立媒体端口 + 每房间票据 | 代码审阅；**未联调** | 🔵 |
+| 关房通知全员 | `RoomServer.close()` 广播 `room_closed` | 代码审阅 | 🔵 |
+| 断线重连 | 指数退避 0.5→8s，30s 宽限 | 代码审阅；未模拟断网 | 🔵 |
+| 无房主迁移 | 未实现（明确不做） | — | ⬜ |
 
 ## 5. 聊天与留言
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| 文字 + Emoji | `ChatMessage` | `core/model/Chat.kt` | ✅ |
-| 唯一消息 ID 去重 | `ChatStore.seenIds` | `room/chat/ChatStore.kt` | ✅ |
-| 频率/长度限制 | `ChatRateLimiter`（8 条/5s）+ 200 码点 | `room/chat/ChatRateLimiter.kt`、`core/model/Chat.kt` | ✅ |
-| 三种显示模式 | `MessageDisplayMode.LIVE/DANMAKU/OFF` | `core/model/Chat.kt` | ✅（数据层） |
-| 弹幕参数（7 项） | `DanmakuSettings` | 同上 | ✅（数据层） |
-| 偏好本地保存 | `UserStore` | `core/storage/UserStore.kt` | ✅ |
-| 环形缓冲 200 条 | `ChatStore(capacity=200)` | `room/chat/ChatStore.kt` | ✅ |
-| 默认不永久保存 | 纯内存，无落盘 | 同上 | ✅ |
-| 完整聊天记录 | UI 未做 | — | ⬜（1E） |
-| 输入法不破坏布局 | UI 未做 | — | ⬜（1E） |
-| 直播/弹幕/纯净渲染 | UI 未做 | — | ⬜（1E） |
+| 文字 + Emoji | `ChatMessage` + 快捷表情 | UI 已接 | ✅ |
+| 唯一消息 ID 去重 | `ChatStore.seenIds` | 单测（模型层） | ✅ |
+| 频率/长度限制 | `ChatRateLimiter`（8 条 / 5s）+ 200 码点 | 单测 | ✅ |
+| 三种显示模式 | LIVE / DANMAKU / OFF | 模拟器观看页可切换 | ✅ |
+| 弹幕渲染 | Compose Canvas + 分轨 + 出界回收 | 观看页布局预览 | ✅ |
+| 弹幕参数 | 字号/不透明度/速度/密度/区域/昵称 | `DanmakuSettingsSheet` | ✅ |
+| 偏好本地保存 | `UserStore` | 重启保留 | ✅ |
+| 环形缓冲 200 条 | `ChatStore(capacity=200)` | 单测 | ✅ |
+| 默认不永久保存 | 纯内存 | 代码审阅 | ✅ |
+| 输入法不破坏布局 | `imePadding()` | 模拟器可用 | ✅ |
 
-## 6. 采集
+## 6. 采集与编码
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| MediaProjection 授权 | `createCaptureIntent()` + `startProjection()` | `media/capture/ScreenCaptureController.kt` | 🔵 |
-| API 34+ 每次重新授权 | 不复用 Intent（每次新建） | 同上 | ✅ |
-| API 14+ 单 APP 共享 | `MediaProjectionConfig.createConfigForUserChoice()` | 同上 | ✅ |
-| VirtualDisplay | `createVirtualDisplay()` | 同上 | 🔵 |
-| MediaCodec InputSurface | `MediaCodec.configure(COLOR_FormatSurface)` + `createInputSurface()` | `media/encoder/VideoEncoderConfig.kt` | 🔵（编码器未接 surface） |
-| 禁止 ImageReader 逐帧 | 无 ImageReader 代码 | 全仓 grep 无 | ✅ |
-| 禁止 Bitmap 中转 | 无 Bitmap 代码 | 全仓 grep 无 | ✅ |
-| 内部音频采集 | `AudioPlaybackCaptureConfiguration` | `media/capture/InternalAudioCapture.kt` | 🔵 |
-| 默认不采集麦克风 | 只匹配 USAGE_MEDIA/GAME/UNKNOWN | 同上 | ✅ |
-| 48kHz 优先 | `pickSampleRate()` | 同上 | ✅ |
-| 音频开关 | `SourceConfig.captureAudio` | `media/source/MediaSource.kt` | ✅ |
-| 避免循环采集 | 内部音频不含自身输出（系统保证） | — | ✅ |
-| 编码器参数真实生效 | 能力协商 + 回读校验 | `VideoEncoderConfig.negotiate()` | 🔵 |
-| H.264/H.265 | `VideoCodecPreference` | 同上 | ✅ |
-| 动态分辨率/码率 | `reconfigure()` | `media/source/MediaSource.kt` | ⬜（未实现） |
-| FLAG_SECURE 保护 | 不绕过，检测黑屏提示 | 未实现检测 | ⬜ |
+| MediaProjection 授权 | `ScreenCaptureController.createCaptureIntent()` | 模拟器授权成功 | ✅ |
+| API 34+ 每次重新授权 | 每次新建 Intent，不复用 | 代码审阅 | ✅ |
+| 前台服务时序 | `ScreenShareService` 先 `startForeground`，再取 MediaProjection | 模拟器未出现 `SecurityException` | ✅ |
+| VirtualDisplay | `createVirtualDisplay()` | 编码器收到画面 | ✅ |
+| MediaCodec InputSurface | `COLOR_FormatSurface` + `createInputSurface()` | 模拟器实际编码 | ✅ |
+| 禁止 ImageReader / Bitmap 中转 | 无相关代码 | 全仓 grep 无 | ✅ |
+| 内部音频采集 | `AudioPlaybackCaptureConfiguration` | 模拟器启动两个音频源 | ✅（启动） |
+| 默认不采集麦克风 | 只匹配 USAGE_MEDIA/GAME/UNKNOWN | 代码审阅 | ✅ |
+| 48kHz 优先 | `pickSampleRate()` | 模拟器协商 48kHz | ✅ |
+| 编码器配置回退 | `configureWithFallback()`：完整参数失败时退最小参数 | **修复了模拟器上的 IllegalArgumentException** | ✅ |
+| H.264 / H.265 | `VideoCodecPreference` + 能力查询 | H.264 已在模拟器跑通 | ✅ |
+| 真实参数回读 | `SharingState` 上报宽度/高度/帧率/码率 | 房间页显示 `1920×1080`、`49 FPS`、`12 Mbps` | ✅ |
+| 动态分辨率/码率 | 未实现 | — | ⬜ |
+| FLAG_SECURE / DRM 黑屏检测 | 未实现；**不绕过内容保护** | — | ⬜ |
 
-## 7. 媒体传输
+> 模拟器上的 `49 FPS` 是编码器协商后的实际上报值，不是配置值；真机上的数值会不同。
 
-| 需求 | 实现 | 源码 | 状态 |
+## 7. 媒体传输与接收
+
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| 两种方案技术验证 | 文档对比完成（`MEDIA_ENGINE_COMPARISON.md`），**代码只实现方案 B** | 同上 | 🔵（WebRTC 未验证） |
-| 一次编码多端分发 | `MediaSender.submit()` 单帧分发给所有 viewer | `media/transport/MediaSender.kt` | ✅ |
-| 每观看者独立队列 | `Viewer.queue`（Channel，容量 30） | 同上 | ✅ |
-| 队列有上限 | `QUEUE_CAPACITY=30` | 同上 | ✅ |
-| 慢速端不阻塞他人 | 每 viewer 独立协程 | 同上 | ✅ |
-| 离开释放资源 | `removeViewer()` | 同上 | ✅ |
-| 统计总带宽 | `measuredBitrate()` | `media/transport/MediaSender.kt` | ✅ |
-| 关键帧请求 | `requestKeyFrame()` + `consumeKeyFrameRequest()` | 同上 | ✅ |
-| 丢包检测 | seq 间隙统计 | `media/transport/MediaReceiver.kt` | ✅ |
-| 分片/重组 | `Fragmenter` + `Reassembler`（有单测 9 项） | `media/transport/*.kt` | ✅ |
-| 抖动缓冲 | `Reassembler` TTL + 解码器 | 同上 | ✅ |
-| 接收端解码 | `VideoDecoder`（Surface 输出） | `media/decoder/VideoDecoder.kt` | 🔵 |
-| 加密与授权 | 票据（`TicketRegistry`） | `room/server/TicketRegistry.kt` | ✅ |
-| 禁止无权限接收 | 媒体端口只认票据 | 同上 | ✅ |
+| 一次编码多端分发 | `MediaSender` 单帧广播给所有观众 | 代码审阅 | 🔵 |
+| 每观看者独立队列 | 独立 `Channel`，容量 30 | 代码审阅 | 🔵 |
+| 慢速端不阻塞他人 | 每 viewer 独立协程 | 代码审阅 | 🔵 |
+| 分片/重组 | `Fragmenter` + `Reassembler` | 单测 9 项 | ✅ |
+| 媒体票据校验 | `MediaHub` 每房间 token + 连接地址校验 | 代码审阅 | 🔵 |
+| 关键帧请求 | `requestKeyFrame()` | 代码审阅 | 🔵 |
+| 硬件解码 | `VideoDecoder`，Surface 输出 | **无第二台设备，未验证** | 🔵 |
+| 解码器渲染时间戳 | `releaseOutputBuffer(index, presentationNanos)` | 代码审阅 | 🔵 |
+| 音频输出 | `AudioTrack` + `AudioTimestamp` | **未验证** | 🔵 |
+| CSD（SPS/PPS）传递 | 编码配置帧随流下发，解码器重建 | 代码审阅 | 🔵 |
+| 加密 | 控制与媒体均明文（票据只做授权） | — | ⚪ |
 
 ## 8. 同步引擎
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| 单调时钟 | `AndroidMonotonicClock`（`elapsedRealtimeNanos`） | `core/common/MonotonicClock.kt` | ✅ |
-| 统一媒体时间基准 | `captureNanos`（发送侧打点） | `media/transport/MediaEnvelope.kt` | ✅ |
-| 不用墙钟 | 全仓同步路径无 `currentTimeMillis` | grep 验证 | ✅ |
-| 四时间戳时钟同步 | `ClockSync`（min-RTT + ppm 回归） | `sync/clock/ClockSync.kt` | ✅（单测 7 项） |
-| 多次采样 + 异常过滤 | 窗口 8，剔除 >500ppm | 同上 | ✅ |
-| 漂移估算 | `estimateDriftPpm()` | 同上 | ✅ |
-| 音频主时钟 | `AudioClock` | `sync/audio/AudioClock.kt` | ✅（单测 7 项） |
-| 视频调度（4 决策） | `VideoScheduler` | `sync/video/VideoScheduler.kt` | ✅（单测 8 项） |
-| 视频提前等待 | `WAIT` | 同上 | ✅ |
-| 视频轻微落后调节奏 | `RENDER_NOW` | 同上 | ✅ |
-| 严重落后丢帧/重锚 | `DROP` / `RESYNC` | 同上 | ✅ |
-| 房间媒体时钟 | `RoomClock` | `sync/multi-device/RoomClock.kt` | ✅ |
-| 多端同步 | `RoomClock.toLocalPresentationNanos()` | 同上 | 🔵（未联调） |
-| 差网络不拖慢全场 | 每 viewer 独立队列 + 独立重锚 | `MediaSender` + `VideoScheduler` | ✅ |
-| 新加入追赶 | `requestKeyFrame()` | `MediaSender` | ✅ |
-| 三种模式真实差异 | `SyncProfile` 三套参数 | `sync/multi-device/SyncProfile.kt` | ✅（参数不同，UI 未接） |
-| 手动音画校准 | **未实现** | — | ⬜ |
-| 音频重采样 | **未实现**（不做，靠不重采样） | — | ⚪（当前设计不需要） |
+| 单调时钟 | `AndroidMonotonicClock` | 单测 | ✅ |
+| 四时间戳时钟同步 | `ClockSync`（min-RTT + ppm 回归） | 单测 7 项 | ✅ |
+| 漂移估算 | `estimateDriftPpm()` | 单测 | ✅ |
+| 音频主时钟 | `AudioClock` | 单测 7 项 | ✅ |
+| 视频调度四决策 | `VideoScheduler`（WAIT / RENDER_NOW / DROP / RESYNC） | 单测 8 项 | ✅ |
+| 实际调度接线 | `MediaSession.renderTimestampFor()` 按音频时间戳给出渲染时刻 | 代码审阅 | 🔵 |
+| 房间媒体时钟 | `RoomClock` | 代码审阅 | 🔵 |
+| 多端同步 | 以共享者音频为主时钟，观看者统一换算 | **未联调** | 🔵 |
+| 三种延迟模式 | `SyncProfile` 三套参数 + 设置页 | UI 已接 | ✅ |
+| 手动音画校准 | 未实现 | — | ⬜ |
+| 蓝牙输出延迟 | 不可测、不补偿 | — | ⚪ |
 
 ## 9. UI
 
-| 页面 | 状态 |
-|---|---|
-| 首页 | ⬜（1E） |
-| 创建房间 | ⬜ |
-| 房间等待 | ⬜ |
-| 观影界面 | ⬜ |
-| 共享控制 | ⬜ |
-| 设置 | ⬜ |
-| 性能诊断 | ⬜ |
-| 主题（MD3 深浅色） | ⬜ |
-| 适配（长屏/平板/刘海/字体缩放） | ⬜ |
-
-**当前 `app` 模块只有占位 `MainActivity` 显示 "LoCoView" 文本。**
+| 页面 | 实现 | 模拟器验证 | 状态 |
+|---|---|---|---|
+| 首页 | 品牌、资料、网络状态、附近房间、快捷入口 | ✅ 截图 | ✅ |
+| 创建房间 | 名称、密码、人数上限 | ✅ | ✅ |
+| 加入房间 | 地址解析、密码弹窗、扫码入口 | ✅ 界面 | ✅ |
+| 房间页 | 幕布状态、共享申请、成员、聊天、邀请、离开/关房 | ✅ | ✅ |
+| 观看页 | SurfaceView、自动隐藏控制、音量、比例、三种留言模式、成员、诊断 | 布局预览（debug） | 🔵 无真实画面 |
+| 设置 | 资料、同步模式、画质、编码、音频、留言、主题、局域网、诊断 | ✅ | ✅ |
+| 诊断 | 真实指标、来源标签、原始报告、导出/复制 | ✅ 导出到系统分享面板 | ✅ |
+| 扫码 | CameraX + ZXing，只接受 `locoview://` | 模拟器无相机 | 🔵 |
+| 主题 | 暗色「墨色影厅」+ 浅色「纸张」+ 跟随系统 | ✅ 深浅色截图 | ✅ |
+| 无障碍 | 图标按钮有 `contentDescription`，触控目标 ≥ 48dp | 代码审阅 | 🔵 未跑 TalkBack |
+| 平板 / 长屏 | 响应式布局，未做专门双栏 | — | 🔵 |
+| i18n | 默认简体中文；文案目前直接写在 Compose 中 | — | ⚪ 英文未接 |
 
 ## 10. 诊断
 
-| 需求 | 实现 | 源码 | 状态 |
+| 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| 发送端 17 项指标 | `MediaSender.stats()` + `VideoEncoderConfig` 有部分 | `media/transport/MediaSender.kt` | 🔵（部分） |
-| 接收端 21 项指标 | `MediaReceiver.stats()` + `SyncMetrics` | 同上 + `sync/multi-device/SyncMetrics.kt` | 🔵（部分） |
-| 区分测量/估算/配置 | `SyncMetrics.Kind` 四类 | `sync/multi-device/SyncMetrics.kt` | ✅ |
-| 性能曲线 | **未实现** | — | ⬜ |
-| 日志导出 | **未实现** | — | ⬜ |
+| 指标区分实测/估算/目标 | `SyncMetrics.Kind` | 诊断页标签 | ✅ |
+| 真实接收端指标 | 解码帧数、丢帧、端到端延迟、时钟可信 | 无观看会话时显示空状态 | 🔵 |
+| 报告生成 | `DiagnosticsCollector` + 会话上下文头 | 模拟器生成并导出 | ✅ |
+| 报告导出 | FileProvider + `ClipData` 授权 + 系统分享面板 | 修复 Permission Denial 后验证成功 | ✅ |
+| 隐私 | 报告不含聊天、密码、媒体数据 | 代码审阅 | ✅ |
+| 性能曲线 | 未实现 | — | ⬜ |
 
-## 11. 性能目标验证
+## 11. 性能目标
 
 | 指标 | 优先目标 | 基础验收 | 实测 | 状态 |
 |---|---|---|---|---|
@@ -194,90 +186,72 @@
 | 同时观看 | 8 人 | 4 人 | — | 🔵 未测 |
 | 连续稳定 | 4h | 2h | — | 🔵 未测 |
 
-## 12. 单元测试结果
+模拟器上观察到的是编码器协商参数与进程存活情况，不是上述任何一项性能指标。
 
-本地执行 `./gradlew test --continue`，**111 项全部通过，0 失败、0 错误**：
+## 12. 单元测试
+
+本地执行 `./gradlew test`，**75 项唯一测试方法全部通过**（debug 与 release 两个变体各跑一遍）：
 
 | 模块 | 测试类 | 项数 |
 |---|---|---|
 | `core:model` | `EmojiAvatarTest` | 14 |
+| `core:network` | `LanAddressTest` | 5 |
 | `media:transport` | `TransportTest` | 9 |
 | `media:transport` | `FragmentedMp4MuxerTest` | 13 |
 | `media:transport` | `AnnexBTest` | 6 |
 | `sync:clock` | `ClockSyncTest` | 7 |
 | `sync:audio` | `AudioClockTest` | 7 |
 | `sync:video` | `VideoSchedulerTest` | 8 |
-| `feature:room` | `RoomAddressesTest` | 23 |
-| `feature:room` | `RoomUiLogicTest` | 14 |
-| `feature:player` | `DanmakuEngineTest` | 10 |
-| **合计** | | **111** |
+| `app` | `QrPayloadTest` | 6 |
+| **合计** | | **75** |
 
-> **计数口径说明**：`./gradlew test` 会同时执行 `testDebugUnitTest` 与
-> `testReleaseUnitTest` 两个变体，所以 Gradle 报告的执行次数是唯一测试数的约 2 倍。
-> 上表是**唯一测试方法数**（按源码里的 `@Test` 计数）。
-
-覆盖：
-- 四时间戳 offset/RTT、min-RTT 滤波、ppm 回归、样本过期、重置；
-- 分片/重组（乱序/丢片/重复/回绕/畸形包/超大帧）；
-- 音频时钟锚定、缓冲深度、媒体时间上限保护；
-- 视频调度四决策（WAIT/RENDER_NOW/DROP/RESYNC）与统计；
-- 弹幕轨道分配、不重叠、满轨丢弃、出界回收；
-- 房间地址解析（IPv4/IPv6/缺端口/非法端口/主机名）、房间 UI 状态推导。
+覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
+fMP4 初始化段与分片偏移；Annex-B 起始码；音频时钟锚定；视频调度四决策；
+IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）。
 
 **未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、`media:encoder`、
-`media:decoder`、`app` 层（这些依赖 Android framework 或 socket，需 instrumented test / 真机）。
+`media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
 
-## 12.1 APK 构建结果
+## 13. 构建结果
 
 | 项 | 结果 |
 |---|---|
-| 命令 | `./gradlew :app:assembleDebug`（**云端 GitHub Actions 执行**，非本地） |
-| 结果 | **BUILD SUCCESSFUL**（CI 步骤 10/14 通过） |
-| 产物 | GitHub Release 资产 `LoCoView-v0.1.0-alpha.1-debug.apk` |
-| 大小 | 65,090,418 字节（约 62 MB，debug） |
-| SHA-256 | `07714b75b475855ad5ade1cd06757a3d40f37b24f07e79eceda02c2d06763a3d` |
-| 获取方式 | 匿名从 Release 下载并校验，哈希与 `SHA256SUMS.txt` 一致 |
+| 命令 | `./gradlew :app:assembleDebug test`、`lintDebug`、`:app:assembleRelease`（**本地**执行） |
+| 结果 | **BUILD SUCCESSFUL**；Lint **0 error / 33 warning** |
+| 产物 | `app/build/outputs/apk/debug/app-debug.apk`（70,320,130 字节）<br>`app/build/outputs/apk/release/app-release-unsigned.apk`（52,521,691 字节，未签名） |
+| 大小 | debug 约 67 MB，含 CameraX / ZXing / 图标库 |
+| SHA-256 前缀 | `2ff410fe3febecaf…`（debug） |
 | 包名 | `com.jzh.locoview` |
 | versionName | `0.1.0-alpha.1`（versionCode 1） |
 | minSdk / targetSdk | 29 / 36 |
-| 签名 | debug 签名（release 需自备 keystore，见 CI 配置） |
+| 签名 | debug 签名（release 需自备 keystore，不提交密钥） |
 
-**说明**：能构建成功 ≠ 功能可用。媒体链路代码已接线但**未在任何真机上跑过**。
-见 §13 与 `docs/KNOWN_ISSUES.md` K-ENG-3。
+**云端 CI 未在本轮重做后执行**；工作流文件保留，推送后需重新确认。
 
-**Lint**：`0 error`（硬门禁），剩余 114 项 warning 主要是
-`UnusedResources`（已清理）、`NewerVersionAvailable`（依赖版本提示）、
-`PluralsCandidate`（中英单复数）——均不阻断构建。
+## 14. 本轮重做修复的关键问题
 
-**CI 也验证了 lint 能真正拦住问题**：首次云端跑时 lint 报了 4 个真实错误
-（缺 `RECORD_AUDIO` 运行时检查、缺英文翻译、死字符串键），已全部修复。
+| 问题 | 处理 |
+|---|---|
+| 房主无法批准/发起共享、共享者地址错误 | 补 `hostSelfStartSharing` / `respondShare` 路径，共享状态带 `sharerAddress` / `mediaPort` |
+| 发现列表使用过期房间 | 广播与扫描按 revision/时间更新 |
+| 非房主共享者的媒体票据被拒 | 每房间 `mediaToken` 随 `RoomState` 下发，`MediaHub` 按房间校验 |
+| 音画同步"假调度"（WAIT/RENDER 都立即渲染） | `VideoDecoder` 支持 `renderAtProvider` + 本地呈现时间戳，按音频主时钟调度 |
+| 解码器没有 CSD | 编码配置帧保存并下发，解码器重建 |
+| 编码器配置在模拟器崩溃 | 移除 `KEY_MAX_INPUT_SIZE=0`，CBR 仅在支持时设置，增加最小参数回退 |
+| 诊断导出 `Permission Denial` | 分享 Intent 增加 `ClipData` URI 授权 |
+| 整体 UI 推翻重做 | 新主题、组件与六个页面；深浅色、状态栏、安全区、空状态全部重做 |
 
-## 13. 阶段完成度
+## 15. 结论
 
-| 阶段 | 内容 | 完成度 |
-|---|---|---|
-| 1A 项目初始化 + 调研 + CI | 仓库/骨架/调研/CI | ✅ 基本完成 |
-| 1B 媒体技术验证 | 采集/编码/解码/传输 Demo | 🟡 采集/编码/解码/传输/渲染代码全部就绪且编译通过，**但发送侧到接收侧的接线仍是桩**（`onVideoFrame` 丢弃），**未真机跑通** |
-| 1C 同步引擎 | 时钟/音频/视频/多端 | ✅ 算法完成（31 单测），多端未联调 |
-| 1D 房间及用户系统 | 身份/发现/房间/聊天/安全 | ✅ 服务端+客户端完成 |
-| 1E 正式 UI | 全部页面 | 🟡 首页/房间/观影/成员/邀请/IP 加入/资料/设置**已实现**（4000+ 行 Compose，156 单测）；**未接入真机验证**，设置页跳转与二维码入口未接 |
-| 1F 全面验证 | 真机矩阵 | ⬜ 未开始（无真机环境） |
+**第一阶段的可运行原型已经完成**：应用能安装、能创建房间、能启动屏幕与内部音频采集、
+能把真实编码参数显示出来、能导出诊断报告。UI 已按新设计重做。
 
-## 14. 结论
+**仍未完成、且不得声称已完成的**：
 
-**第一阶段（1A）已完成**：仓库、工程骨架、调研文档、核心算法与协议实现、CI、许可证。
+1. **没有双机联调**：接收端解码、音频输出、音画同步、观众间同步都没有在第二台设备上看过。
+2. **没有真机性能数据**：所有延迟与同步数字仍是设计目标。
+3. **扫码加入未验证**（模拟器无相机）；mDNS、IPv6 发现未实现。
+4. **浏览器模式无 UI 入口**，属于实验性后端。
+5. **i18n 未接线**：界面文案直接写在 Compose 中，默认只有简体中文。
 
-**未完成且必须诚实标注**：
-1. **采集/编码/解码/分发已全部接线，但未真机验证**：`ScreenSharePipeline` → `MediaHub`
-   （订阅式 UDP）→ `MediaSubscriber` → `MediaReceiver` → `VideoDecoder/AudioPlayer` 全链路
-   代码已连通（此前是丢弃桩）。**能编译、能自洽，但没有在任何真实设备上跑过一帧。**
-2. **订阅式 UDP 的丢包/拥塞行为未验证**（见 K-MEDIA-1）。
-3. **所有性能指标未实测**——文档中的目标不是实测值。
-4. **mDNS 发现未实现**（只有 UDP 广播）；**二维码为明确标注的占位**（非假二维码）。
-5. **诊断面板 UI 与日志导出未做**（`DiagnosticsCollector` 已实现导出文本，无界面入口）。
-6. **房主自我操作的若干 API 入口待补**：房主自己开始共享/踢人需要 `RoomServer` 额外公开方法
-   （见 `docs/KNOWN_ISSUES.md` K-ENG-9）。
-7. **密码房间加入流程未接 UI**：`onJoinRoom` 当前固定传 `password = null`，
-   密码房间会加入失败（需要补密码输入对话框）。
-
-**下一步**：按 `docs/TEST_PLAN.md` 搭真机环境 → 跑 1B 最小 Demo（采集→编码→传输→解码显示）→ 补 UI → 1F 全面验证。
+下一步是准备两台真机（最好再有一台低端机），按 `docs/TEST_PLAN.md` 跑端到端链路与性能矩阵。

@@ -130,6 +130,11 @@ class RoomSession(
         return c.join(host, port, password)
     }
 
+    /** 房间状态变化时更新局域网广播（成员数/共享状态/房间名）。 */
+    suspend fun updateAdvertisement(summary: com.jzh.locoview.core.model.RoomSummary) {
+        advertiser?.publish(summary)
+    }
+
     /** 房主关房 / 成员离开。 */
     fun close() {
         // 广播 BYE 用独立的 scope：本会话的 scope 马上就要取消，

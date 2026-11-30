@@ -1,629 +1,483 @@
 package com.jzh.locoview
 
 import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
-import com.jzh.locoview.core.model.DanmakuSettings
-import com.jzh.locoview.core.model.JoinOutcome
-import com.jzh.locoview.core.model.MediaSourceType
-import com.jzh.locoview.core.model.MessageDisplayMode
-import com.jzh.locoview.core.model.RoomSummary
-import com.jzh.locoview.core.model.SourceConfig
-import com.jzh.locoview.core.model.UserProfile
-import com.jzh.locoview.feature.home.HomeScreen
-import com.jzh.locoview.feature.player.PlayerScreen
-import com.jzh.locoview.feature.profile.ProfileEditorSheet
-import com.jzh.locoview.feature.room.CreateRoomSheet
-import com.jzh.locoview.feature.room.JoinByIpDialog
-import com.jzh.locoview.feature.room.JoinPasswordDialog
-import com.jzh.locoview.feature.room.rememberJoinPasswordState
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
-import com.jzh.locoview.feature.room.MemberListSheet
-import com.jzh.locoview.feature.room.InviteMemberSheet
-import com.jzh.locoview.feature.room.RoomAddress
-import com.jzh.locoview.feature.room.RoomWaitingScreen
-import com.jzh.locoview.feature.settings.SettingsScreen
-import com.jzh.locoview.feature.room.rememberCreateRoomFormState
-import com.jzh.locoview.feature.room.rememberJoinByIpState
-import com.jzh.locoview.media.renderer.AspectRatioMode
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jzh.locoview.core.model.UserId
+import com.jzh.locoview.core.network.LanAddress
+import com.jzh.locoview.media.capture.ScreenCaptureController
 import com.jzh.locoview.service.ScreenShareService
-import com.jzh.locoview.sync.multidevice.SyncMode
-import com.jzh.locoview.core.design.LoCoViewTheme
+import com.jzh.locoview.ui.QrPayload
+import com.jzh.locoview.ui.SessionViewModel
+import com.jzh.locoview.ui.UiEvent
+import com.jzh.locoview.ui.screens.CreateRoomSheet
+import com.jzh.locoview.ui.screens.DanmakuSettingsSheet
+import com.jzh.locoview.ui.screens.DiagnosticsScreen
+import com.jzh.locoview.ui.screens.HomeScreen
+import com.jzh.locoview.ui.screens.InviteSheet
+import com.jzh.locoview.ui.screens.JoinPasswordDialog
+import com.jzh.locoview.ui.screens.JoinSheet
+import com.jzh.locoview.ui.screens.PlayerScreen
+import com.jzh.locoview.ui.screens.ProfileEditorSheet
+import com.jzh.locoview.ui.screens.QrScannerScreen
+import com.jzh.locoview.ui.screens.QualityPickerSheet
+import com.jzh.locoview.ui.screens.RoomScreen
+import com.jzh.locoview.ui.screens.SettingsScreen
+import com.jzh.locoview.ui.theme.LoCoViewTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/**
- * 单一 Activity + 显式状态机（见 README「架构」）。
- *
- * 为什么不用 NavHost：当前只有 首页/房间/观影 三个页面级状态，
- * 且房间对象需要跨页面存活（旋转不重建）；显式状态机更直观、更好控制生命周期。
- */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            LoCoViewTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background,
-                ) { LoCoViewRoot() }
-            }
+            LoCoViewRoot()
         }
     }
 }
 
-private sealed interface Screen {
-    data object Home : Screen
-    data object InRoom : Screen
-    data object Watching : Screen
-}
+private enum class Route { HOME, ROOM, PLAYER, SETTINGS, DIAGNOSTICS, SCANNER }
 
 @Composable
-private fun LoCoViewRoot() {
+private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     val context = LocalContext.current
-    val app = remember { context.applicationContext as LoCoViewApp }
-    val container = remember { AppContainer(app) }
+    val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
 
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-    var profile by remember { mutableStateOf<UserProfile?>(null) }
-    var controller by remember { mutableStateOf<RoomController?>(null) }
+    val profile by viewModel.profile.collectAsState()
+    val prefs by viewModel.prefs.collectAsState()
+    val ui by viewModel.room.collectAsState()
+    val pendingJoin by viewModel.pendingJoin.collectAsState()
+    val rooms by viewModel.nearbyRooms.collectAsState()
+    val scanStatus by viewModel.scanStatus.collectAsState()
 
-    var showProfileEditor by remember { mutableStateOf(false) }
-    var recentAvatars by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showCreateRoom by remember { mutableStateOf(false) }
-    var showJoinByIp by remember { mutableStateOf(false) }
-    var showMemberList by remember { mutableStateOf(false) }
-    var showInvite by remember { mutableStateOf(false) }
-    var messageMode by remember { mutableStateOf(MessageDisplayMode.LIVE) }
-    var danmakuSettings by remember { mutableStateOf(DanmakuSettings()) }
-    var aspectMode by remember { mutableStateOf(AspectRatioMode.DEFAULT) }
-    var syncMode by remember { mutableStateOf(SyncMode.DEFAULT) }
-    var volume by remember { mutableStateOf(1f) }
-    var muted by remember { mutableStateOf(false) }
-    var isFullscreen by remember { mutableStateOf(false) }
-    var mediaSession by remember { mutableStateOf<MediaSession?>(null) }
-    var joinError by remember { mutableStateOf<String?>(null) }
-    // 需要密码才能加入的房间（密码对话框）
-    var pendingPasswordRoom by remember { mutableStateOf<RoomSummary?>(null) }
-    var showDiagnostics by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
+    var routeName by rememberSaveable { mutableStateOf(Route.HOME.name) }
+    val route = runCatching { Route.valueOf(routeName) }.getOrDefault(Route.HOME)
+    fun go(target: Route) { routeName = target.name }
 
-    // 首启动：生成/读取本地身份（无注册），并开始局域网发现
-    LaunchedEffect(Unit) {
-        profile = app.userStore.ensureProfile()
-        container.scanner.start()
-        runCatching { app.userStore.displayMode.first() }.getOrNull()?.let { messageMode = it }
-        runCatching { app.userStore.danmaku.first() }.getOrNull()?.let { danmakuSettings = it }
-        runCatching { app.userStore.recentAvatars.first() }.getOrNull()?.let { recentAvatars = it }
-    }
+    var showCreate by rememberSaveable { mutableStateOf(false) }
+    var showJoin by rememberSaveable { mutableStateOf(false) }
+    var showProfile by rememberSaveable { mutableStateOf(false) }
+    var showInvite by rememberSaveable { mutableStateOf(false) }
+    var showQuality by rememberSaveable { mutableStateOf(false) }
+    var showDanmakuSettings by rememberSaveable { mutableStateOf(false) }
+    var diagnosticsReturn by rememberSaveable { mutableStateOf(Route.ROOM.name) }
 
-    val rooms by container.scanner.rooms.collectAsState()
-    val scanStatus by container.scanner.status.collectAsState()
-
-    val roomState by (controller?.room ?: kotlinx.coroutines.flow.MutableStateFlow(null))
-        .collectAsState()
-    val chatMessages by (controller?.chat ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()))
-        .collectAsState()
-    val reconnecting by (controller?.reconnecting ?: kotlinx.coroutines.flow.MutableStateFlow(false))
-        .collectAsState()
-    val createdRoom by (controller?.createdRoom ?: kotlinx.coroutines.flow.MutableStateFlow(null))
-        .collectAsState()
-    val shareInfo by (controller?.shareInfo ?: kotlinx.coroutines.flow.MutableStateFlow(null))
-        .collectAsState()
-    val browserMode by (controller?.browserMode ?: kotlinx.coroutines.flow.MutableStateFlow(null))
-        .collectAsState()
-
-    // 屏幕录制授权 → 启动前台服务 → 开始采集
-    val captureLauncher = rememberLauncherForActivityResult(
+    // ---------- 投屏授权链路 ----------
+    val shareLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val data = result.data
-        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
-            // 顺序不能反：先起前台服务（mediaProjection 类型），再 getMediaProjection
-            ScreenShareService.start(context, "1080P60")
-            controller?.startSharing(
-                resultCode = result.resultCode,
-                data = data,
-                config = SourceConfig(
-                    targetWidth = 1920,
-                    targetHeight = 1080,
-                    // 浏览器模式强制 H.264（MSE 基本不支持 H.265），
-                    // 所以共享时统一用 H.264，避免"开了浏览器模式却黑屏"。
-                    codec = com.jzh.locoview.core.model.VideoCodecPreference.H264,
-                    videoBitrateBps = 16_000_000,
-                    captureAudio = true,
-                ),
-                // 默认同时开启浏览器模式：局域网里没装 App 的人也能直接看
-                enableBrowserMode = true,
-            )
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            scope.launch {
+                ScreenShareService.start(context, prefs.qualityPreset.label)
+                // Android 14+ 要求前台服务真正 startForeground 之后才能取 MediaProjection。
+                withTimeoutOrNull(3_000) { ScreenShareService.foreground.first { it } }
+                viewModel.startSharing(result.resultCode, data)
+            }
+        } else {
+            scope.launch { snackbar.showSnackbar("已取消投屏授权") }
+        }
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        shareLauncher.launch(ScreenCaptureController(context).createCaptureIntent())
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    fun beginShare() {
+        if (ui.room == null) return
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (prefs.captureAudio && !hasAudio) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            shareLauncher.launch(ScreenCaptureController(context).createCaptureIntent())
         }
     }
 
-    // 录音权限：内部音频采集需要。拒绝也不阻断（只是没有声音）。
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { /* granted 与否都继续：视频共享优先，音频缺失会在共享状态里显示 */ }
-
-    fun createController(p: UserProfile): RoomController =
-        RoomController(container, p).also { controller = it }
-
-    when (val s = screen) {
-        Screen.Home -> {
-            val p = profile
-            if (p == null) {
-                androidx.compose.material3.CircularProgressIndicator()
-            } else {
-                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
-                HomeScreen(
-                    profileEmoji = p.avatar,
-                    profileNickname = p.nickname,
-                    lanName = if (scanStatus.running) "局域网" else null,
-                    scanning = scanStatus.running && rooms.isEmpty(),
-                    scanFailed = scanStatus.lastError != null,
-                    rooms = rooms,
-                    onCreateRoom = {
-                        joinError = null
-                        showCreateRoom = true
-                    },
-                    onJoinRoom = { room: RoomSummary ->
-                        if (room.hasPassword) {
-                            // 密码房间：先弹密码框，不猜密码
-                            pendingPasswordRoom = room
-                        } else {
-                            val c = createController(p)
-                            scope.launch {
-                                val outcome = c.joinRoom(
-                                    host = room.hostAddress,
-                                    port = room.controlPort,
-                                    password = null,
-                                )
-                                when (outcome) {
-                                    is JoinOutcome.Success -> {
-                                        container.scanner.stop()
-                                        screen = Screen.InRoom
-                                    }
-                                    JoinOutcome.WrongPassword -> joinError = "房间密码错误"
-                                    JoinOutcome.RoomFull -> joinError = "房间人数已满"
-                                    JoinOutcome.RoomClosed -> joinError = "房间已关闭"
-                                    JoinOutcome.Rejected -> joinError = "房主拒绝了你的加入"
-                                    is JoinOutcome.Failed -> joinError = outcome.reason
-                                }
-                            }
-                        }
-                    },
-                    onOpenProfile = { showProfileEditor = true },
-                    onScanQr = { joinError = "二维码加入还在开发中，请用「输入 IP 加入」或从列表选择" },
-                    onJoinByIp = { showJoinByIp = true },
-                    onRefresh = {
-                        container.scanner.stop()
-                        container.scanner.start()
-                    },
-                    onOpenSettings = { showSettings = true },
-                    browserModeUrl = browserMode?.takeIf { it.enabled }?.url,
-                    onOpenBrowserMode = {
-                        val url = browserMode?.url ?: return@HomeScreen
-                        joinError = "浏览器打开：$url（用同一局域网内的设备访问）"
-                    },
-                )
-                // 错误提示：底部浮动横幅，可关闭。
-                // 为什么不占满屏：首页的主内容是房间列表，一条错误不该把它挤掉；
-                // 也不用 Toast（无法复制/无法停留，且与 Compose 状态不同步）。
-                joinError?.let { err ->
-                    androidx.compose.material3.Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .align(androidx.compose.ui.Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 96.dp)
-                            .fillMaxWidth(),
-                    ) {
-                        androidx.compose.foundation.layout.Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            androidx.compose.material3.Text(
-                                text = err,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            androidx.compose.material3.TextButton(
-                                onClick = { joinError = null },
-                            ) {
-                                androidx.compose.material3.Text(
-                                    "知道了",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                )
-                            }
-                        }
-                    }
+    // ---------- 事件 ----------
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is UiEvent.Message -> snackbar.showSnackbar(event.text)
+                UiEvent.EnteredRoom -> {
+                    showCreate = false
+                    showJoin = false
+                    go(Route.ROOM)
                 }
+                UiEvent.LeftRoom -> {
+                    showInvite = false
+                    go(Route.HOME)
                 }
-            }
-
-            if (showProfileEditor && profile != null) {
-                val cur = profile!!
-                ProfileEditorSheet(
-                    initialNickname = cur.nickname,
-                    initialAvatar = cur.avatar,
-                    recentAvatars = recentAvatars,
-                    onDismiss = { showProfileEditor = false },
-                    onSave = { nickname, avatar ->
-                        val updated = cur.copy(nickname = nickname, avatar = avatar)
-                        profile = updated
-                        showProfileEditor = false
-                        scope.launch { app.userStore.saveProfile(updated) }
-                    },
-                )
-            }
-
-            // 密码房间加入
-            val pwRoom = pendingPasswordRoom
-            if (pwRoom != null && profile != null) {
-                val p = profile!!
-                val pwState = rememberJoinPasswordState(pwRoom.name)
-                JoinPasswordDialog(
-                    state = pwState,
-                    onJoin = { pw ->
-                        pwState.connecting = true
-                        pwState.errorMessage = null
-                        val c = createController(p)
-                        scope.launch {
-                            val outcome = c.joinRoom(pwRoom.hostAddress, pwRoom.controlPort, pw)
-                            pwState.connecting = false
-                            when (outcome) {
-                                is JoinOutcome.Success -> {
-                                    pendingPasswordRoom = null
-                                    container.scanner.stop()
-                                    screen = Screen.InRoom
-                                }
-                                JoinOutcome.WrongPassword -> pwState.errorMessage = "密码错误，请重试"
-                                JoinOutcome.RoomFull -> pwState.errorMessage = "房间人数已满"
-                                JoinOutcome.RoomClosed -> pwState.errorMessage = "房间已关闭"
-                                JoinOutcome.Rejected -> pwState.errorMessage = "房主拒绝了你的加入"
-                                is JoinOutcome.Failed -> pwState.errorMessage = outcome.reason
-                            }
-                        }
-                    },
-                    onDismiss = { pendingPasswordRoom = null },
-                )
-            }
-
-            // 设置页
-            if (showSettings && profile != null) {
-                val p = profile!!
-                SettingsScreen(
-                    nickname = p.nickname,
-                    avatar = p.avatar,
-                    displayModeLabel = when (messageMode) {
-                        MessageDisplayMode.LIVE -> "直播（左下角浮层）"
-                        MessageDisplayMode.DANMAKU -> "弹幕（右向左滚动）"
-                        MessageDisplayMode.OFF -> "纯净（不显示）"
-                    },
-                    defaultQualityLabel = "超清 1080P60",
-                    syncModeLabel = "${syncMode.labelZh}模式",
-                    versionName = "0.1.0-alpha.1",
-                    dynamicColor = false,
-                    onBack = { showSettings = false },
-                    onOpenProfile = {
-                        showSettings = false
-                        showProfileEditor = true
-                    },
-                    onOpenDisplayMode = {
-                        messageMode = when (messageMode) {
-                            MessageDisplayMode.LIVE -> MessageDisplayMode.DANMAKU
-                            MessageDisplayMode.DANMAKU -> MessageDisplayMode.OFF
-                            MessageDisplayMode.OFF -> MessageDisplayMode.LIVE
-                        }
-                        scope.launch { app.userStore.setDisplayMode(messageMode) }
-                    },
-                    onOpenDanmaku = { /* 弹幕详细设置待接 */ },
-                    onOpenDefaultQuality = { /* 画质选择待接 */ },
-                    onOpenSyncMode = {
-                        syncMode = when (syncMode) {
-                            SyncMode.REALTIME -> SyncMode.SYNC
-                            SyncMode.SYNC -> SyncMode.STABLE
-                            SyncMode.STABLE -> SyncMode.REALTIME
-                        }
-                        scope.launch { app.userStore.setSyncMode(syncMode.name) }
-                    },
-                    onOpenAdvancedMedia = { /* 高级媒体设置待接 */ },
-                    onOpenDiagnostics = {
-                        showSettings = false
-                        showDiagnostics = true
-                    },
-                    onOpenLicenses = { joinError = "许可证全文见仓库 THIRD_PARTY_NOTICES.md" },
-                    onOpenGitHub = { joinError = "GitHub: github.com/youyoudezhuzhu/LoCoView" },
-                    onToggleDynamicColor = { /* 动态取色待接 */ },
-                )
-            }
-
-            // 诊断面板
-            if (showDiagnostics) {
-                val metrics = mediaSession?.selfMetrics
-                val rows = buildList {
-                    if (metrics != null) {
-                        metrics.snapshot().forEach { m ->
-                            add(
-                                com.jzh.locoview.feature.settings.DiagnosticRow(
-                                    name = m.name,
-                                    value = when {
-                                        m.unit.isEmpty() -> String.format("%.0f", m.value)
-                                        else -> String.format("%.2f %s", m.value, m.unit)
-                                    },
-                                    // SyncMetrics.Kind 与 DiagnosticsCollector.MetricKind 是两个
-                                    // 独立枚举（一个有 SIMULATED 一个有 CONFIGURED 等差异），
-                                    // 这里按名字映射而不是直接比较。
-                                    kind = when (m.kind.name) {
-                                        "MEASURED" -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.MEASURED
-                                        "ESTIMATED" -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.ESTIMATED
-                                        "CONFIGURED" -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.CONFIGURED
-                                        else -> com.jzh.locoview.feature.settings.DiagnosticRow.Kind.SIMULATED
-                                    },
-                                )
-                            )
-                        }
-                    }
+                UiEvent.RoomClosed -> {
+                    showInvite = false
+                    go(Route.HOME)
+                    snackbar.showSnackbar("房间已关闭")
                 }
-                val counters = listOf(
-                    "视频帧" to (metrics?.framesRendered ?: 0L).toString(),
-                    "丢帧" to (metrics?.framesDropped ?: 0L).toString(),
-                    "重锚" to (metrics?.resyncCount ?: 0L).toString(),
-                    "音频缓冲" to String.format("%.0f ms", metrics?.audioBufferMs ?: 0.0),
-                )
-                com.jzh.locoview.feature.settings.DiagnosticsScreen(
-                    rows = rows,
-                    counters = counters,
-                    verdict = if (metrics == null) {
-                        "尚未接收媒体：进入房间并开始观看后会出现指标。"
-                    } else if (metrics.clockTrusted) {
-                        "时钟已同步（RTT ${String.format("%.1f", metrics.clockRttNanos / 1e6)}ms），多端同步按房间时间轴调度。"
-                    } else {
-                        "时钟尚未可信（采样不足或 RTT 过大），当前退化为本地播放，多端可能不同步。"
-                    },
-                    onBack = { showDiagnostics = false },
-                    onExport = {
-                        val report = app.diagnostics.exportReport(
-                            mapOf(
-                                "version" to "0.1.0-alpha.1",
-                                "mode" to syncMode.name,
-                            )
-                        )
-                        joinError = "诊断报告已生成（${report.length} 字符），导出到文件待实现"
-                    },
-                )
-            }
-
-            if (showCreateRoom && profile != null) {
-                val p = profile!!
-                val formState = rememberCreateRoomFormState(defaultName = "${p.nickname} 的放映厅")
-                CreateRoomSheet(
-                    state = formState,
-                    onDismiss = { showCreateRoom = false },
-                    onCreate = { name, password, maxMembers ->
-                        formState.creating = true
-                        formState.errorMessage = null
-                        val c = createController(p)
-                        scope.launch {
-                            val r = c.createRoom(name, password, maxMembers)
-                            formState.creating = false
-                            if (r.isSuccess) {
-                                showCreateRoom = false
-                                container.scanner.stop()
-                                screen = Screen.InRoom
-                            } else {
-                                formState.errorMessage = r.exceptionOrNull()?.message ?: "创建失败"
-                            }
-                        }
-                    },
-                )
-            }
-
-            if (showJoinByIp) {
-                val ipState = rememberJoinByIpState()
-                JoinByIpDialog(
-                    state = ipState,
-                    recentAddresses = emptyList(),
-                    onConnect = { addr: RoomAddress ->
-                        val p = profile ?: return@JoinByIpDialog
-                        ipState.connecting = true
-                        ipState.errorMessage = null
-                        val c = createController(p)
-                        scope.launch {
-                            val outcome = c.joinRoom(addr.host, addr.port, null)
-                            ipState.connecting = false
-                            when (outcome) {
-                                is JoinOutcome.Success -> {
-                                    showJoinByIp = false
-                                    container.scanner.stop()
-                                    screen = Screen.InRoom
-                                }
-                                JoinOutcome.WrongPassword -> ipState.errorMessage = "房间密码错误"
-                                JoinOutcome.RoomFull -> ipState.errorMessage = "房间人数已满"
-                                JoinOutcome.RoomClosed -> ipState.errorMessage = "房间已关闭"
-                                JoinOutcome.Rejected -> ipState.errorMessage = "房主拒绝了你的加入"
-                                is JoinOutcome.Failed -> ipState.errorMessage = outcome.reason
-                            }
-                        }
-                    },
-                    onDismiss = { showJoinByIp = false },
-                )
-            }
-        }
-
-        Screen.InRoom -> {
-            val room = roomState
-            val c = controller
-            if (room == null || c == null) {
-                // 房间对象丢失（例如被关房）：回首页，避免卡在空白页
-                LaunchedEffect(Unit) { screen = Screen.Home }
-            } else {
-                RoomWaitingScreen(
-                    room = room,
-                    chatMessages = chatMessages,
-                    selfId = c.selfId,
-                    reconnecting = reconnecting,
-                    onCopyRoomId = { /* 复制由 InviteMemberSheet 内部处理 */ },
-                    onRequestShare = { c.requestShare() },
-                    onRespondShareRequest = { accept ->
-                        room.pendingShareRequest?.let { c.respondShare(it, accept) }
-                    },
-                    onStartSharing = {
-                        // 先确保录音权限（内部音频需要），再请求屏幕录制
-                        val hasAudio = ContextCompat.checkSelfPermission(
-                            context, Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (!hasAudio) {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                        captureLauncher.launch(
-                            com.jzh.locoview.media.capture.ScreenCaptureController(context)
-                                .createCaptureIntent()
-                        )
-                    },
-                    onStopSharing = { c.stopSharing() },
-                    onStartWatching = {
-                        val sharing = room.summary.sharing
-                        if (sharing.active) {
-                            val session = MediaSession(
-                                scope = kotlinx.coroutines.CoroutineScope(
-                                    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
-                                ),
-                                clock = container.clock,
-                                diagnostics = container.diagnostics,
-                                profile = com.jzh.locoview.sync.multidevice.SyncProfile.of(syncMode),
-                                onNeedKeyFrame = { c.requestKeyFrame() },
-                            )
-                            // 用共享者上报的 mediaPort（不是房主的），并用票据订阅
-                            val shareHost = room.summary.hostAddress
-                            session.onError = { msg -> joinError = msg }
-                            session.start(
-                                port = sharing.mediaPort,
-                                sharing = sharing,
-                                clockSync = c.clockSyncForViewer(),
-                                host = shareHost,
-                                ticket = c.currentTicket(),
-                                userId = c.selfId.value,
-                            )
-                            mediaSession = session
-                        }
-                        screen = Screen.Watching
-                    },
-                    onSendChat = { text -> c.sendChat(text) },
-                    onOpenInvite = { showInvite = true },
-                    onOpenManage = { showMemberList = true },
-                    onLeave = {
-                        c.leave()
-                        screen = Screen.Home
-                        container.scanner.start()
-                    },
-                )
-
-                if (showMemberList) {
-                    MemberListSheet(
-                        members = room.members,
-                        maxMembers = room.summary.maxMembers,
-                        selfId = c.selfId,
-                        isHost = c.isSelfHost(),
-                        onKick = { member -> c.kick(member.userId) },
-                        onCloseRoom = {
-                            c.closeRoom()
-                            showMemberList = false
-                            screen = Screen.Home
-                            container.scanner.start()
-                        },
-                        onDismiss = { showMemberList = false },
-                    )
-                }
-                if (showInvite) {
-                    val addr = createdRoom?.let {
-                        com.jzh.locoview.core.network.LanAddress.formatHostPort(
-                            it.hostAddress, it.controlPort
-                        )
-                    }
-                    InviteMemberSheet(
-                        roomId = room.summary.roomId,
-                        addressText = addr,
-                        onCopyRoomId = { /* 内部处理 */ },
-                        onCopyAddress = { /* 内部处理 */ },
-                        onDismiss = { showInvite = false },
-                        browserModeUrl = browserMode?.takeIf { it.enabled }?.url,
-                        onCopyBrowserUrl = { /* 内部处理 */ },
-                    )
+                is UiEvent.NeedsPassword -> {
+                    showJoin = false
                 }
             }
         }
+    }
 
-        Screen.Watching -> {
-            val room = roomState
-            val sharing = room?.summary?.sharing
-            val session = mediaSession
-            PlayerScreen(
-                roomName = room?.summary?.name ?: "观影",
-                onlineCount = room?.members?.size ?: 0,
-                qualityLabel = sharing?.qualityLabel ?: "准备中",
-                streamActive = sharing?.active == true,
-                messages = chatMessages,
-                selfId = controller?.selfId,
-                messageMode = messageMode,
-                onMessageModeChange = { mode ->
-                    messageMode = mode
-                    scope.launch { app.userStore.setDisplayMode(mode) }
-                },
-                danmakuSettings = danmakuSettings,
-                volume = volume,
-                muted = muted,
-                onVolumeChange = {
-                    volume = it
-                    session?.setVolume(it)
-                },
-                onToggleMute = {
-                    muted = !muted
-                    session?.setMuted(muted)
-                },
-                aspectRatioMode = aspectMode,
-                onAspectRatioModeChange = { aspectMode = it },
-                isFullscreen = isFullscreen,
-                onToggleFullscreen = { isFullscreen = !isFullscreen },
-                syncMode = syncMode,
-                onSyncModeChange = { syncMode = it },
-                onOpenMembers = { showMemberList = true },
-                onExit = {
-                    session?.stop()
-                    mediaSession = null
-                    screen = Screen.InRoom
-                },
-                onSendMessage = { text -> controller?.sendChat(text) },
-                onSurfaceAvailable = { surface ->
-                    if (surface != null) session?.attachSurface(surface)
-                },
-                videoWidth = (shareInfo?.width ?: sharing?.captureWidth ?: 0),
-                videoHeight = (shareInfo?.height ?: sharing?.captureHeight ?: 0),
+    // 房间丢失时回到首页，避免停在空白页。
+    LaunchedEffect(ui.room, route) {
+        if (ui.room == null && (route == Route.ROOM || route == Route.PLAYER)) {
+            go(Route.HOME)
+        }
+    }
+
+    // 进入房间时请求通知权限（共享前台服务需要可见通知）。
+    LaunchedEffect(route) {
+        if (route == Route.ROOM && Build.VERSION.SDK_INT >= 33) {
+            val granted = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // 观看时横屏 + 沉浸；离开后恢复。
+    DisposableEffect(route, activity) {
+        val act = activity
+        if (act != null) {
+            val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+            if (route == Route.PLAYER) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose { }
+    }
+
+    BackHandler(enabled = route == Route.SETTINGS || route == Route.DIAGNOSTICS || route == Route.SCANNER) {
+        when (route) {
+            Route.SETTINGS -> go(Route.HOME)
+            Route.DIAGNOSTICS -> go(if (ui.room != null) Route.ROOM else Route.HOME)
+            Route.SCANNER -> go(Route.HOME)
+            else -> Unit
+        }
+    }
+
+    fun exportDiagnostics(report: String) {
+        runCatching {
+            val dir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val file = File(dir, "locoview-diagnostics-$stamp.txt")
+            file.writeText(report)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "LoCoView 诊断报告")
+                // 接收方（含系统分享面板）需要经 ClipData 拿到临时读取授权。
+                clipData = ClipData.newUri(context.contentResolver, "LoCoView 诊断报告", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(send, "导出诊断报告")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             )
+        }.onFailure {
+            scope.launch { snackbar.showSnackbar("导出失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    fun copyDiagnostics(report: String) {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("LoCoView 诊断报告", report))
+        scope.launch { snackbar.showSnackbar("诊断报告已复制") }
+    }
+
+    LoCoViewTheme(themeMode = prefs.themeMode) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                Crossfade(targetState = route, label = "route") { current ->
+                    when (current) {
+                        Route.HOME -> {
+                            val p = profile
+                            if (p == null) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else {
+                                HomeScreen(
+                                    profile = p,
+                                    nearbyRooms = rooms,
+                                    scan = scanStatus,
+                                    onOpenProfile = { showProfile = true },
+                                    onOpenSettings = { go(Route.SETTINGS) },
+                                    onCreateRoom = { showCreate = true },
+                                    onJoinRoom = { viewModel.join(it) },
+                                    onScanQr = { go(Route.SCANNER) },
+                                    onManualJoin = { showJoin = true },
+                                    onRefresh = { viewModel.rescan() },
+                                )
+                            }
+                        }
+
+                        Route.ROOM -> RoomScreen(
+                            state = ui,
+                            selfId = viewModel.selfId,
+                            onLeave = viewModel::leaveRoom,
+                            onInvite = { showInvite = true },
+                            onStartShare = ::beginShare,
+                            onStopShare = viewModel::stopSharing,
+                            onRequestShare = viewModel::requestShare,
+                            onRespondShare = { id, accept -> viewModel.respondShare(id, accept) },
+                            onEnterWatch = {
+                                viewModel.startWatching()
+                                go(Route.PLAYER)
+                            },
+                            onSendChat = viewModel::sendChat,
+                            onKick = { id -> viewModel.roomController()?.kick(UserId(id)) },
+                            onOpenDiagnostics = {
+                                diagnosticsReturn = Route.ROOM.name
+                                go(Route.DIAGNOSTICS)
+                            },
+                            onCloseRoom = viewModel::closeRoom,
+                        )
+
+                        Route.PLAYER -> PlayerScreen(
+                            state = ui,
+                            prefs = prefs,
+                            selfId = viewModel.selfId,
+                            metricsProvider = { viewModel.mediaMetrics() },
+                            onStop = {
+                                viewModel.stopWatching()
+                                go(Route.ROOM)
+                            },
+                            onAttachSurface = viewModel::attachSurface,
+                            onSetVolume = viewModel::setVolume,
+                            onSetMuted = viewModel::setMuted,
+                            onSetDisplayMode = viewModel::setDisplayMode,
+                            onSendChat = viewModel::sendChat,
+                            onOpenDiagnostics = {
+                                diagnosticsReturn = Route.ROOM.name
+                                viewModel.stopWatching()
+                                go(Route.DIAGNOSTICS)
+                            },
+                        )
+
+                        Route.SETTINGS -> SettingsScreen(
+                            profile = profile,
+                            prefs = prefs,
+                            addressLabel = viewModel.localAddressLabel(),
+                            version = viewModel.appVersion(),
+                            onBack = { go(Route.HOME) },
+                            onEditProfile = { showProfile = true },
+                            onOpenDiagnostics = {
+                                diagnosticsReturn = Route.HOME.name
+                                go(Route.DIAGNOSTICS)
+                            },
+                            onOpenQuality = { showQuality = true },
+                            onOpenDanmaku = { showDanmakuSettings = true },
+                            onSetSyncMode = viewModel::setSyncMode,
+                            onSetTheme = viewModel::setThemeMode,
+                            onSetCaptureAudio = viewModel::setCaptureAudio,
+                            onSetCodec = viewModel::setVideoCodec,
+                            onSetDisplayMode = viewModel::setDisplayMode,
+                        )
+
+                        Route.DIAGNOSTICS -> {
+                            val room = ui.room
+                            val self = room?.members?.firstOrNull { it.userId.value == viewModel.selfId }
+                            val roleLabel = when (self?.role) {
+                                com.jzh.locoview.core.model.RoomRole.HOST -> "房主"
+                                com.jzh.locoview.core.model.RoomRole.SHARER -> "共享者"
+                                com.jzh.locoview.core.model.RoomRole.MEMBER -> "观众"
+                                null -> "未加入房间"
+                            }
+                            DiagnosticsScreen(
+                                roleLabel = roleLabel,
+                                sharingLabel = room?.summary?.sharing?.qualityLabel ?: "未共享",
+                                addressLabel = viewModel.localAddressLabel(),
+                                metricsProvider = { viewModel.mediaMetrics() },
+                                reportProvider = { viewModel.diagnosticsReport() },
+                                onBack = {
+                                    val back = runCatching { Route.valueOf(diagnosticsReturn) }
+                                        .getOrDefault(Route.HOME)
+                                    go(if (ui.room != null) back else Route.HOME)
+                                },
+                                onExport = ::exportDiagnostics,
+                                onCopy = ::copyDiagnostics,
+                            )
+                        }
+
+                        Route.SCANNER -> QrScannerScreen(
+                            onClose = { go(Route.HOME) },
+                            onDecoded = { raw ->
+                                viewModel.joinFromQr(raw)
+                                go(Route.HOME)
+                            },
+                        )
+                    }
+                }
+
+                SnackbarHost(
+                    hostState = snackbar,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                )
+
+                // ---------- 弹层 ----------
+
+    if (showProfile) {
+        ProfileEditorSheet(
+            nickname = profile?.nickname.orEmpty(),
+            avatar = profile?.avatar.orEmpty(),
+            onDismiss = { showProfile = false },
+            onSave = { name, avatar ->
+                viewModel.updateProfile(name, avatar)
+                showProfile = false
+            },
+        )
+    }
+
+    if (showCreate) {
+        CreateRoomSheet(
+            defaultName = "今晚放映室",
+            busy = ui.busy,
+            error = null,
+            onDismiss = { showCreate = false },
+            onCreate = { name, password, maxMembers ->
+                viewModel.createRoom(name, password, maxMembers)
+            },
+        )
+    }
+
+    if (showJoin) {
+        JoinSheet(
+            busy = ui.busy,
+            onDismiss = { showJoin = false },
+            onJoin = { host, port -> viewModel.join(host, port) },
+            onScanQr = {
+                showJoin = false
+                go(Route.SCANNER)
+            },
+        )
+    }
+
+    pendingJoin?.let { pending ->
+        var password by remember(pending.host, pending.port, pending.error) { mutableStateOf("") }
+        JoinPasswordDialog(
+            roomName = pending.name,
+            password = password,
+            busy = ui.busy,
+            error = pending.error,
+            onPasswordChange = { password = it },
+            onConfirm = { viewModel.submitJoinPassword(password) },
+            onDismiss = { viewModel.dismissJoinPassword() },
+        )
+    }
+
+    if (showInvite) {
+        val summary = ui.room?.summary
+        val host = summary?.hostAddress?.trim().orEmpty()
+        val address = if (summary != null && host.isNotBlank()) {
+            LanAddress.formatHostPort(host, summary.controlPort)
+        } else {
+            "地址暂不可用"
+        }
+        InviteSheet(
+            roomName = summary?.name ?: "放映室",
+            address = address,
+            qrPayload = if (summary != null && host.isNotBlank()) {
+                runCatching { QrPayload.encode(summary) }.getOrNull()
+            } else null,
+            hasPassword = summary?.hasPassword == true,
+            onDismiss = { showInvite = false },
+        )
+    }
+
+    if (showQuality) {
+        QualityPickerSheet(
+            selected = prefs.qualityPreset,
+            onDismiss = { showQuality = false },
+            onSelect = {
+                viewModel.setQuality(it)
+                showQuality = false
+            },
+        )
+    }
+
+    if (showDanmakuSettings) {
+        DanmakuSettingsSheet(
+            initial = prefs.danmaku,
+            onDismiss = { showDanmakuSettings = false },
+            onSave = {
+                viewModel.setDanmaku(it)
+                showDanmakuSettings = false
+            },
+        )
+    }
+            }
         }
     }
 }

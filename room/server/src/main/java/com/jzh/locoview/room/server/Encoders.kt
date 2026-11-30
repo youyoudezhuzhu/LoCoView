@@ -47,6 +47,7 @@ fun encodeSharing(s: SharingState): JsonObject = buildJsonObject {
     put("hasAudio", JsonPrimitive(s.hasAudio))
     put("sampleRate", JsonPrimitive(s.audioSampleRate))
     put("channels", JsonPrimitive(s.audioChannels))
+    put("sharerAddress", JsonPrimitive(s.sharerAddress))
     put("startedAtMs", JsonPrimitive(s.startedAtMs))
     put("mediaPort", JsonPrimitive(s.mediaPort))
 }
@@ -70,6 +71,7 @@ fun encodeRoomState(st: RoomState): JsonObject = buildJsonObject {
     st.pendingShareRequest?.let { put("pendingShareRequest", JsonPrimitive(it.value)) }
     put("createdAtMs", JsonPrimitive(st.createdAtMs))
     put("revision", JsonPrimitive(st.revision))
+    put("mediaToken", JsonPrimitive(st.mediaToken))
 }
 
 fun decodeMembers(arr: JsonArray): List<Member> = arr.mapNotNull { el ->

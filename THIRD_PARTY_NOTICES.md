@@ -22,7 +22,9 @@ LoCoView 以 **Apache-2.0** 发布。本项目**没有复制**下列项目的源
 | 组件 | 许可证 |
 |---|---|
 | AndroidX（Core / Lifecycle / Compose / Navigation / DataStore） | Apache-2.0 |
-| Jetpack Compose（含 Material 3） | Apache-2.0 |
+| Jetpack Compose（含 Material 3 与 Material Icons Extended） | Apache-2.0 |
+| CameraX（扫码预览与图像分析） | Apache-2.0 |
+| ZXing Core（二维码生成与识别） | Apache-2.0 |
 | Kotlin / kotlinx.coroutines / kotlinx.serialization | Apache-2.0 |
 | Android SDK / NDK 运行时 | 见 Android SDK 许可 |
 

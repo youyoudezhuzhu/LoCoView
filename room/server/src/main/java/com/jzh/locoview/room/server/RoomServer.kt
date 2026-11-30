@@ -74,6 +74,11 @@ class RoomServer(
     private val gate: PasswordGate? = password?.let { PasswordGate.create(it) }
     private val roomId: String = randomRoomId()
     private val createdAtMs = clock.millis()
+
+    /** 仅下发给房间成员的媒体令牌（不进入 UDP 广播摘要）。 */
+    val mediaToken: String = java.security.SecureRandom()
+        .let { r -> ByteArray(18).also { r.nextBytes(it) } }
+        .joinToString("") { "%02x".format(it) }
     private val revision = AtomicLong(0)
 
     private val chatStore = ChatStore()
@@ -108,6 +113,7 @@ class RoomServer(
             ),
             createdAtMs = createdAtMs,
             revision = 0,
+            mediaToken = mediaToken,
         )
     )
     val state: StateFlow<RoomState> = _state.asStateFlow()
@@ -389,6 +395,7 @@ class RoomServer(
             hasAudio = (payload["hasAudio"] as? JsonPrimitive)?.content?.toBoolean() ?: false,
             audioSampleRate = (payload["sampleRate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             audioChannels = (payload["channels"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+            sharerAddress = (payload["sharerAddress"] as? JsonPrimitive)?.content.orEmpty(),
             startedAtMs = clock.millis(),
             mediaPort = (payload["mediaPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
         )
@@ -589,6 +596,7 @@ class RoomServer(
     fun hostSelfStartSharing(
         width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
+        sharerAddress: String = "",
     ) {
         updateState { st ->
             st.copy(
@@ -609,6 +617,7 @@ class RoomServer(
                         hasAudio = hasAudio,
                         audioSampleRate = sampleRate,
                         audioChannels = channels,
+                        sharerAddress = sharerAddress,
                         startedAtMs = clock.millis(),
                         mediaPort = mediaPort,
                     )
@@ -628,6 +637,48 @@ class RoomServer(
                     if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
                 },
             )
+        }
+        broadcastRoomState()
+    }
+
+    /**
+     * 房主审批共享申请。
+     *
+     * 说明：房主就是服务端，没有 RoomClient 连接，因此不能走 `SHARE_RESPONSE`
+     * 线协议；这里直接改状态并广播。旧版 UI 误用 client 导致房主点"同意"无效。
+     */
+    fun hostRespondShare(applicantId: UserId, accept: Boolean) {
+        if (_state.value.pendingShareRequest != applicantId) return
+        if (accept && _state.value.summary.sharing.active) {
+            updateState { it.copy(pendingShareRequest = null) }
+            broadcastRoomState()
+            return
+        }
+        updateState { st ->
+            st.copy(
+                pendingShareRequest = null,
+                sharerId = if (accept) applicantId else null,
+                members = if (!accept) st.members else st.members.map {
+                    when (it.userId) {
+                        applicantId -> it.copy(role = RoomRole.SHARER)
+                        profile.id -> it.copy(role = RoomRole.HOST)
+                        else -> if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
+                    }
+                },
+            )
+        }
+        broadcastRoomState()
+    }
+
+    /** 房主更新自己的昵称/头像（房主没有客户端连接，不能走 PROFILE_UPDATE）。 */
+    fun hostUpdateProfile(nickname: String, avatar: String) {
+        val clean = UserProfile.sanitizeNickname(nickname) ?: return
+        val safeAvatar = avatar.trim().take(8)
+        if (safeAvatar.isEmpty()) return
+        updateState { st ->
+            st.copy(members = st.members.map {
+                if (it.userId == profile.id) it.copy(nickname = clean, avatar = safeAvatar) else it
+            })
         }
         broadcastRoomState()
     }

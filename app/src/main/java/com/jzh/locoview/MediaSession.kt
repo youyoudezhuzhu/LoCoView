@@ -64,6 +64,11 @@ class MediaSession(
     @Volatile private var videoHeight = 0
     @Volatile private var videoMime = "video/avc"
     @Volatile private var waitingForKeyFrame = true
+    /** 编码器下发的 SPS/PPS/VPS（Annex-B），用于正确配置解码器。 */
+    @Volatile private var csd: List<ByteArray> = emptyList()
+    /** 第一帧音频的本地到达时刻；音频媒体时间 0 对应这里。 */
+    @Volatile private var audioAnchorLocalNs = 0L
+    @Volatile private var audioAnchorMediaNs = 0L
 
     private val audioFramesWritten = AtomicLong(0)
     private var renderLoopJob: Job? = null
@@ -182,13 +187,20 @@ class MediaSession(
         val h = videoHeight
         if (w <= 0 || h <= 0) return
         decoder?.release()
-        val dec = VideoDecoder { ptsUs ->
-            lastDecodedPtsNanos = ptsUs * 1_000
-            diagnostics.record(DiagnosticsCollector.Names.RENDER_FPS, 1.0)
-            metrics.framesRendered = metrics.framesRendered + 1
-        }
+        val dec = VideoDecoder(
+            onOutputAvailable = { ptsUs ->
+                lastDecodedPtsNanos = ptsUs * 1_000
+                diagnostics.record(DiagnosticsCollector.Names.RENDER_FPS, 1.0)
+                metrics.framesRendered = metrics.framesRendered + 1
+            },
+            onFrameDropped = {
+                metrics.framesDropped = metrics.framesDropped + 1
+                diagnostics.inc(DiagnosticsCollector.Names.DROPPED_FRAMES)
+            },
+        )
+        dec.renderAtProvider = ::renderTimestampFor
         try {
-            dec.configure(videoMime, w, h, csd = emptyList())
+            dec.configure(videoMime, w, h, csd = csd)
             decoder = dec
             waitingForKeyFrame = true
             onNeedKeyFrame()
@@ -207,6 +219,12 @@ class MediaSession(
         }
         val player = audio ?: return
         if (!player.isReady) return
+        if (audioAnchorLocalNs == 0L) {
+            // 音频主时钟的 0 点 = 第一帧音频到达本机的时刻。
+            // 视频帧的呈现时刻用同一个本地单调时钟表示，两者才能直接比较。
+            audioAnchorLocalNs = clock.nanos()
+            audioAnchorMediaNs = player.audioClock.mediaTimeNanos()
+        }
         val written = player.write(frame.payload, 0, frame.payload.size)
         if (written > 0) {
             audioFramesWritten.incrementAndGet()
@@ -216,55 +234,80 @@ class MediaSession(
     }
 
     private fun handleVideoFrame(frame: Reassembler.Frame) {
-        val dec = decoder
+        val rc = roomClock
+        val targetLocal = rc?.toLocalPresentationNanos(frame.captureNanos) ?: clock.nanos()
+
+        var dec = decoder
+        if (dec == null && videoWidth > 0 && videoHeight > 0 &&
+            VideoDecoder.SurfaceProvider.current() != null
+        ) {
+            initDecoder()
+            dec = decoder
+        }
         if (dec == null) {
-            // 尺寸未知但收到了首帧：从帧里估计不了尺寸（需解 SPS），
-            // 所以依赖房间状态里的 captureWidth/Height。若仍为 0，请求关键帧等下次。
             if (videoWidth <= 0) onNeedKeyFrame()
             return
         }
-        if (waitingForKeyFrame && !frame.keyFrame && !frame.config) {
-            // 解码器必须从 IDR 开始，非关键帧先丢
+
+        if (frame.config) {
+            val firstCsd = csd.isEmpty()
+            csd = listOf(frame.payload)
+            // 解码器若在拿到 SPS/PPS 之前就初始化了，且还没输出过画面，则用真实 CSD 重建。
+            if (firstCsd && metrics.framesRendered == 0L) {
+                initDecoder()
+                if (decoder !== dec) return
+            }
+            decoder?.submitFrame(frame.payload, targetLocal, keyFrame = true)
             return
         }
-        if (frame.config) {
-            dec.submitFrame(frame.payload, frame.captureNanos, keyFrame = true)
+
+        if (waitingForKeyFrame && !frame.keyFrame) {
+            // 解码器必须从 IDR 开始，非关键帧先丢。
             return
         }
         if (frame.keyFrame) waitingForKeyFrame = false
 
-        // 同步判断：目标呈现时刻 vs 音频时钟
-        val rc = roomClock
-        val sched = scheduler ?: return
-        val targetLocal = rc?.toLocalPresentationNanos(frame.captureNanos) ?: clock.nanos()
-        val audioNow = audio?.audioClock?.mediaTimeNanos() ?: 0L
-        val decision = if (audioNow > 0) {
-            sched.decide(frameMediaNs = targetLocal, audioMediaNs = clock.nanos())
-        } else {
-            // 无音频（用户关闭/采集失败）：视频自走，不做音画对齐
-            VideoScheduler.Result(VideoScheduler.Decision.RENDER_NOW, 0, 0, 0)
-        }
-        metrics.onAvSkew((targetLocal - clock.nanos()) / 1000)
-        when (decision.decision) {
+        // 所有编码帧都送入解码器（丢 P 帧会破坏参考链）；
+        // 真正的"等待/渲染/丢弃"在解码输出时按音频时钟决定。
+        dec.submitFrame(frame.payload, targetLocal, frame.keyFrame)
+    }
+
+    /**
+     * 解码输出 → 上屏时刻。
+     *
+     * 以音频主时钟为基准：
+     * - 视频早了 → 用带时间戳的 releaseOutputBuffer 排到未来；
+     * - 晚了但在一帧容差内 → 立即上屏；
+     * - 落后超过容差 → 丢帧，避免"越看越慢"；
+     * - 没有音频或时钟未校准 → 立即上屏，不做伪同步。
+     */
+    private fun renderTimestampFor(presentationTimeUs: Long): Long {
+        val targetLocalNs = presentationTimeUs * 1_000
+        val audioLocalNs = audioPresentationLocalNanos()
+        if (audioLocalNs <= 0L || roomClock?.isTrusted != true) return System.nanoTime()
+        val sched = scheduler ?: return System.nanoTime()
+        val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
+        metrics.onAvSkew((targetLocalNs - audioLocalNs) / 1000)
+        return when (decision.decision) {
             VideoScheduler.Decision.WAIT -> {
-                // 交给调度循环：这里直接送解码（解码本身有延迟），等 → 采用"提前送、按需渲染"
-                dec.submitFrame(frame.payload, frame.captureNanos, frame.keyFrame)
+                val aheadNs = targetLocalNs - audioLocalNs
+                // 映射异常（例如首次校准）时不要冻结画面。
+                if (aheadNs > 1_500_000_000L) System.nanoTime()
+                else System.nanoTime() + aheadNs.coerceAtMost(500_000_000L)
             }
-            VideoScheduler.Decision.RENDER_NOW -> {
-                dec.submitFrame(frame.payload, frame.captureNanos, frame.keyFrame)
-            }
-            VideoScheduler.Decision.DROP -> {
-                metrics.framesDropped = metrics.framesDropped + 1
-                diagnostics.inc(DiagnosticsCollector.Names.DROPPED_FRAMES)
-            }
-            VideoScheduler.Decision.RESYNC -> {
-                metrics.resyncCount = metrics.resyncCount + 1
-                diagnostics.inc(DiagnosticsCollector.Names.RESYNCS)
-                waitingForKeyFrame = true
-                dec.reset()
-                onNeedKeyFrame()
-            }
+            VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
+            VideoScheduler.Decision.DROP,
+            VideoScheduler.Decision.RESYNC -> VideoDecoder.DROP_FRAME
         }
+    }
+
+    /** 当前"能被听到"的音频对应的本地单调时刻；没有音频时返回 0。 */
+    private fun audioPresentationLocalNanos(): Long {
+        val player = audio ?: return 0L
+        if (audioAnchorLocalNs == 0L) return 0L
+        val mediaNs = player.audioClock.mediaTimeNanos()
+        if (mediaNs <= 0L) return 0L
+        return audioAnchorLocalNs + (mediaNs - audioAnchorMediaNs)
     }
 
     /** 请求关键帧：优先走订阅通道（UDP 直达共享者），不行再等房间侧。 */

@@ -338,6 +338,7 @@ class RoomClient(
     fun startSharing(
         width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
+        sharerAddress: String = "",
     ) = sendText(Msg.SHARE_START, buildJsonObject {
         put("width", JsonPrimitive(width))
         put("height", JsonPrimitive(height))
@@ -348,6 +349,7 @@ class RoomClient(
         put("sampleRate", JsonPrimitive(sampleRate))
         put("channels", JsonPrimitive(channels))
         put("mediaPort", JsonPrimitive(mediaPort))
+        put("sharerAddress", JsonPrimitive(sharerAddress))
     })
 
     fun stopSharing() = sendText(Msg.SHARE_STOP, buildJsonObject {})
@@ -412,6 +414,7 @@ class RoomClient(
             hasAudio = o.bool("hasAudio") ?: false,
             audioSampleRate = o.int("sampleRate") ?: 0,
             audioChannels = o.int("channels") ?: 0,
+            sharerAddress = o.str("sharerAddress") ?: "",
             startedAtMs = o.long("startedAtMs") ?: 0L,
             mediaPort = o.int("mediaPort") ?: 0,
         )
@@ -442,6 +445,7 @@ class RoomClient(
             pendingShareRequest = o.str("pendingShareRequest")?.let { UserId(it) },
             createdAtMs = o.long("createdAtMs") ?: 0L,
             revision = o.long("revision") ?: 0L,
+            mediaToken = o.str("mediaToken") ?: "",
         )
     }
 

@@ -70,6 +70,8 @@ data class SharingState(
     val hasAudio: Boolean = false,
     val audioSampleRate: Int = 0,
     val audioChannels: Int = 0,
+    /** 共享者在本局域网的地址（共享者可能不是房主，观看者必须直连它）。 */
+    val sharerAddress: String = "",
     /** 音频时间戳基准与视频是否同一单调时钟。 */
     val startedAtMs: Long = 0,
     /**
@@ -130,6 +132,11 @@ data class RoomState(
     val createdAtMs: Long = 0,
     /** 状态版本号，单调递增；客户端丢弃旧版本。 */
     val revision: Long = 0,
+    /**
+     * 房间媒体访问令牌（只随加入后的 RoomState 下发，绝不进入局域网广播）。
+     * 共享者用它在自己的媒体端口校验观看者，从而支持"共享者不是房主"。
+     */
+    val mediaToken: String = "",
 )
 
 /** 加入房间的结果。 */

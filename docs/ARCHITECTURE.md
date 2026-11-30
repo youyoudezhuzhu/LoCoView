@@ -7,10 +7,10 @@
 
 ```mermaid
 graph TD
-  app --> feature
-  feature --> room
-  feature --> media
-  feature --> sync
+  app --> room
+  app --> media
+  app --> sync
+  app --> core
   room --> core
   media --> core
   sync --> core
@@ -48,8 +48,13 @@ graph TD
 ## 2. 依赖方向（单向）
 
 ```
-feature:*  →  room:* / media:* / sync:*  →  core:*
+app  →  room:* / media:* / sync:*  →  core:*
 ```
+
+`app` 同时承担 UI 与装配：`MainActivity` 只做导航，`SessionViewModel` 持有会话状态，
+`RoomController` 把房间客户端、共享管线与媒体订阅接在一起。UI 代码全部在
+`app/src/main/java/com/jzh/locoview/ui/`，不单独拆 feature 模块——单人项目里这层拆分
+只会增加依赖配置成本。
 
 - `core:model` 不依赖任何其他业务模块（纯数据）。
 - `media:transport` 不依赖 `media:encoder`（只吃 `ByteArray` + 时间戳）。

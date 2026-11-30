@@ -124,8 +124,16 @@ object VideoEncoderConfig {
         setInteger(MediaFormat.KEY_FRAME_RATE, n.fps)
         // GOP 2s：观看者随机加入时需要尽快拿到关键帧（scrcpy 默认 10s 太长）
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-        setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0)
+        // CBR 不是所有编码器都支持；不支持的设备上强行设置会让 configure 直接抛异常。
+        val encoderInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .firstOrNull { it.name == n.encoderName }
+        val bitrateModeOk = runCatching {
+            encoderInfo?.getCapabilitiesForType(n.mime)?.encoderCapabilities
+                ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
+        }.getOrDefault(false)
+        if (bitrateModeOk) {
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+        }
         // 低延迟相关（设备不支持时会被忽略，不报错）
         if (n.supportsLatencyKey) {
             runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }

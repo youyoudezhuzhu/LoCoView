@@ -6,7 +6,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.jzh.locoview.LoCoViewApp
@@ -62,14 +61,13 @@ class ScreenShareService : Service() {
 
     private fun startAsForeground(quality: String, viewers: Int) {
         val notification = buildNotification(quality, viewers)
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        } else 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, type)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        // minSdk 29：始终可以显式声明 mediaProjection 前台服务类型。
+        startForeground(
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+        )
+        foreground.value = true
         L.i(TAG, "已进入前台（type=mediaProjection）")
     }
 
@@ -109,6 +107,7 @@ class ScreenShareService : Service() {
     }
 
     override fun onDestroy() {
+        foreground.value = false
         L.i(TAG, "前台服务销毁")
         super.onDestroy()
     }
@@ -122,14 +121,13 @@ class ScreenShareService : Service() {
         const val EXTRA_QUALITY = "quality"
         const val EXTRA_VIEWERS = "viewers"
 
+        /** 前台服务是否已真正 startForeground（MediaProjection 的前置条件）。 */
+        val foreground = kotlinx.coroutines.flow.MutableStateFlow(false)
+
         fun start(context: Context, quality: String = "1080P60") {
             val intent = Intent(context, ScreenShareService::class.java)
                 .putExtra(EXTRA_QUALITY, quality)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {

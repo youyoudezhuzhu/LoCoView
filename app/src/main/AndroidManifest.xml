@@ -15,7 +15,10 @@
     <!-- 前台媒体投影服务：Android 14+ 必需 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+    <!-- 扫码加入房间 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- 共享时保持屏幕常亮（可选但强烈建议） -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -59,8 +62,19 @@
         <service
             android:name=".service.ScreenShareService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection|microphone"
+            android:foregroundServiceType="mediaProjection"
             android:stopWithTask="false" />
+
+        <!-- 诊断报告导出：只暴露 cache/diagnostics 目录，读权限一次性授予 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 </manifest>

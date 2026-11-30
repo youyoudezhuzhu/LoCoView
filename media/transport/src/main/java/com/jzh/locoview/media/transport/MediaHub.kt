@@ -36,7 +36,7 @@ class MediaHub(
     private val scope: CoroutineScope,
     private val clock: MonotonicClock,
     private val port: Int,
-    private val validateTicket: (String) -> String?,
+    private val validateTicket: (String) -> Boolean,
     private val onNeedKeyFrame: () -> Unit,
 ) {
     private var socket: DatagramSocket? = null
@@ -98,14 +98,16 @@ class MediaHub(
         val ticketLen = bb.short.toInt() and 0xFFFF
         if (ticketLen <= 0 || 8 + ticketLen > len) return
         val ticket = String(buf, 8, ticketLen, Charsets.US_ASCII)
-        val userId = validateTicket(ticket)
-        if (userId == null) {
+        if (!validateTicket(ticket)) {
             L.d(TAG, "非法票据订阅请求 from ${pkt.address?.hostAddress}")
             return
         }
+        // 观看者身份用"源地址:源端口"而不是票据：同一房间的令牌对所有成员相同，
+        // 若用令牌做 key，多个观看者会被合并成一个人。
+        val viewerKey = "${pkt.address?.hostAddress}:${pkt.port}"
         when (type) {
-            TYPE_SUBSCRIBE -> subscribe(userId, pkt.address, pkt.port)
-            TYPE_UNSUBSCRIBE -> unsubscribe(userId)
+            TYPE_SUBSCRIBE -> subscribe(viewerKey, pkt.address, pkt.port)
+            TYPE_UNSUBSCRIBE -> unsubscribe(viewerKey)
             TYPE_KEYFRAME_REQUEST -> onNeedKeyFrame()
         }
     }

@@ -13,4 +13,5 @@ captures/
 *.jks
 keystore.properties
 dist/
+shots/
 !gradle/wrapper/gradle-wrapper.jar

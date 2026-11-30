@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!--
+        CameraX 把 ImageProxy.image 标记为实验性 API；扫码分析必须读取 YUV 平面。
+        这是本项目唯一使用该 API 的位置，显式在 lint 中接受，而不是把 opt-in
+        标记一路传播到所有调用方。
+    -->
+    <issue id="UnsafeOptInUsageError">
+        <option name="opt-in" value="androidx.camera.core.ExperimentalGetImage" />
+    </issue>
+</lint>

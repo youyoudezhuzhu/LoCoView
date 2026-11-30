@@ -22,6 +22,7 @@ import com.jzh.locoview.core.common.UserFacingException
  */
 class VideoDecoder(
     private val onOutputAvailable: (presentationTimeUs: Long) -> Unit,
+    private val onFrameDropped: () -> Unit = {},
 ) {
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
@@ -29,6 +30,18 @@ class VideoDecoder(
     private var height = 0
     private var decodedFrames = 0L
     private var errorCount = 0L
+
+    /**
+     * 渲染时刻决策器（System.nanoTime 基准）。
+     *
+     * - 返回正常时间戳：用 `releaseOutputBuffer(index, timestamp)` 让 SurfaceFlinger 定时呈现；
+     * - 返回 [DROP_FRAME]：丢弃该帧（已解码，但已经落后音频太多）；
+     * - 未设置：立即渲染。
+     *
+     * 这是真正实现"音频主时钟"的地方——之前的实现无论调度结果如何都立刻渲染，
+     * 等于三种同步模式没有任何区别。
+     */
+    var renderAtProvider: ((presentationTimeUs: Long) -> Long)? = null
 
     val isConfigured: Boolean get() = codec != null
 
@@ -76,9 +89,9 @@ class VideoDecoder(
 
     /**
      * 送入一帧 ES 数据（阻塞直到送入成功或超时）。
-     * @param captureNanos 采集时刻（纳秒），会转成 µs 作为 PTS
+     * @param presentationNanos 本地呈现时刻（纳秒），会转成 µs 作为 PTS
      */
-    fun submitFrame(data: ByteArray, captureNanos: Long, keyFrame: Boolean): Boolean {
+    fun submitFrame(data: ByteArray, presentationNanos: Long, keyFrame: Boolean): Boolean {
         val c = codec ?: return false
         val idx = try {
             c.dequeueInputBuffer(INPUT_TIMEOUT_US)
@@ -90,7 +103,7 @@ class VideoDecoder(
         val buf = c.getInputBuffer(idx) ?: return false
         buf.clear()
         buf.put(data)
-        val ptsUs = captureNanos / 1_000
+        val ptsUs = presentationNanos / 1_000
         try {
             c.queueInputBuffer(idx, 0, data.size, ptsUs, if (keyFrame) 0 else 0)
         } catch (t: Throwable) {
@@ -120,12 +133,22 @@ class VideoDecoder(
                     L.d(TAG, "输出格式变化: ${fmt.getString(MediaFormat.KEY_MIME)}")
                 }
                 outIdx >= 0 -> {
-                    // 关键：releaseOutputBuffer(true) 才会真正把帧送到 Surface
-                    val render = info.size > 0
-                    runCatching { c.releaseOutputBuffer(outIdx, render) }
-                    if (render) {
-                        decodedFrames++
-                        onOutputAvailable(info.presentationTimeUs)
+                    if (info.size <= 0) {
+                        runCatching { c.releaseOutputBuffer(outIdx, false) }
+                    } else {
+                        val scheduled = renderAtProvider?.invoke(info.presentationTimeUs)
+                        if (scheduled == DROP_FRAME) {
+                            runCatching { c.releaseOutputBuffer(outIdx, false) }
+                            onFrameDropped()
+                        } else {
+                            // 关键：带时间戳的 releaseOutputBuffer 才会在指定时刻上屏。
+                            // 时间戳必须用 System.nanoTime 基准，且不能明显早于现在。
+                            val at = scheduled ?: System.nanoTime()
+                            val safeAt = maxOf(at, System.nanoTime() + 1_000_000L)
+                            runCatching { c.releaseOutputBuffer(outIdx, safeAt) }
+                            decodedFrames++
+                            onOutputAvailable(info.presentationTimeUs)
+                        }
                     }
                 }
             }
@@ -180,9 +203,12 @@ class VideoDecoder(
         fun current(): Surface? = current
     }
 
-    private companion object {
-        const val TAG = "VideoDecoder"
-        const val INPUT_TIMEOUT_US = 10_000L
-        const val DRAIN_TIMEOUT_US = 0L
+    companion object {
+        /** [renderAtProvider] 返回该值表示丢弃。 */
+        const val DROP_FRAME = Long.MIN_VALUE
+
+        private const val TAG = "VideoDecoder"
+        private const val INPUT_TIMEOUT_US = 10_000L
+        private const val DRAIN_TIMEOUT_US = 0L
     }
 }

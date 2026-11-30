@@ -55,8 +55,10 @@ object LanAddress {
      */
     fun primaryHostAddress(): String? = localAddresses().firstOrNull()?.hostAddress
 
-    fun formatHostPort(host: String, port: Int): String =
-        if (host.contains(':')) "[$host]:$port" else "$host:$port"
+    fun formatHostPort(host: String, port: Int): String {
+        val bare = host.trim().removePrefix("[").removeSuffix("]")
+        return if (bare.contains(':')) "[$bare]:$port" else "$bare:$port"
+    }
 
     /** 判断两个地址是否在同一局域网段的可能性（仅 IPv4 网段粗判，用于 UI 提示）。 */
     fun likelySameSubnet(a: InetAddress, b: InetAddress): Boolean {
