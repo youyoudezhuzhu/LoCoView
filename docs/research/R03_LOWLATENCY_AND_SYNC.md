@@ -6,7 +6,7 @@
 > |---|---|---|---|
 > | scrcpy | `../locoview-work/scrcpy` | `c939183a7cdca4599cee337e60bc0e147b6c9828` | 204 行 = **Apache-2.0**（`:190-191` `Copyright (C) 2018 Genymobile` / `2018-2026 Romain Vimont`） |
 > | webscreen | `../locoview-work/webscreen` | `fd319d38aabd37901df72a712317fe8a607c5463` | 660 行 = **AGPL-3.0** |
-> | PushMi | `../pushmi` | `6331a3a05571d3a92b300974600790df4599a16e` | **根目录无 LICENSE**；`native/LICENSE-PROPRIETARY` = **专有** |
+> | PushMi | 私有仓库（本地路径不公开） | `6331a3a05571d3a92b300974600790df4599a16e` | **根目录无 LICENSE**；`native/LICENSE-PROPRIETARY` = **专有** |
 > | Air2Mi | `../Air2Mi` | `ab0b9960dc5d556e30f1d7a28030123d765ef400` | 9 行 = **MIT**；**但音频算法不在本仓库** |
 > | FusionPlay | `../FusionPlay-Android` | `a56726a8d90b1c4099d0d7cca2c09250fe54bccf` | 661 行 = **AGPL-3.0-only**；`vendor/shairplay` = LGPL-3.0-or-later |
 >
@@ -23,8 +23,8 @@
 3. **`--video-buffer` / `--audio-buffer` 语义完全不同**：前者是"延迟投递"（带时钟模型 `sc_clock_update`，`video_regulator.c:75/190`）；后者是"目标缓冲水位"（**无时钟模型**，靠重采样补偿把水位拉回目标，`audio_regulator.c:321-361`）。默认 `video_buffer=0`、`audio_buffer=-1`（实际 50ms）、`audio_output_buffer=10ms`（`options.c:70-72`、`cli.c:3094-3098`）。
 4. **`SC_FRAME_FLAG_*` 在本 commit 不存在。** 全仓 `grep SC_FRAME_FLAG` = 0 命中（那是 scrcpy 1.x 旧协议）。2.x/3.x 用 `sc_frame_sink` trait（`trait/frame_sink.h:17-38`）+ `frame_buffer`。任务里的这个名字应按"**帧丢弃/合并策略**"理解，见 §3.3。
 5. **时间戳真相**：**scrcpy 的视频与音频 PTS 不在同一时钟基准上**——视频 PTS 由 Surface 编码输入自动产生、客户端**只在启用 `--video-buffer` 时才**用 `recv_date` 反推时钟偏移；音频侧**完全没有时钟模型**（`grep clock audio_regulator.c audio_player.c` 只有注释）。两条流各自用缓冲/重采样吸收偏差，**从不做跨流时钟对齐**。这是"单端音画偏差 ≤20ms"最需要警惕的一点。
-6. **PushMi 最有价值的是"采集时间戳不进媒体时间轴"这条实测教训**：PTS 必须由**样本计数**产生（`AudioPipeline.kt:258-273`、`AacEncoder.kt:281-282`），墙钟只用于**检测缺口、补静音、推进 offset**——判**可用**。其 `D=150ms 发送提前量` 有真实音箱遥测支撑但**声学未验证**，判**存疑**。
-7. **PushMi/Air2Mi 不可照抄**：`START_LEAD_US=800ms`/`JOIN_LEAD_US=900ms`/`MAX_START_WAIT_US=2.5s`（`timeline.rs:36-44`）是"起播/加入"体验参数，不是稳定延迟；`rtsp.rs` 的 2.5s 无条件等待是**已确认缺陷**（`ONE_SECOND_JOIN_REVIEW_20261114.md:5-11`）。
+6. **PushMi 最有价值的是"采集时间戳不进媒体时间轴"这条实测教训**：PTS 必须由**样本计数**产生（（专有项目，坐标不公开）、（专有项目，坐标不公开）），墙钟只用于**检测缺口、补静音、推进 offset**——判**可用**。其 `D=150ms 发送提前量` 有真实音箱遥测支撑但**声学未验证**，判**存疑**。
+7. **PushMi/Air2Mi 不可照抄**：`START_LEAD_US=800ms`/`JOIN_LEAD_US=900ms`/`MAX_START_WAIT_US=2.5s`（（专有项目，坐标不公开））是"起播/加入"体验参数，不是稳定延迟；（专有项目，坐标不公开） 的 2.5s 无条件等待是**已确认缺陷**（（专有项目，坐标不公开））。
 8. **Air2Mi 无同步算法可抄**：仓库只有 Engine 的**二进制引用与管理端**（`engine/README.md:1-6`、`docs/ENGINE_CAPABILITIES.md:1`），时钟/River 全在未纳入的 `AirPlay2-MiPlay-Bridge`（`engine/manifest.json` `engine_source_commit: 5c612247...`）。
 9. **FusionPlay 的 MiPlay 接收端时钟是所有参考里最完整的**：40 字节定时包 + 中位裁剪 + 32 点线性回归估**相位与频偏** + 0.25 平滑（`media.rs:498-580`、`723-885`）。但它是**接收端**，LoCoView 是**发送端**，只能借鉴"如何估时钟"。
 10. **许可证：只有 scrcpy（Apache-2.0）可以复制代码**。webscreen 与 FusionPlay 是 AGPL-3.0（传染整包），PushMi 专有，Air2Mi MIT 但其内无音频算法。见 §13。
@@ -319,7 +319,7 @@ sc_frame_source_sinks_apply_backpressure(&decoder->frame_source);
 ### 5.1 三条必须写进设计的结论
 
 1. **设备内视频与音频的 PTS 基准不同**：视频走 Surface/BOOTTIME 系，音频走 `TIMEBASE_MONOTONIC`。二者在同一台设备内都源于 `CLOCK_MONOTONIC`，但**视频 PTS 不是由 Java 代码产生的**，中间隔着 SurfaceFlinger 的 queueBuffer 时刻。【源码实证 + 官方文档】
-2. **`System.nanoTime()` 跨设备不可比。** scrcpy 从不跨设备比时间（`clock.c` 只做"本机收到时刻 vs 设备 PTS"）；PushMi 也只用 `CLOCK_MONOTONIC` 做**本机**发送排程（`rtsp.rs:64-83`）。**LoCoView 若要求"观看者之间 ≤30 ms"，必须自建跨设备可比时钟域（房主授时或 RTT 偏移估计），不能直接用 `nanoTime()`。**【推断，由两项目实际做法强支撑】
+2. **`System.nanoTime()` 跨设备不可比。** scrcpy 从不跨设备比时间（`clock.c` 只做"本机收到时刻 vs 设备 PTS"）；PushMi 也只用 `CLOCK_MONOTONIC` 做**本机**发送排程（（专有项目，坐标不公开））。**LoCoView 若要求"观看者之间 ≤30 ms"，必须自建跨设备可比时钟域（房主授时或 RTT 偏移估计），不能直接用 `nanoTime()`。**【推断，由两项目实际做法强支撑】
 3. **"实际出声时刻"只有 `AudioTrack.getTimestamp` 近似可得**，精度受输出缓冲限制；20 ms 目标下该缓冲必须很小（scrcpy 默认 10 ms，`options.c:72`）。【推断】
 
 ---
@@ -342,13 +342,13 @@ sc_frame_source_sinks_apply_backpressure(&decoder->frame_source);
 
 ## 7. PushMi：批判性阅读
 
-> 前提：`native/` 有 `src/*.rs` 与 `LICENSE-PROPRIETARY`，根目录**无 LICENSE**。`docs/OPEN_SOURCE_PLAN.md:9-12`【文档】明确"Rust MiPlay 协议核心源码继续闭源""当前仓库仍然私有"。**以下引用仅为合规的技术判断，不构成可复用授权。**
+> 前提：`native/` 有 `src/*.rs` 与 `LICENSE-PROPRIETARY`，根目录**无 LICENSE**。（专有项目，坐标不公开）【文档】明确"Rust MiPlay 协议核心源码继续闭源""当前仓库仍然私有"。**以下引用仅为合规的技术判断，不构成可复用授权。**
 
 ### 7.1 判"可用"（源码 + 实测双重支撑）
 
 **U1. PTS 必须由样本计数产生，不能用墙钟。**
 
-`AudioPipeline.kt:258-273`【源码实证】：
+（专有项目，坐标不公开）【源码实证】：
 
 ```kotlin
 val index = frameIndex.getAndIncrement()
@@ -357,7 +357,7 @@ val ptsUs = (index * AacEncoder.PCM_FRAMES_PER_CHUNK + offsetSamples) * 1_000_00
 engine.pushFrame(data, ptsUs)
 ```
 
-`AacEncoder.kt:281-282` 给编码器输入的 PTS 用同一公式。文档 `docs/ANDROID_CAPTURE.md:247-250`【文档】：
+（专有项目，坐标不公开） 给编码器输入的 PTS 用同一公式。文档 （专有项目，坐标不公开）【文档】：
 
 > 不能把 `System.nanoTime()` 或 AudioRecord 的墙钟时间直接当 PTS：网络阻塞、GC、调度抖动会让时间轴漂移，最终导致多音箱不同步/断流（参考实现在 `official-experimental` 分支踩过这个坑并修正）。
 
@@ -373,23 +373,23 @@ lastCaptureLagMs = ((nowNanos - timestamp.nanoTime) / 1_000_000L).coerceAtLeast(
 lastBacklogFrames = timestamp.framePosition - framesReadTotal.get()
 ```
 
-`docs/ANDROID_CAPTURE.md:132-152`【文档】给了真机数字（平衡采集）：`captureLagMs` = 0/0.4/22 ms（min/avg/max）、`backlogFrames` 恒 **3072 帧 = 64 ms**、`mediaLagMs` 平均 **−11 ms**、live-edge guard **0 次触发**。
+（专有项目，坐标不公开）【文档】给了真机数字（平衡采集）：`captureLagMs` = 0/0.4/22 ms（min/avg/max）、`backlogFrames` 恒 **3072 帧 = 64 ms**、`mediaLagMs` 平均 **−11 ms**、live-edge guard **0 次触发**。
 
 **判"可用"**——这是"采集不是延迟主因"最有价值的真机证据；**同时说明 `AudioRecord` 读缓冲本身就有 ~64 ms 稳态驻留**。
 
-**U3. 有界队列 + 丢最旧，绝不无限增长。** `AacEncoder.kt:135-160`【源码实证】：`pcmQueue.offer` 失败就 `poll()` 丢最旧并计数；`QUEUE_CAPACITY = 64`（`:296`，"~1.3 s of PCM buffered"）。
+**U3. 有界队列 + 丢最旧，绝不无限增长。** （专有项目，坐标不公开）【源码实证】：`pcmQueue.offer` 失败就 `poll()` 丢最旧并计数；`QUEUE_CAPACITY = 64`（`:296`，"~1.3 s of PCM buffered"）。
 
-**判"可用（设计），但容量别照抄**：1.3 s 容量对 20 ms 目标毫无意义（稳态驻留应为 0）。**LoCoView 应设成"能吸收抖动的最小值"，并用 `queuedPcmMs`（`AacEncoder.kt:74-75`）持续观测。**
+**判"可用（设计），但容量别照抄**：1.3 s 容量对 20 ms 目标毫无意义（稳态驻留应为 0）。**LoCoView 应设成"能吸收抖动的最小值"，并用 `queuedPcmMs`（（专有项目，坐标不公开））持续观测。**
 
-**U4. 丢帧必须同时推进时间轴（"记账"）。** `AudioPipeline.kt:240-254`（捕获层丢弃 → `timelineOffsetSamples`）、`:308-323` `compensateEncoderDrops()`（编码层丢弃，CAS 只计一次 + 推进 offset）、`:336-369` `fillTimelineGap()`。
+**U4. 丢帧必须同时推进时间轴（"记账"）。** （专有项目，坐标不公开）（捕获层丢弃 → `timelineOffsetSamples`）、`:308-323` `compensateEncoderDrops()`（编码层丢弃，CAS 只计一次 + 推进 offset）、`:336-369` `fillTimelineGap()`。
 
-这是**经过三轮 review 才收敛的正确设计**：`AUDIO_LATENCY_SYNC_REVIEW_20261111.md:111-135`（F1 重复补偿）、`:230-262`（G2 编码队列丢帧未记录）记录了两轮先做错、后修正【文档】。
+这是**经过三轮 review 才收敛的正确设计**：（专有项目，坐标不公开）（F1 重复补偿）、`:230-262`（G2 编码队列丢帧未记录）记录了两轮先做错、后修正【文档】。
 
 **判"可用"，且是本次调研最有价值的工程经验：只要允许丢任何一段音频，就必须把"丢了多少采样"记进时间轴，否则会永久落后（一度实测差 1024 ms）。**
 
 ### 7.2 判"存疑"（有数据但不构成声学证据）
 
-**Q1. `SEND_LEAD_US = 150 ms` 发送提前量。** `native/src/session.rs:41`；`session.rs:1703-1717`【源码实证】：
+**Q1. `SEND_LEAD_US = 150 ms` 发送提前量。** （专有项目，坐标不公开）；（专有项目，坐标不公开）【源码实证】：
 
 ```rust
 let target_wall = gate.start_wall_us
@@ -399,7 +399,7 @@ let wait_us = target_wall - monotonic_micros();
 if wait_us > 0 { thread::sleep(Duration::from_micros(wait_us.min(2_000_000) as u64)); }
 ```
 
-测量依据 `docs/PLAYBACK_LATENCY_ANALYSIS.md:101-119`【文档】：
+测量依据 （专有项目，坐标不公开）【文档】：
 
 | 配置 | 音箱上报延迟（中位数） | 稳定性 |
 |---|---|---|
@@ -409,29 +409,29 @@ if wait_us > 0 { thread::sleep(Duration::from_micros(wait_us.min(2_000_000) as u
 | 修复后 低延迟（send lead 150, delay 250） | **52 ms** | 稳定 44–62 ms |
 | 修复后 单音箱 低延迟 | 121 ms | 稳定 80–133 ms |
 
-**为什么只判"存疑"：** ① 上表是**音箱自己上报的 `VIDEO_LATENCY`**，作者在 `CAPTURE_BACKLOG_FIX_20261114.md:44-45`【文档】警告"44–62ms `VIDEO_LATENCY` is **sink telemetry, not a measured phone-to-acoustic latency**"；② 同文档 `:46-48`【文档】纠正了上一版因果解释："Its claim that increasing the presentation delay makes AAC available before the nominal send deadline is **incorrect**: the nominal send formula is independent of that delay."；③ `PLAYBACK_LATENCY_ANALYSIS.md:77-80`【文档】"未验证（NOT RUN）"列出：真实三档延迟对比、声学/唇音同步测量、不同固件对二次 `TIME_OFFSET` 的采纳情况——**全部未做**。
+**为什么只判"存疑"：** ① 上表是**音箱自己上报的 `VIDEO_LATENCY`**，作者在 （专有项目，坐标不公开）【文档】警告"44–62ms `VIDEO_LATENCY` is **sink telemetry, not a measured phone-to-acoustic latency**"；② 同文档 `:46-48`【文档】纠正了上一版因果解释："Its claim that increasing the presentation delay makes AAC available before the nominal send deadline is **incorrect**: the nominal send formula is independent of that delay."；③ （专有项目，坐标不公开）【文档】"未验证（NOT RUN）"列出：真实三档延迟对比、声学/唇音同步测量、不同固件对二次 `TIME_OFFSET` 的采纳情况——**全部未做**。
 
-**Q2. 三档投影预留（低延迟 250 / 均衡 400 / 稳定 600 ms）。** `CaptureService.kt:458-482`【源码实证】两个独立旋钮：`presentationLeadMs`（丢帧阈值）与 `presentationDelayMs`（`TIME_OFFSET` 附加延迟）。作者在 `PLAYBACK_LATENCY_ANALYSIS.md:9-18`【文档】自认第一版**只改丢帧阈值、用户"三档没区别"的反馈是对的**。
+**Q2. 三档投影预留（低延迟 250 / 均衡 400 / 稳定 600 ms）。** （专有项目，坐标不公开）【源码实证】两个独立旋钮：`presentationLeadMs`（丢帧阈值）与 `presentationDelayMs`（`TIME_OFFSET` 附加延迟）。作者在 （专有项目，坐标不公开）【文档】自认第一版**只改丢帧阈值、用户"三档没区别"的反馈是对的**。
 
-**判"存疑"：绝对值来自调度公式差值，不是声学测量。** `AUDIO_LATENCY_SYNC_REVIEW_20261111.md:54-58`【文档】："低延迟、均衡和稳定档对应的公式差值分别为 400/550/750 ms。**这些是调度公式差值，不能直接作为实际播放延迟。**"
+**判"存疑"：绝对值来自调度公式差值，不是声学测量。** （专有项目，坐标不公开）【文档】："低延迟、均衡和稳定档对应的公式差值分别为 400/550/750 ms。**这些是调度公式差值，不能直接作为实际播放延迟。**"
 
-**Q3. 起播/加入参数**：`timeline.rs:36-44`【源码实证】`START_LEAD_US=800_000`、`JOIN_LEAD_US=900_000`、`MAX_START_WAIT_US=2_500_000`（注释 `:27-33` "queue and leads are bounded"）。这些**只影响"点开始到出声"和"新音箱加入"体验**，不影响稳态延迟（作者在 `AUDIO_LATENCY_SYNC_REVIEW_20261111.md:81`【文档】要求分开测）。
+**Q3. 起播/加入参数**：（专有项目，坐标不公开）【源码实证】`START_LEAD_US=800_000`、`JOIN_LEAD_US=900_000`、`MAX_START_WAIT_US=2_500_000`（注释 `:27-33` "queue and leads are bounded"）。这些**只影响"点开始到出声"和"新音箱加入"体验**，不影响稳态延迟（作者在 （专有项目，坐标不公开）【文档】要求分开测）。
 
-**判"存疑（不可照抄为延迟预算）"。且 `ONE_SECOND_JOIN_REVIEW_20261114.md:5-11`【文档】确认了一个真 bug：`rtsp.rs:1198-1227` 在 `want == 0` 时**无条件跑满 50×50 ms = 2.5 s** 才回退。LoCoView 的"观看者加入"若抄这结构会直接吃 2.5 s。**
+**判"存疑（不可照抄为延迟预算）"。且 （专有项目，坐标不公开）【文档】确认了一个真 bug：（专有项目，坐标不公开） 在 `want == 0` 时**无条件跑满 50×50 ms = 2.5 s** 才回退。LoCoView 的"观看者加入"若抄这结构会直接吃 2.5 s。**
 
 ### 7.3 判"不可用 / 已知有问题"（不要抄）
 
 | 编号 | 问题 | 证据 | 状态 |
 |---|---|---|---|
-| X1 | **灭屏后采集静默少给帧**，媒体时间落后墙钟 **4.6 s**（2 分钟内） | `PLAYBACK_LATENCY_ANALYSIS.md:82-97`【文档】：灭屏约 6 分钟后 `mediaLagMs` 从 0 涨到 **+4598 ms**，同时 `dropped=0`、`fedFrames==encodedFrames`、`capDroppedFrames=0` | **根因未定位**。`AUDIO_LATENCY_SYNC_REVIEW_20261111.md:62-68`（R3）："灭屏采集短缺属于系统侧行为……仍需真机采集链路定位" |
-| X2 | **`AudioRecord` buffer 扩容 API 不在公开 SDK** | `CAPTURE_BACKLOG_FIX_20261114.md:8-15`【文档】：反射 `available`/`getBufferCapacityInFrames`/`setBufferSizeInFrames` 在标准 SDK 与真机探测中**均不存在**，"缩缓冲"静默失效 | **已确认。LoCoView 不要写这套反射。** 本机 `javap android.media.AudioRecord` 只有 `getBufferSizeInFrames`（since 23），无 setter【官方文档】 |
-| X3 | **暂停期间计时跨越暂停**（新 generation 误判超时） | `AUDIO_LATENCY_SYNC_REVIEW_20261111.md:209-228`（G1）【文档】 | 已修（`:266-274`），属易错点，LoCoView 做暂停/恢复需重验 |
+| X1 | **灭屏后采集静默少给帧**，媒体时间落后墙钟 **4.6 s**（2 分钟内） | （专有项目，坐标不公开）【文档】：灭屏约 6 分钟后 `mediaLagMs` 从 0 涨到 **+4598 ms**，同时 `dropped=0`、`fedFrames==encodedFrames`、`capDroppedFrames=0` | **根因未定位**。（专有项目，坐标不公开）（R3）："灭屏采集短缺属于系统侧行为……仍需真机采集链路定位" |
+| X2 | **`AudioRecord` buffer 扩容 API 不在公开 SDK** | （专有项目，坐标不公开）【文档】：反射 `available`/`getBufferCapacityInFrames`/`setBufferSizeInFrames` 在标准 SDK 与真机探测中**均不存在**，"缩缓冲"静默失效 | **已确认。LoCoView 不要写这套反射。** 本机 `javap android.media.AudioRecord` 只有 `getBufferSizeInFrames`（since 23），无 setter【官方文档】 |
+| X3 | **暂停期间计时跨越暂停**（新 generation 误判超时） | （专有项目，坐标不公开）（G1）【文档】 | 已修（`:266-274`），属易错点，LoCoView 做暂停/恢复需重验 |
 | X4 | `TIME_OFFSET` 写入成功 ≠ 音箱已采纳 | `:36-38`【文档】"返回值只说明本地写入结果，没有证明接收端已经采用更新" | **协议侧未解决** |
-| X5 | 32 位 ARM `timespec` 布局踩坑 | `REVIEW_20261118.md:12`【文档】"原生代码用两个 `i64` 读取系统 `timespec`，在 armeabi-v7a 上与 Android C ABI 布局不同" | 已改用 `libc::timespec`。**提醒：ARM32 上任何原生时间代码都要用 ABI 类型** |
+| X5 | 32 位 ARM `timespec` 布局踩坑 | （专有项目，坐标不公开）【文档】"原生代码用两个 `i64` 读取系统 `timespec`，在 armeabi-v7a 上与 Android C ABI 布局不同" | 已改用 `libc::timespec`。**提醒：ARM32 上任何原生时间代码都要用 ABI 类型** |
 
 ### 7.4 唯一"完全可用"的底层设施：`CLOCK_MONOTONIC` 绝对值
 
-`native/src/rtsp.rs:64-83`【源码实证】`monotonic_micros()` 用 `libc::clock_gettime(CLOCK_MONOTONIC)`，注释："matching Python's `time.monotonic_ns() // 1000` used by the reference timer server"。
+（专有项目，坐标不公开）【源码实证】`monotonic_micros()` 用 `libc::clock_gettime(CLOCK_MONOTONIC)`，注释："matching Python's `time.monotonic_ns() // 1000` used by the reference timer server"。
 
 **要点：PushMi 的时钟是"绝对单调微秒"（与 Python `time.monotonic_ns()` 对齐），不是"进程启动以来的相对值"。** Android Java 的 `System.nanoTime()` 就是 `CLOCK_MONOTONIC` 绝对值（同一台设备上多次进程启动可比），但**跨设备不可比**（§5.1）。
 
@@ -573,9 +573,9 @@ Looper.prepare()                                   // 编码线程内，规避�
 | 采样率/声道/位深 | 48000 / stereo / PCM16 | **scrcpy 实证** `AudioConfig.java:6-11` |
 | 读块 | **4096 字节 = 1024 帧 = 21.33 ms** | **scrcpy 实证** `AudioConfig.java:13-16` + PushMi `AudioCapture.kt:510-514` 独立印证 |
 | 输入 PTS | `getTimestamp(TIMEBASE_MONOTONIC).nanoTime/1000`，失败外推，强制单调 | **scrcpy 实证** `AudioRecordReader.java:29-66` |
-| 编码器 | AAC-LC（`AACObjectLC`） | PushMi `AacEncoder.kt:98-104` |
+| 编码器 | AAC-LC（`AACObjectLC`） | PushMi （专有项目，坐标不公开） |
 | **PTS 策略** | **以样本计数为准；`getTimestamp` 只做健康度与缺口检测** | **PushMi 实证**（§7.1 U1/U2）+ scrcpy 时钟模型思想 |
-| `KEY_MAX_INPUT_SIZE` | 4096 | PushMi `AacEncoder.kt:103` |
+| `KEY_MAX_INPUT_SIZE` | 4096 | PushMi （专有项目，坐标不公开） |
 | 编码器 PTS 保真性 | **必须真机验证 `c2.android.aac.encoder` 是否改写 `presentationTimeUs`** | 【推断】由 scrcpy 对 opus/flac 的实证（`AudioEncoder.java:222-226`）外推 |
 | 播放侧输出缓冲 | **≤10 ms** | **scrcpy 实证** `options.c:72` |
 
@@ -588,7 +588,7 @@ Looper.prepare()                                   // 编码线程内，规避�
 | V1 | `c2.android.aac.encoder` 是否透传输入 `presentationTimeUs` | scrcpy 已实证 opus/flac 会**改写** | `AudioEncoder.java:222-226` |
 | V2 | `MAX_B_FRAMES=0` / `BITRATE_MODE=CBR` / `OPERATING_RATE` / `PREPEND_HEADER_TO_SYNC_FRAMES` 是否被各家编码器接受 | scrcpy **全都没用**，无实证 | §11.1 grep |
 | V3 | 视频 PTS 真实含义（queueBuffer 时刻 vs 合成时刻）与抖动 | 只能靠 `SurfaceTexture.getTimestamp()` 间接观测 | §5 |
-| V4 | 单端音画偏差实测（≤20/≤50 ms） | 所有参考项目**都没做过**声学测量 | PushMi `PLAYBACK_LATENCY_ANALYSIS.md:77-80` "NOT RUN" |
+| V4 | 单端音画偏差实测（≤20/≤50 ms） | 所有参考项目**都没做过**声学测量 | PushMi （专有项目，坐标不公开） "NOT RUN" |
 | V5 | 观看者之间 ≤30 ms 需要什么跨设备时钟方案 | 无任何参考项目做过"多观看者对齐" | §5.1 结论 2 |
 | V6 | Java 侧音频重采样实现与成本（替代 `swr_set_compensation`） | scrcpy 方案依赖 FFmpeg | `audio_regulator.c:354` |
 | V7 | H.264 profile（Baseline=1 vs Main=2） | webscreen 踩过 `0x80001001` 崩溃 | `webscreen/README.md:107` |
@@ -604,7 +604,7 @@ Looper.prepare()                                   // 编码线程内，规避�
 |---|---|---|---|---|
 | **scrcpy** | 204 行，首行 `Apache License` / `Version 2.0`；`:190-191` 两头版权声明 | Apache-2.0 | ✅ **可以** | 需保留版权（Apache-2.0 §4）；仓库根无独立 `NOTICE`，按 `LICENSE:190-191` 署名即可；派生文件头注明来源 |
 | **webscreen** | 660 行，首行 `GNU AFFERO GENERAL PUBLIC LICENSE` / `Version 3, 19 November 2007`；`doc/fnos-fpk.md:160`、`doc/android-apk.md:199` 自述 AGPL-3.0 | AGPL-3.0 | ❌ **不可以** | AGPL §13 要求"通过网络交互的用户可获取源码"，**传染整个 LoCoView 分发形态**。只能读设计，不能抄行 |
-| **PushMi** | 根目录**无 LICENSE**；`native/LICENSE-PROPRIETARY`：`Proprietary License` / `All rights reserved` / `They are NOT open source.` / 禁止 `copy, modify, distribute, sublicense, reverse engineer` | Proprietary | ❌ **不可以** | 另注意 `docs/OPEN_SOURCE_PLAN.md:9-12`：Kotlin 侧"计划开源"但**尚未公开授权**，"当前仓库仍然私有"。**只能读架构与自述实测文档，不能抄实现** |
+| **PushMi** | 根目录**无 LICENSE**；`native/LICENSE-PROPRIETARY`：`Proprietary License` / `All rights reserved` / `They are NOT open source.` / 禁止 `copy, modify, distribute, sublicense, reverse engineer` | Proprietary | ❌ **不可以** | 另注意 （专有项目，坐标不公开）：Kotlin 侧"计划开源"但**尚未公开授权**，"当前仓库仍然私有"。**只能读架构与自述实测文档，不能抄实现** |
 | **Air2Mi** | 9 行，`MIT License` / `Copyright (c) 2026 Air2Mi contributors`；`Air2Mi-android/LICENSE` 同 | MIT | ⚠️ **可以（但没什么可抄）** | 仓库不含音频引擎源码（`engine/README.md:1-6`），MIT 只覆盖管理端 |
 | **FusionPlay** | 661 行，`GNU AFFERO GENERAL PUBLIC LICENSE` / `Version 3`；`THIRD_PARTY_NOTICES.md:1`、`README.md:123` 自述 `AGPL-3.0-only`；`vendor/shairplay/LICENSE` = `GNU LESSER GENERAL PUBLIC LICENSE Version 3`，个别文件 `GPL-3.0-only` | AGPL-3.0-only | ❌ **不可以** | 同 webscreen；`vendor/shairplay` 的 LGPL/GPL 混合进一步加重义务 |
 
@@ -635,7 +635,7 @@ Looper.prepare()                                   // 编码线程内，规避�
 head -3 ../locoview-work/scrcpy/LICENSE;   wc -l ../locoview-work/scrcpy/LICENSE    # Apache-2.0 / 204
 head -3 ../locoview-work/webscreen/LICENSE; wc -l ../locoview-work/webscreen/LICENSE # AGPL-3.0 / 660
 head -3 ../FusionPlay-Android/LICENSE;     wc -l ../FusionPlay-Android/LICENSE      # AGPL-3.0 / 661
-head -3 ../pushmi/native/LICENSE-PROPRIETARY   # 根目录无 LICENSE，此文件为 Proprietary
+head -3 （专有项目，坐标不公开）   # 根目录无 LICENSE，此文件为 Proprietary
 head -3 ../Air2Mi/LICENSE                      # MIT / 9
 # scrcpy 设备侧编码器配方
 sed -n '310,348p' ../locoview-work/scrcpy/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java

@@ -167,7 +167,7 @@
 | 仓库 | 文件 |
 |---|---|
 | webscreen | `sdriver/scrcpy/{config,driver}.go`、`streamAgent/streaming.go`、`webservice/webRTCManager.go`、`README.md`、`doc/fnos-fpk.md`、`doc/android-apk.md`、`LICENSE` |
-| PushMi | `app/src/main/java/com/pushmi/app/audio/{AacEncoder,AudioPipeline}.kt`、`app/src/main/java/com/pushmi/app/capture/AudioCapture.kt`、`app/src/main/java/com/pushmi/app/service/CaptureService.kt`、`native/src/{session,timeline,rtsp}.rs`、`docs/{ANDROID_CAPTURE,PLAYBACK_LATENCY_ANALYSIS,AUDIO_LATENCY_SYNC_REVIEW_20261111,CAPTURE_BACKLOG_FIX_20261114,ONE_SECOND_JOIN_REVIEW_20261114,REVIEW_20261118,OPEN_SOURCE_PLAN}.md`、`native/LICENSE-PROPRIETARY` |
+| PushMi | 读取范围：Android 侧音频采集/编码管线、Rust 侧会话与时间轴、若干内部设计与实测文档（**文件名与路径不公开**）、`native/LICENSE-PROPRIETARY` |
 | Air2Mi | `engine/README.md`、`engine/manifest.json`、`docs/ENGINE_CAPABILITIES.md`、`docs/TEST_REPORT.md`、`LICENSE` |
 | FusionPlay | `src/FusionPlay.MiPlaySdk/src/media.rs`、`docs/MIPLAY_CLOCK_OBSERVER.md`、`docs/MULTIROOM_SYNC_NOTES.md`、`THIRD_PARTY_NOTICES.md`、`LICENSE` |
 
@@ -243,7 +243,7 @@
 - **可用结论（源码 + 其自述实测双重支撑）**：① **PTS 必须由样本计数产生，不能用墙钟**（`ptsUs = (index*PCM_FRAMES_PER_CHUNK + offsetSamples) * 1e6 / 48000`）；② `getTimestamp` **只做健康度测量**（`captureLagMs`/`backlogFrames`/`mediaLagMs`），不做时间轴；③ 有界队列 + 丢最旧 + 计数；④ **丢帧必须同时推进时间轴 offset**（否则永久落后）。
 - **其自述真机数字**（仅为其文档记录，非本次实测）：`captureLagMs` 0/0.4/22 ms（min/avg/max）、`backlogFrames` 恒 3072 帧 = 64 ms、`mediaLagMs` 平均 −11 ms。
 - **存疑项**：`SEND_LEAD_US = 150ms`、三档投影预留（250/400/600ms）——均为**调度公式差值 / 音箱自报遥测**，作者本人声明「不是声学测量」。
-- **已知缺陷**：`rtsp.rs` 在 `want == 0` 时无条件跑满 2.5s；`AudioRecord` 缩容反射在公开 SDK **不存在**；灭屏后**静默少给帧**（媒体时间落后墙钟 4.6s，根因未定位）。
+- **已知缺陷**：（专有项目，坐标不公开） 在 `want == 0` 时无条件跑满 2.5s；`AudioRecord` 缩容反射在公开 SDK **不存在**；灭屏后**静默少给帧**（媒体时间落后墙钟 4.6s，根因未定位）。
 - **对 LoCoView**：**代码不可复制**（专有 + 仓库私有）；但其 `docs/*.md` 的实测记录与踩坑是可引用的「事实」。
 
 ### 4.8 Air2Mi — 只有管理端，无算法
@@ -315,9 +315,9 @@
 |---|---|---|---|
 | B28 | scrcpy `audio/AudioRecordReader.java:29-66` | 音频 PTS：`getTimestamp(TIMEBASE_MONOTONIC)` → 纳秒/1000；**去重**（`nanoTime != previous`）→ **失败用 `nextPts` 递推兜底** → 按字节数算时长 → **强制单调**（至少 +1 样本） | `media/capture` + `sync/clock`：四个细节全部要抄（缺任一条都会导致时间轴停滞或倒流） |
 | B29 | RootEncoder `audio/AudioEncoder.java:161-162` | 音频 PTS 按包长**逐包累加**（`size/(rate*channels*2)*1e6`），误差 >500ms 才重置——比每包软件打点平滑 | `sync/audio`：包级平滑的首选做法 |
-| B30 | PushMi `audio/AudioPipeline.kt:258-273` + `AacEncoder.kt:281-282` | **PTS 由样本计数产生**（`(index*CHUNK + offsetSamples)*1e6/48000`），墙钟不参与时间轴 | `sync/audio`：发送端主导时间轴的正确形态（与 scrcpy 相反，见 §10.4 说明） |
-| B31 | PushMi `audio/AudioPipeline.kt:240-254, 308-323, 336-369` | **丢帧必须记账**：捕获层丢弃 → `timelineOffsetSamples`；编码层丢弃 → CAS 只计一次并推进 offset；`fillTimelineGap()` 补缺口 | `sync/audio`：只要允许丢任何一段音频，就必须把「丢了多少采样」记进时间轴——否则永久落后（分册记录曾差 1024ms） |
-| B32 | PushMi `capture/AudioCapture.kt:438-456` | `getTimestamp` **只做健康度**：`lastCaptureLagMs`、`lastBacklogFrames = framePosition − framesReadTotal` | `core/diagnostics`：把「采集是不是延迟主因」变成可观测指标 |
+| B30 | PushMi `（专有项目，坐标不公开）` | **PTS 由样本计数产生**（`(index*CHUNK + offsetSamples)*1e6/48000`），墙钟不参与时间轴 | `sync/audio`：发送端主导时间轴的正确形态（与 scrcpy 相反，见 §10.4 说明） |
+| B31 | PushMi `（专有项目，坐标不公开）` | **丢帧必须记账**：捕获层丢弃 → `timelineOffsetSamples`；编码层丢弃 → CAS 只计一次并推进 offset；`fillTimelineGap()` 补缺口 | `sync/audio`：只要允许丢任何一段音频，就必须把「丢了多少采样」记进时间轴——否则永久落后（分册记录曾差 1024ms） |
+| B32 | PushMi （专有项目，坐标不公开） | `getTimestamp` **只做健康度**：`lastCaptureLagMs`、`lastBacklogFrames = framePosition − framesReadTotal` | `core/diagnostics`：把「采集是不是延迟主因」变成可观测指标 |
 | B33 | ZViewer `playback-memory/hooks/useServerHeartbeat.ts:275-320` + `services/seek-strategy.ts:15-49` | 四档退化 `0 忽略 / 1 软同步(+0.1 封顶 2.0) / 2 硬 seek(>6s) / 3 重建(15s 零推进, 30s 冷却)`；阈值按倍速自适应 `max(3, rate*0.5)` | `sync/video`：`sealed class SyncAction`，判定做成**纯函数**便于单测 |
 | B34 | scrcpy `app/src/clock.c:9-38` | 32 点加权平均估「收到时刻 − 流 PTS」偏移（只估相位、**不估频偏**） | `sync/clock`：最小可用版本；要估频偏需上 FusionPlay 的线性回归 |
 | B35 | FusionPlay `media.rs:498-580, 723-843` | **四时间戳定时包**（client_send / server_receive / server_send / client_recv）+ 中位裁剪（中间 50%）+ 32 点最小二乘 + 至少 20 轮且跨度 ≥5s + 相位/速率双平滑 | `sync/clock`：LoCoView 跨设备时钟的骨架（**参数全部重定**） |
@@ -363,8 +363,8 @@
 | X16 | `MTU = 1028` | ScreenStream `rtsp/packets/BaseRtpPacket.kt:15` | 过保守（成本 = 包数变多）；RootEncoder 的 UDP/TS 路径用 `Constants.MTU = 1500` | 局域网先按 **1200–1400** 起步，按实测丢包再调【推断】 |
 | X17 | 复用 consent Intent | ScreenStream `ScreenCaptureAccessImpl.kt:112, 198` | **API 34+ 平台不允许**（每次 session 必须重新授权） | 每次采集会话都走授权流程（§8.2） |
 | X18 | ScreenStream 音频「每 buffer 打一次软件时间戳」 | `audio/AudioCapture.kt:232` | 粒度约一个 buffer（40ms）、阻塞 `read()` 抖动直接污染 PTS | 用 scrcpy 的 `getTimestamp` + 包长累加（§5.4 B28/B29） |
-| X19 | PushMi 的 `AudioRecord` **buffer 缩容反射** | PushMi `CAPTURE_BACKLOG_FIX_20261114.md:8-15` | 反射的 `available`/`getBufferCapacityInFrames`/`setBufferSizeInFrames` 在标准 SDK 与真机探测中**均不存在**，「缩缓冲」静默失效 | **不要写这套反射**。`javap android.media.AudioRecord` 只有 `getBufferSizeInFrames`（since 23），无 setter |
-| X20 | PushMi 的 2.5s 级握手等待（`rtsp.rs` 在 `want == 0` 时跑满 50×50ms） | PushMi `ONE_SECOND_JOIN_REVIEW_20261114.md:5-11` | **已确认缺陷**；观看者加入会直接吃 2.5s | 加入流程必须有显式超时上限与「先给关键帧」路径 |
+| X19 | PushMi 的 `AudioRecord` **buffer 缩容反射** | PushMi （专有项目，坐标不公开） | 反射的 `available`/`getBufferCapacityInFrames`/`setBufferSizeInFrames` 在标准 SDK 与真机探测中**均不存在**，「缩缓冲」静默失效 | **不要写这套反射**。`javap android.media.AudioRecord` 只有 `getBufferSizeInFrames`（since 23），无 setter |
+| X20 | PushMi 的 2.5s 级握手等待（（专有项目，坐标不公开） 在 `want == 0` 时跑满 50×50ms） | PushMi （专有项目，坐标不公开） | **已确认缺陷**；观看者加入会直接吃 2.5s | 加入流程必须有显式超时上限与「先给关键帧」路径 |
 | X21 | FusionPlay 的 `800/650ms` 缓冲目标、`±0.25%` 速率修正、`25ms` 运行中迟到丢帧门限 | FusionPlay `media.rs:2213-2232` | 为「MiPlay 音箱 + 音频接收」调的，与「20ms 音画 + 局域网视频」不是一个量级 | 只借骨架，参数完全重定 |
 | X22 | webscreen 的 `useLocalTimestamp` / 音频固定 `+= 960` / `AVSync` 只统一 streamID | webscreen `streamAgent/streaming.go:52-130`、`webRTCManager.go:628-639` | 音视频是**两套互不相关的时间轴**，`AVSync` 不是时间戳对齐 | 判「不可用」；必须单一媒体时间轴（§10.4） |
 | X23 | webscreen 默认参数 `max_size=3840 / max_fps=120 / video_bit_rate=4M` | webscreen `sdriver/scrcpy/driver.go:200-225` | 「高帧率低码率」取向偏离上游，会牺牲画质与稳定性 | 按 §10.5 的参数表 |
@@ -490,7 +490,7 @@
 | **前台服务类型必填** | 采集必须有 `mediaProjection` type；缺失即 `SecurityException` | R02 §2.3【官方文档】 |
 | **锁屏停止投影** | Android 15 起锁屏会自动停止 → 必须处理 `onStop` + 引导重授权 | R02 §2.5【官方文档】 |
 | **后台继续监听端口** | 需 `specialUse` type + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` 说明字符串 | R02 §2.3【源码实证】 |
-| **灭屏少给帧** | PushMi 观测到灭屏约 6 分钟后 `mediaLagMs` 从 0 涨到 **+4598ms**，同时 `dropped=0`、`fedFrames==encodedFrames`、`capDroppedFrames=0`；**根因至今未定位** | PushMi `PLAYBACK_LATENCY_ANALYSIS.md:82-97`、`AUDIO_LATENCY_SYNC_REVIEW_20261111.md:62-68`【文档】 |
+| **灭屏少给帧** | PushMi 观测到灭屏约 6 分钟后 `mediaLagMs` 从 0 涨到 **+4598ms**，同时 `dropped=0`、`fedFrames==encodedFrames`、`capDroppedFrames=0`；**根因至今未定位** | PushMi （专有项目，坐标不公开）、（专有项目，坐标不公开）【文档】 |
 | **采集线程 Looper** | 编码线程无 Looper 时部分设备（魅族）死锁 → 必须 `Looper.prepare()` | scrcpy `SurfaceEncoder.java:352-355`【源码实证】 |
 
 ### 8.6 电量与热
@@ -524,7 +524,7 @@
 
 | 维度 | **PCM 直传** | Opus | AAC（LC） |
 |---|---|---|---|
-| 分册实证载体 | ① **scrcpy `--audio-codec=raw`**（未压缩 PCM 16-bit LE，官方选项）；② SyncWatch `screen-share-audio`（裸 PCM，`f32`/`s16`、8k~96kHz、1~2 声道、单帧 ≤256KB），服务端透传 | ScreenStream `AudioSource.DEFAULT_OPUS`（48000）、`OpusPacket.kt`；**scrcpy 默认就是 opus**（`Options.java:32`） | **主流**：ScreenStream `AudioEncoder.kt:116-118`（AAC LC）、PushMi `AacEncoder.kt:98-104`（AAC-LC）、scrcpy `--audio-codec=aac` |
+| 分册实证载体 | ① **scrcpy `--audio-codec=raw`**（未压缩 PCM 16-bit LE，官方选项）；② SyncWatch `screen-share-audio`（裸 PCM，`f32`/`s16`、8k~96kHz、1~2 声道、单帧 ≤256KB），服务端透传 | ScreenStream `AudioSource.DEFAULT_OPUS`（48000）、`OpusPacket.kt`；**scrcpy 默认就是 opus**（`Options.java:32`） | **主流**：ScreenStream `AudioEncoder.kt:116-118`（AAC LC）、PushMi （专有项目，坐标不公开）（AAC-LC）、scrcpy `--audio-codec=aac` |
 | 码率（48k stereo PCM16） | 约 **1.536 Mbps**（未压缩；局域网可承受） | 128kbps 起（ScreenStream `DEFAULT_OPUS` = `128 * 1000`） | 128kbps（ScreenStream `DEFAULT` = `128 * 1000`） |
 | 编码器 PTS 改写风险 | **无编码器 → 无风险**（scrcpy 的 raw 路径直接用 `AudioRawRecorder` 把 `AudioRecordReader` 产出的 buffer 原样写走，`Server.java:131`） | **有**：scrcpy 实证 `c2.android.opus.encoder` **会覆盖输入 PTS**（`AudioEncoder.java:222-226` 注释：overwrite the input PTS with a value that matches the number of samples） | **未知**：`c2.android.aac.encoder` 是否保真透传**待真机验证**（§11-V1） |
 | 采样率约束 | 任意（建议 48000） | **必须 48000**（ScreenStream 用 44100 做默认、48000 单列 opus） | 任意（SoundPool/编码器常 44100） |
@@ -584,7 +584,7 @@
 | **为什么不直接上 Opus** | ① `c2.android.opus.encoder` **会覆盖输入 PTS**（scrcpy 实证）；② Opus 强制 48kHz，与「想采 44.1kHz 播放器音源」冲突；③ 按 48000×2ch×2B 算得 PCM 裸流约 **1.536 Mbps**（本方算术，非分册数字），局域网下不构成瓶颈（观众 ≤ 10、房主单上行） |
 | **为什么不选 AAC** | AAC 也要过编码器，且 `c2.android.aac.encoder` 的 PTS 保真性**尚待验证**（§11-V1）；R03 §11.3 推荐 AAC-LC 是为了「跨网络/带宽受限」场景，LoCoView 是局域网直连 |
 | **为什么 PCM 能规避最大风险** | 无编码器 → **不存在「编码器改写 PTS」这一类问题**，音频时间轴完全由本方样本计数掌控（PushMi 的核心结论） |
-| **依据** | 【源码实证】scrcpy `AudioConfig.java:6-16`（48000/stereo/PCM16，`MAX_READ_SIZE = 1024*2*2`，注释「系统按 1024 块采集，读更小不会更低延迟」）；【源码实证】**scrcpy `--audio-codec=raw` 是官方支持的未编码 PCM 路径**（`doc/audio.md:110-118` 列出 `opus`/`aac`/`flac`/`raw`，`Server.java:131` 走 `AudioRawRecorder`，其 PTS 仍来自 `AudioRecordReader`）；【源码实证】PushMi `AudioPipeline.kt:258-273` + `AacEncoder.kt:281-282`（PTS 由样本计数）；【源码实证】scrcpy `AudioEncoder.java:222-226`（opus/flac 改写 PTS）；【源码实证】SyncWatch `index.js:13048-13065`（裸 PCM 帧透传先例） |
+| **依据** | 【源码实证】scrcpy `AudioConfig.java:6-16`（48000/stereo/PCM16，`MAX_READ_SIZE = 1024*2*2`，注释「系统按 1024 块采集，读更小不会更低延迟」）；【源码实证】**scrcpy `--audio-codec=raw` 是官方支持的未编码 PCM 路径**（`doc/audio.md:110-118` 列出 `opus`/`aac`/`flac`/`raw`，`Server.java:131` 走 `AudioRawRecorder`，其 PTS 仍来自 `AudioRecordReader`）；【源码实证】PushMi （专有项目，坐标不公开） + （专有项目，坐标不公开）（PTS 由样本计数）；【源码实证】scrcpy `AudioEncoder.java:222-226`（opus/flac 改写 PTS）；【源码实证】SyncWatch `index.js:13048-13065`（裸 PCM 帧透传先例） |
 | **未验证** | PCM 直传在「多观看者 + 1080p 视频并存」时的总带宽与 Wi-Fi 抖动表现；`AudioRecord` 读缓冲的稳态驻留（PushMi 自述 3072 帧 = 64 ms）（§11-V9） |
 | ⚠️ **冲突记录与补充** | ① **分册把它写弱了**：R03 §11.3 推荐 AAC-LC、R02 未提 raw 选项，读起来像「分册主流 = 编码后传输」。**实际 scrcpy 提供官方 `--audio-codec=raw`**（`doc/audio.md:110-118`、`Server.java:131`、`AudioRawRecorder.java`），且该路径**就是「PCM 直传」的现成实现**——这是汇总时新增的证据，使 K3 冲突降级。<br>② **仍然存在的差异**：scrcpy 的 raw 路径仍带 `AudioRecordReader` 的 `getTimestamp` PTS，而本方案要求「PTS 由样本计数 + 丢帧记账」（PushMi 模型）——二者不矛盾但需组合。<br>③ **平台门槛**：scrcpy 在 `SDK_INT < API 30` 时直接禁用音频，LoCoView minSdk 29 必须自己承担 API 29 的验证。<br>④ 「PCM 优先」的主要依据仍是**风险规避（无编码器 = 无 PTS 改写）**，属【推断】级决策 → 仍需真机对比 PCM vs Opus 的端到端同步残差（§11-V10） |
 
@@ -703,7 +703,7 @@ head -2 ../locoview-work/ZViewer/LICENSE;               wc -l < ../locoview-work
 head -2 ../locoview-work/SyncWatch/LICENSE;             wc -l < ../locoview-work/SyncWatch/LICENSE        # Apache-2.0 / 201
 head -2 ../Air2Mi/LICENSE                                                                # MIT / 9
 head -2 ../FusionPlay-Android/LICENSE;                  wc -l < ../FusionPlay-Android/LICENSE              # AGPL-3.0 / 661
-ls ../pushmi/LICENSE 2>/dev/null || echo "no LICENSE";  head -3 ../pushmi/native/LICENSE-PROPRIETARY
+ls （专有项目，坐标不公开） 2>/dev/null || echo "no LICENSE";  head -3 （专有项目，坐标不公开）
 
 # ---------- C3：scrcpy 没有 SC_FRAME_FLAG_* ----------
 grep -rn "SC_FRAME_FLAG" ../locoview-work/scrcpy/ | wc -l                       # → 0
