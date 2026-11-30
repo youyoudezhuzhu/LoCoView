@@ -138,7 +138,6 @@ LoCoView
 
 <div align="center">
 
-**by jzh**
 
 </div>
 

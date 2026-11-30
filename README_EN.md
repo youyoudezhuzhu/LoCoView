@@ -63,4 +63,3 @@ Start with [`docs/TECHNICAL_RESEARCH.md`](docs/TECHNICAL_RESEARCH.md) (source-le
 
 ---
 
-<div align="center">**by jzh**</div>
