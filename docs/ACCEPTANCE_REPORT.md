@@ -11,7 +11,7 @@
 > 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
 > 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
 
-- 版本：`0.1.0-alpha.1`
+- 版本：`0.1.0-alpha.2`
 - 日期：2026-12-01
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
@@ -27,7 +27,7 @@
 | 最低 Android 10（API 29） | `minSdk = 29` | `app/build.gradle.kts` | 构建检查 | ✅ |
 | 模块化架构 | 21 个模块，单向依赖 | `settings.gradle.kts` | `./gradlew projects` | ✅ |
 | 自动构建 CI | GitHub Actions：test / lint / assembleDebug / assembleRelease | `.github/workflows/build.yml` | **本轮重做后尚未推送验证** | 🔵 |
-| APK 产物 | `:app:assembleDebug` | — | 本地构建成功（70,320,130 字节，debug） | ✅ |
+| APK 产物 | `:app:assembleDebug` | — | 本地构建成功（70,288,580 字节，debug） | ✅ |
 | 版本管理 | 语义化版本 + CHANGELOG | `CHANGELOG.md` | 人工审阅 | ✅ |
 | 许可证 | Apache-2.0 + NOTICE + 第三方声明 | `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` | 人工审阅 | ✅ |
 | UI 设计文档 | 设计语言、页面、截图 | `docs/UI_DESIGN.md`、`docs/images/` | 与本轮实现一致 | ✅ |
@@ -229,13 +229,13 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 |---|---|
 | 命令 | `./gradlew :app:assembleDebug test`、`lintDebug`、`:app:assembleRelease`（**本地**执行） |
 | 结果 | **BUILD SUCCESSFUL**；Lint **0 error / 33 warning** |
-| 产物 | `app/build/outputs/apk/debug/app-debug.apk`（72,326,802 字节）<br>`app/build/outputs/apk/release/app-release-unsigned.apk`（52,605,235 字节，未签名） |
-| 大小 | debug 约 69 MB，含 CameraX / ZXing / 图标库；release 约 50 MB（未压缩资源） |
-| SHA-256 前缀 | `50723f70140379aa…`（debug）<br>`b135c4a4f2267db0…`（release） |
+| 产物 | `app/build/outputs/apk/debug/app-debug.apk`（70,288,580 字节）<br>`app/build/outputs/apk/release/app-release.apk`（52,633,903 字节，已签名） |
+| 大小 | debug 约 67 MB，含 CameraX / ZXing / 图标库；release 约 50 MB（未压缩资源） |
+| SHA-256 前缀 | `b82cf603e01c9a0b…`（debug，alpha.2 构建）<br>`37fe71173181694f…`（release，alpha.2 构建） |
 | 包名 | `com.jzh.locoview` |
-| versionName | `0.1.0-alpha.1`（versionCode 1） |
+| versionName | `0.1.0-alpha.2`（versionCode 2） |
 | minSdk / targetSdk | 29 / 36 |
-| 签名 | debug 签名（release 需自备 keystore，不提交密钥） |
+| 签名 | release 使用仓库外固定证书（`CN=LoCoView, OU=Release…`，证书 SHA-256 `b370f5dd5025ed8e…`）；`apksigner verify` 通过。密钥与口令存于 `~/.locoview/`，不入库 |
 
 **云端 CI 未在本轮重做后执行**；工作流文件保留，推送后需重新确认。
 

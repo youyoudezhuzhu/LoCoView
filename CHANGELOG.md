@@ -2,7 +2,7 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.1.0-alpha.2] - 2026-12-01
 
 ### 重做（界面与端到端链路）
 - **界面整体重写**：新的「墨色影厅 + 琥珀暖光」主题、纸张质感浅色主题，
@@ -60,6 +60,9 @@
 - 移除 `feature:*` 与 `core:design` 模块，UI 统一收进 `app`；模块数 27 → 21。
 - 增加 CameraX、ZXing、FileProvider 与相机权限。
 - debug 构建包含 `PlayerPreviewActivity`，用于无第二台设备时检查观看页布局。
+- 固定 release 签名：`app/build.gradle.kts` 从仓库外的
+  `~/.locoview/keystore.properties`（或 `-Plocoview.keystore.properties=` /
+  `LOCOVIEW_KEYSTORE_PROPERTIES`）读取密钥；密钥与口令不入库，缺文件时产出未签名 APK。
 
 ### 真机验证（2026-12-01）
 - 在 OnePlus GM1911（Android 16 / API 36）上完成：安装启动、浅色主题各页面、

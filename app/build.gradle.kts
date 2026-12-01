@@ -1,7 +1,26 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+/**
+ * 发布签名只从仓库外读取，密钥与口令不得提交：
+ * 1. `-Plocoview.keystore.properties=<path>` 或环境变量 `LOCOVIEW_KEYSTORE_PROPERTIES`；
+ * 2. 默认 `~/.locoview/keystore.properties`（storeFile / storePassword / keyAlias / keyPassword）。
+ *
+ * 文件缺失时 release 仍可构建，但产物是未签名 APK。
+ */
+val releaseSigningProps: Properties? = run {
+    val override = providers.gradleProperty("locoview.keystore.properties").orNull
+        ?: System.getenv("LOCOVIEW_KEYSTORE_PROPERTIES")
+    val propsFile = override?.let(::File)
+        ?: File(System.getProperty("user.home"), ".locoview/keystore.properties")
+    if (!propsFile.isFile) null else Properties().apply {
+        propsFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -12,13 +31,24 @@ android {
         applicationId = "com.jzh.locoview"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-alpha.1"
+        versionCode = 2
+        versionName = "0.1.0-alpha.2"
         vectorDrawables { useSupportLibrary = true }
+    }
+    signingConfigs {
+        if (releaseSigningProps != null) {
+            create("release") {
+                storeFile = File(releaseSigningProps.getProperty("storeFile"))
+                storePassword = releaseSigningProps.getProperty("storePassword")
+                keyAlias = releaseSigningProps.getProperty("keyAlias")
+                keyPassword = releaseSigningProps.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {

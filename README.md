@@ -7,7 +7,7 @@
 局域网多人同步观影 · 无需服务器 · 无需账号 · 无需公网
 
 [![Build](https://github.com/youyoudezhuzhu/LoCoView/actions/workflows/build.yml/badge.svg)](https://github.com/youyoudezhuzhu/LoCoView/actions)
-[![Release](https://img.shields.io/badge/version-0.1.0--alpha.1-orange)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/version-0.1.0--alpha.2-orange)](CHANGELOG.md)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84)](https://developer.android.com/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -26,7 +26,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 
 ## 当前状态
 
-> **v0.1.0-alpha.1 · 可运行原型**
+> **v0.1.0-alpha.2 · 可运行原型**
 
 代码、界面和媒体链路已经整合为一个可安装的 APK。当前验证程度：
 
@@ -108,7 +108,26 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew test
 ```
 
-签名发布请见 [`docs/TECHNICAL_RESEARCH.md`](docs/TECHNICAL_RESEARCH.md)（不提交密钥到仓库）。
+#### release 构建与固定签名
+
+```bash
+./gradlew :app:assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+release 签名默认从**仓库外**的 `~/.locoview/keystore.properties` 读取，
+也可用 `-Plocoview.keystore.properties=<path>` 或环境变量
+`LOCOVIEW_KEYSTORE_PROPERTIES` 指向别处。文件格式：
+
+```properties
+storeFile=C:/Users/<you>/.locoview/locoview-release.p12
+storePassword=<password>
+keyAlias=locoview
+keyPassword=<password>
+```
+
+密钥与口令**不得提交到仓库**；文件缺失时 release 仍能构建，但产物未签名。
+同一证书签名的 APK 才能覆盖安装，换证书需先卸载旧版。
 
 ## 项目结构
 
