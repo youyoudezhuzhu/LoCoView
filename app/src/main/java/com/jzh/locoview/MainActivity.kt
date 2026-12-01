@@ -287,6 +287,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             onLeave = viewModel::leaveRoom,
                             onInvite = { showInvite = true },
                             onStartShare = ::beginShare,
+                            onStartTestShare = viewModel::startTestSharing,
                             onStopShare = viewModel::stopSharing,
                             onRequestShare = viewModel::requestShare,
                             onRespondShare = { id, accept -> viewModel.respondShare(id, accept) },

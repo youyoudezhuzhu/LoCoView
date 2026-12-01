@@ -199,7 +199,7 @@
 
 ## 12. 单元测试
 
-当前工作副本本地执行 `./gradlew testDebugUnitTest`，**128 项唯一测试方法全部通过**。
+当前工作副本本地执行 `./gradlew testDebugUnitTest`，**134 项唯一测试方法全部通过**。
 alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下表为当时清单；
 旧的 `BrowserStreamServerTest`（2 项）已随房间级浏览器模式删除：
 
@@ -220,14 +220,22 @@ alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下�
 | `media:transport` | `FragmentedMp4AudioMuxerTest` | 6 |
 | `media:transport` | `FrameOrdererTest` | 9 |
 | `core:network` | `LlmnrAnswerTest` | 8 |
-| **合计（按 128 项复跑的工作副本）** | **15 个测试类** | **128** |
+| `media:source` | `TestPatternTest` | 6 |
+| **合计（按 134 项复跑的工作副本）** | **16 个测试类** | **134** |
 
 覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
 fMP4（含音视频合流）初始化段与时序；Annex-B 起始码；音频时钟锚定；视频调度四决策；
 IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）；
 自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值；乱序帧排序
 （顺序零延迟、空洞等待与跳过、迟到关键帧、缓冲上界）；LLMNR 查询/应答报文
-（ID 回显、类型过滤、带后缀名字不应答、畸形包）。
+（ID 回显、类型过滤、带后缀名字不应答、畸形包）；测试图样合成音
+（跨块相位连续、整秒滴声、幅度不削顶、440Hz 周期数）。
+
+另有 **1 项 instrumented 测试**（`media:source` 的
+`TestPatternPipelineTest`）：在模拟器上真实启动编码器，把合成图样画进
+InputSurface，断言 6 秒内至少 20 帧视频、10 块音频并包含配置帧与关键帧。
+它在 Android 14 AVD 上通过（3.7 秒），本地执行
+`./gradlew :media:source:connectedDebugAndroidTest`。
 
 **未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、
 `media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
@@ -469,3 +477,37 @@ Linux 用前者，Windows 用后者，Android 浏览器两者都不解析、只�
   本轮离线，模拟器的 NAT 不转发多播，无法在本地完成；
 - Windows Edge 实际用 `http://locoview:45763/` 打开门户的端到端流程；
 - 两台手机同时开门户时的撞名行为（mDNS 会退化；LLMNR 无协商，取先应答者）。
+
+## 19. 测试图样共享（诊断，未发布）
+
+### 19.1 它做什么
+
+房间页新增「用测试图样共享（诊断）」：不申请投屏授权、不采集屏幕，
+`ScreenSharePipeline.startTestPattern()` 直接把合成图样画进编码器
+InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴」声。
+编码、UDP、解码、渲染、浏览器门户与真实共享走同一段代码，只有「采集」
+被换掉。目的是做对照：**图样流畅 → 卡顿来自采集；图样仍卡 → 来自编码/
+传输/解码/渲染**。它不是绕过内容保护，也不产生真实屏幕内容，共享提示条
+会明确标注「当前共享的是测试图样」。
+
+### 19.2 在模拟器上已验证
+
+- **instrumented 测试**（`TestPatternPipelineTest`，Android 14 AVD）通过：
+  启动 720p30 后 3.7 秒内收到 ≥20 帧视频与 ≥10 块音频，且包含配置帧与
+  关键帧；证明「Canvas 画 encoder InputSurface」这条路在真实编码器上可用。
+- 本地 `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug`
+  通过：**134 项单测 / 0 失败**，Lint 0 error / 35 warning。
+- **UI 路径**：房间里点按钮后日志为
+  `测试图样已启动 1920x1080@49（未采集屏幕）`、`测试音已启动 48000Hz x2`；
+  局域网广播里的房间摘要为 `sharing.active=true`、`hasAudio=true`、
+  `codecMime=video/avc`、`captureFps=49`；23 秒后关闭房间，
+  日志 `屏幕共享管线已停止`，无异常。
+- 测试期间模拟器被另一个项目的前台任务反复抢占（`monkey` 启动了别的 App），
+  因此**没有**完成浏览器 MSE 播放测试图样的验证。
+
+### 19.3 未验证
+
+- 浏览器门户播放测试图样（单条 SourceBuffer、帧号是否连续）；
+- 第二台 Android 设备接收测试图样；
+- 真机上 1080p60 时 Canvas 绘制的开销（模拟器协商为 49fps）；
+- 真实采集与测试图样的同机对照结论——需要在用户的设备上各跑一次。

@@ -94,6 +94,7 @@ fun RoomScreen(
     onLeave: () -> Unit,
     onInvite: () -> Unit,
     onStartShare: () -> Unit,
+    onStartTestShare: () -> Unit,
     onStopShare: () -> Unit,
     onRequestShare: () -> Unit,
     onRespondShare: (String, Boolean) -> Unit,
@@ -194,6 +195,7 @@ fun RoomScreen(
                     isSharer = isSharer,
                     memberCount = members.size,
                     onStartShare = onStartShare,
+                    onStartTestShare = onStartTestShare,
                     onStopShare = onStopShare,
                     onRequestShare = onRequestShare,
                     onEnterWatch = onEnterWatch,
@@ -374,6 +376,7 @@ private fun StagePanel(
     isSharer: Boolean,
     memberCount: Int,
     onStartShare: () -> Unit,
+    onStartTestShare: () -> Unit,
     onStopShare: () -> Unit,
     onRequestShare: () -> Unit,
     onEnterWatch: () -> Unit,
@@ -563,6 +566,17 @@ private fun StagePanel(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+                if (isSharer || isHost) {
+                    Spacer(Modifier.height(10.dp))
+                    // 诊断入口：不采集屏幕，画面/声音由本机合成，用来区分
+                    // 「采集问题」与「编码/传输/解码问题」。
+                    SecondaryAction(
+                        text = "用测试图样共享（诊断）",
+                        icon = Icons.Rounded.BugReport,
+                        onClick = onStartTestShare,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

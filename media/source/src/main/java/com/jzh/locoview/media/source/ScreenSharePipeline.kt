@@ -49,6 +49,12 @@ class ScreenSharePipeline(
     private var audio: InternalAudioCapture? = null
     private var audioThread: Thread? = null
 
+    // ---- 测试图样（诊断）：不经过屏幕采集，画面/声音都由本机合成 ----
+    private var pattern: TestPatternRenderer? = null
+    @Volatile private var patternMode = false
+    @Volatile private var toneRunning = false
+    private var toneThread: Thread? = null
+
     /** 启动时的配置（动态调画质时作为基准，保证编码器/音频参数不变）。 */
     @Volatile private var config: SourceConfig? = null
 
@@ -86,6 +92,9 @@ class ScreenSharePipeline(
 
     val isRunning: Boolean get() = started
 
+    /** 当前是否在测试图样模式（诊断；画面不是真实屏幕内容）。 */
+    val isTestPattern: Boolean get() = patternMode
+
     /** 供 UI 弹系统授权对话框。 */
     fun createCaptureIntent(): Intent = capture.createCaptureIntent()
 
@@ -93,7 +102,8 @@ class ScreenSharePipeline(
     fun screenMetrics() = capture.screenMetrics()
 
     /** 实际音频输出路径（诊断提示"你可能用蓝牙耳机，会有额外延迟"）。 */
-    fun audioRouteHint(): String = audio?.outputRouteHint() ?: "未开始采集"
+    fun audioRouteHint(): String =
+        if (patternMode) "测试图样合成音" else audio?.outputRouteHint() ?: "未开始采集"
 
     /**
      * 启动管线。**调用前必须已经启动前台服务**（见类注释）。
@@ -150,6 +160,61 @@ class ScreenSharePipeline(
     }
 
     /**
+     * 启动**测试图样**共享（诊断用）：不申请也不使用 MediaProjection。
+     *
+     * 画面是 [TestPatternRenderer] 直接画进编码器 InputSurface 的合成图样，
+     * 声音是 [TestPattern] 合成的正弦 + 每秒「滴」声；编码、网络、解码、渲染
+     * 与真实共享走完全相同的代码。观看端如果看它也卡，问题就不在屏幕采集。
+     *
+     * 不启动前台服务、不需要任何权限；代价是画面不是真实屏幕内容。
+     */
+    fun startTestPattern(config: SourceConfig): SourceInfo {
+        if (started) stop()
+        val metrics = capture.screenMetrics()
+        blackHeuristic = null
+        _blackScreen.value = false
+
+        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+        val negotiated = enc.start(config, metrics.width, metrics.height)
+        encoder = enc
+        val surface: Surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
+        val renderer = TestPatternRenderer(
+            surface = surface,
+            width = negotiated.width,
+            height = negotiated.height,
+            fps = negotiated.fps,
+            clock = clock,
+            onFatal = { msg ->
+                // 回调在绘制线程上：另起线程再 stop()，否则 join 自己会等满超时。
+                Thread({
+                    stop()
+                    onStopped(msg)
+                }, "locoview-test-pattern-stop").start()
+            },
+        )
+        renderer.start()
+        pattern = renderer
+        patternMode = true
+        started = true
+        this.config = config
+        audioEnabled = config.captureAudio && tryStartSyntheticAudio(config)
+
+        L.i(TAG, "测试图样已启动 ${negotiated.width}x${negotiated.height}@${negotiated.fps}（未采集屏幕）")
+        return SourceInfo(
+            width = negotiated.width,
+            height = negotiated.height,
+            fps = negotiated.fps,
+            videoMime = negotiated.mime,
+            videoBitrateBps = negotiated.bitrate,
+            audioEnabled = audioEnabled,
+            audioSampleRate = if (audioEnabled) config.audioSampleRate else 0,
+            audioChannels = if (audioEnabled) config.audioChannels else 0,
+            audioBytesPerSample = if (audioEnabled) 2 else 0,
+            encoderName = negotiated.encoderName,
+        )
+    }
+
+    /**
      * 尝试启动内部音频采集。**失败不阻断视频**——这是产品决策：
      * 没有录音权限 / 目标 App 禁止采集时，用户至少还能看画面。
      *
@@ -182,6 +247,39 @@ class ScreenSharePipeline(
         L.w(TAG, "音频采集异常: ${t.message}")
         audio = null
         false
+    }
+
+    /**
+     * 测试图样模式的合成音源：20ms 一块 16-bit PCM，按实时节奏交给同一个
+     * [sinkAudio] 出口。时间戳与真实采集一样取 [MonotonicClock]。
+     */
+    private fun tryStartSyntheticAudio(config: SourceConfig): Boolean {
+        val sampleRate = config.audioSampleRate.takeIf { it > 0 } ?: 48_000
+        val channels = config.audioChannels.coerceIn(1, 2)
+        val framesPerChunk = TestPattern.framesPerChunk(sampleRate)
+        val chunkNs = framesPerChunk.toLong() * 1_000_000_000L / sampleRate
+        toneRunning = true
+        toneThread = Thread({
+            var startFrame = 0L
+            var next = clock.nanos()
+            while (toneRunning) {
+                val pcm = ByteArray(framesPerChunk * channels * 2)
+                TestPattern.fillPcm16(pcm, startFrame, sampleRate, channels)
+                sinkAudio(pcm, framesPerChunk, clock.nanos())
+                startFrame += framesPerChunk
+                next += chunkNs
+                val now = clock.nanos()
+                val wait = next - now
+                if (wait > 0) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(wait)
+                } else if (-wait > chunkNs * 5) {
+                    // 落后太多（卡顿/调度延迟）就重新对齐，不做突发补发
+                    next = now
+                }
+            }
+        }, "locoview-test-tone").apply { isDaemon = true; start() }
+        L.i(TAG, "测试音已启动 ${sampleRate}Hz x$channels")
+        return true
     }
 
     /** 内部音频采集需要 MediaProjection 实例——由 capture 模块提供。 */
@@ -222,6 +320,11 @@ class ScreenSharePipeline(
      */
     fun changeQuality(width: Int, height: Int, fps: Int, bitrateBps: Int): SourceInfo? {
         if (!started) return null
+        if (patternMode) {
+            // 图样模式没有 VirtualDisplay 可重建；码率仍可单独调（setBitrate）。
+            L.i(TAG, "测试图样模式不切换分辨率")
+            return null
+        }
         val base = config ?: return null
         val metrics = capture.screenMetrics()
         val target = base.copy(
@@ -312,13 +415,14 @@ class ScreenSharePipeline(
         }
         started = false
         config = null
-        // 顺序：先停音频（它还依赖 projection），再释放显示，最后编码器
+        // 顺序：先停合成源/音频（音频还依赖 projection），再释放显示，最后编码器
         blackHeuristic = null
         _blackScreen.value = false
         runCatching { audio?.stop() }
         audioThread?.interrupt()
         audioThread = null
         audio = null
+        stopTestSources()
         runCatching { capture.release() }
         runCatching { encoder?.stop() }
         encoder = null
@@ -327,12 +431,23 @@ class ScreenSharePipeline(
 
     private fun releaseAll() {
         blackHeuristic = null
+        stopTestSources()
         runCatching { capture.release() }
         runCatching { encoder?.stop() }
         encoder = null
         runCatching { audio?.stop() }
         audio = null
         _blackScreen.value = false
+    }
+
+    /** 停掉测试图样与测试音（真实采集模式下这两个本来就是空的）。 */
+    private fun stopTestSources() {
+        toneRunning = false
+        toneThread?.interrupt()
+        toneThread = null
+        pattern?.stop()
+        pattern = null
+        patternMode = false
     }
 
     fun stats(): PipelineStats = PipelineStats(

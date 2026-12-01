@@ -385,6 +385,19 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * 用测试图样开始共享（诊断）：不申请投屏授权、不采集屏幕，
+     * 画面/声音由本机合成，其余链路与真实共享一致。
+     */
+    fun startTestSharing() {
+        val c = controller ?: return
+        runCatching {
+            c.startTestSharing(_prefs.value.toSourceConfig())
+        }.onFailure {
+            _events.tryEmit(UiEvent.Message(it.message ?: "无法开始测试图样共享"))
+        }
+    }
+
     /** 开关应用级浏览器门户；开启后共享会自动使用 H.264。 */
     fun setWebPortalEnabled(enabled: Boolean) {
         if (enabled) container.webPortal.start(selfId.orEmpty()) else container.webPortal.stop()

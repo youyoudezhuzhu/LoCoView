@@ -184,6 +184,24 @@ class RoomController(
         data: Intent,
         config: SourceConfig,
     ) {
+        startSharingInternal(config) { pipeline -> pipeline.start(resultCode, data, config) }
+    }
+
+    /**
+     * 用**测试图样**开始共享（诊断用，不采集屏幕）。
+     *
+     * 画面与声音由 `ScreenSharePipeline.startTestPattern()` 本机合成，其余链路
+     * （编码、UDP、解码、渲染、浏览器门户）与真实共享完全一致，用来判断卡顿
+     * 是否来自屏幕采集。不需要投屏授权，也不会启动前台服务。
+     */
+    fun startTestSharing(config: SourceConfig) {
+        startSharingInternal(config) { pipeline -> pipeline.startTestPattern(config) }
+    }
+
+    private fun startSharingInternal(
+        config: SourceConfig,
+        start: (ScreenSharePipeline) -> SourceInfo,
+    ) {
         val ctx = container.let { com.jzh.locoview.LoCoViewApp.instance }
         val pipeline = ScreenSharePipeline(
             context = ctx,
@@ -207,11 +225,15 @@ class RoomController(
             config
         }
         try {
-            val info = pipeline.start(resultCode, data, effectiveConfig)
+            val info = start(pipeline)
             _shareInfo.value = info
             _shareError.value = null
             _shareWarning.value = null
-            observeBlackScreen(pipeline)
+            if (pipeline.isTestPattern) {
+                _shareWarning.value = "当前共享的是测试图样（诊断用），不是屏幕内容。"
+            } else {
+                observeBlackScreen(pipeline)
+            }
 
             // 启动媒体枢纽：观看者凭票据向这里订阅
             val hub = com.jzh.locoview.media.transport.MediaHub(
