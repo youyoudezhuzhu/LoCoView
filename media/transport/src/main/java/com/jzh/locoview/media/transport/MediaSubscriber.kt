@@ -26,8 +26,26 @@ class MediaSubscriber(
     private var socket: DatagramSocket? = null
     private var subscribed = false
 
+    /**
+     * 串行化 socket 的发送与关闭。
+     *
+     * 观看者在切换房间/关页面时，控制线程会关闭 socket，而媒体线程可能正在
+     * 发关键帧请求。两者并发踩到已释放的 fd 会在部分 Android 版本上
+     * 直接 SIGSEGV（而不是抛 IOException），所以必须在这里互斥。
+     */
+    private val ioLock = Any()
+
     val localPort: Int get() = socket?.localPort ?: 0
     val isSubscribed: Boolean get() = subscribed
+
+    /**
+     * 订阅成功后已经绑定好的 socket；接收端必须复用它。
+     *
+     * 不能再用 `DatagramSocket(localPort)` 新建一个：同一 UDP 端口不能
+     * 在没有 SO_REUSEADDR 的情况下绑两次，而且订阅包的源端口就是媒体
+     * 回包的目标端口——复用才能在 NAT/防火墙下正常收流。
+     */
+    val receiveSocket: DatagramSocket? get() = socket
 
     /** 绑定本地端口并发送订阅，返回本地端口。失败抛异常。 */
     fun subscribe(userId: String, attempts: Int = 3): Int {
@@ -48,7 +66,8 @@ class MediaSubscriber(
                 try {
                     val pkt = DatagramPacket(buf, buf.size)
                     sock.receive(pkt)
-                    if (pkt.length >= 11 &&
+                    // ACK 固定 10 字节：LCVS + type + flags + "OK"。
+                    if (pkt.length >= 6 &&
                         buf[0] == 'L'.code.toByte() && buf[1] == 'C'.code.toByte() &&
                         buf[2] == 'V'.code.toByte() && buf[3] == 'S'.code.toByte() &&
                         buf[4].toInt() == MediaHub.TYPE_SUBSCRIBE_ACK
@@ -64,28 +83,40 @@ class MediaSubscriber(
             }
             L.d(TAG, "订阅无响应，第 ${i + 1} 次重试")
         }
+        // 失败时先尽力通知共享者移除（若它其实收到了订阅），再释放 socket，
+        // 避免每次重试都在共享者侧留下一个"幽灵观众"。
+        runCatching {
+            val p = MediaHub.buildUnsubscribe(ticket)
+            sock.send(DatagramPacket(p, p.size, target, port))
+        }
+        runCatching { sock.close() }
+        socket = null
         throw IllegalStateException("无法订阅媒体流，请确认与共享者在同一网络")
     }
 
     /** 请求关键帧（长时间收不到 IDR 时调用）。 */
     fun requestKeyFrame() {
-        val sock = socket ?: return
-        runCatching {
-            val target = InetAddress.getByName(host)
-            val p = MediaHub.buildKeyFrameRequest(ticket)
-            sock.send(DatagramPacket(p, p.size, target, port))
+        synchronized(ioLock) {
+            val sock = socket ?: return
+            runCatching {
+                val target = InetAddress.getByName(host)
+                val p = MediaHub.buildKeyFrameRequest(ticket)
+                sock.send(DatagramPacket(p, p.size, target, port))
+            }
         }
     }
 
     fun close() {
-        runCatching {
-            val target = InetAddress.getByName(host)
-            val p = MediaHub.buildUnsubscribe(ticket)
-            socket?.send(DatagramPacket(p, p.size, target, port))
+        synchronized(ioLock) {
+            runCatching {
+                val target = InetAddress.getByName(host)
+                val p = MediaHub.buildUnsubscribe(ticket)
+                socket?.send(DatagramPacket(p, p.size, target, port))
+            }
+            runCatching { socket?.close() }
+            socket = null
+            subscribed = false
         }
-        runCatching { socket?.close() }
-        socket = null
-        subscribed = false
     }
 
     private companion object { const val TAG = "MediaSubscriber" }

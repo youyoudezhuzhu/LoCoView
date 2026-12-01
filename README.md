@@ -7,7 +7,7 @@
 局域网多人同步观影 · 无需服务器 · 无需账号 · 无需公网
 
 [![Build](https://github.com/youyoudezhuzhu/LoCoView/actions/workflows/build.yml/badge.svg)](https://github.com/youyoudezhuzhu/LoCoView/actions)
-[![Release](https://img.shields.io/badge/version-0.1.0--alpha.2-orange)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/version-0.1.0--alpha.3-orange)](CHANGELOG.md)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84)](https://developer.android.com/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -26,7 +26,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 
 ## 当前状态
 
-> **v0.1.0-alpha.2 · 可运行原型**
+> **v0.1.0-alpha.3 · 可运行原型**
 
 代码、界面和媒体链路已经整合为一个可安装的 APK。当前验证程度：
 
@@ -34,10 +34,10 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 |---|---|
 | 模拟器（Pixel 6 / API 34）上的完整 UI 流程 | **第二台 Android 设备上的应用内端到端播放** |
 | OnePlus GM1911（Android 16 / API 36）真机：安装、权限、前台服务、真实采集与 H.264/H.265 编码 | 接收端解码、Surface 渲染、音频输出、音画同步 |
-| 真机 + 真实 Wi-Fi + PC Edge：浏览器 MSE 出画面（1920×1080，无音频） | 真机上的端到端延迟、音画偏差、观众间偏差 |
+| 真机 + 真实 Wi-Fi + PC Edge：浏览器门户找房间、加入、MSE 出画面（1920×1080，无音频） | 真机上的端到端延迟、音画偏差、观众间偏差 |
 | 模拟器 ↔ 真机互相加入、成员列表一致（2/8）、聊天与共享状态同步 | 扫码加入、双机发现稳定性、动态画质实际降档 |
 | 诊断页真实指标展示、报告导出到系统分享面板 | 浏览器延迟、长时间稳定性与兼容矩阵 |
-| 90 项 JVM 单元测试 | 弱网、长稳、8 人与兼容性矩阵 |
+| 88 项 JVM 单元测试 | 弱网、长稳、8 人与兼容性矩阵 |
 
 **仍没有第二台 Android 设备上的应用内播放证据，也没有端到端性能数据。**
 真机 ↔ 模拟器的媒体订阅被 Windows 模拟器 NAT 挡住（K-MEDIA-13），
@@ -61,7 +61,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 
 真机截图（OnePlus GM1911，Android 16，浅色主题）：
 
-| 首页 | 房间 | 邀请（浏览器模式） |
+| 首页 | 房间 | 邀请 |
 |---|---|---|
 | ![真机首页](docs/images/real-device-home.png) | ![真机房间](docs/images/real-device-room.png) | ![真机邀请](docs/images/real-device-invite-browser.png) |
 
@@ -82,7 +82,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 | 同步 | 四时间戳时钟同步 + 音频主时钟 + 视频按音频时间戳调度（等待 / 立即 / 丢帧 / 重锚） | 算法有单测，端到端未联调 |
 | 聊天 | 直播浮层 / 弹幕 / 纯净三种模式，每人独立偏好；弹幕轨道与样式可调 | 已实现 |
 | 诊断 | 采集、编码、网络、同步指标，区分实测 / 估算 / 目标；报告可导出 | 已实现并验证导出 |
-| 浏览器加入 | fMP4 + MSE，邀请页开关；真机 + 真实 Wi-Fi + PC Edge 已验证出画面，**无音频，延迟未测** | 实验性，默认关闭 |
+| 浏览器加入 | 应用级 Web 门户（设置页开关，`http://<手机IP>:45763/`）：可搜索全网房间、加入观看、聊天、改资料、调弹幕；只读观众，不能共享。fMP4 + MSE + 原生全屏/画中画；真机 + 真实 Wi-Fi + PC Edge 已验证，**无音频，延迟未测** | 实验性，默认关闭 |
 | 内容保护 | 检测到疑似黑屏（DRM / FLAG_SECURE）时提示，**绝不绕过系统内容保护** | 启发式，已实现 |
 
 ## 快速开始
@@ -93,6 +93,9 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 2. 两台以上手机连接**同一个 Wi-Fi**（或同一热点）。
 3. 一台手机点「开一场」，其他人从首页列表加入（或扫码 / 输入地址）。
 4. 共享者点「开始共享」，授予屏幕录制权限 → 其他人进入观看。
+5. 想让电脑/iPad 看：在任意一台手机上打开「设置 → 允许浏览器观看」，
+   用电脑浏览器访问显示的 `http://<手机IP>:45763/`，选择房间加入即可。
+   浏览器只能观看，不能共享，也没有声音。
 
 > **路由器提示**：如果开了「AP 隔离 / 客户端隔离」，设备之间无法互相发现。
 > 此时请用房间二维码或手动输入 IP 加入。
@@ -134,10 +137,11 @@ keyPassword=<password>
 ```
 LoCoView
 ├── app                      # Activity、导航、SessionViewModel、Compose UI
-│   └── ui
-│       ├── theme            # 配色 / 字体 / 形状
-│       ├── components       # 通用组件
-│       └── screens          # 首页 / 房间 / 观看 / 设置 / 诊断 / 扫码
+│   ├── ui
+│   │   ├── theme            # 配色 / 字体 / 形状
+│   │   ├── components       # 通用组件
+│   │   └── screens          # 首页 / 房间 / 观看 / 设置 / 诊断 / 扫码
+│   └── web                  # 应用级浏览器门户（HTTP/JSON + fMP4 over MSE）
 ├── core
 │   ├── model                # 用户 / 房间 / 聊天 / 共享状态
 │   ├── common               # 单调时钟、日志
@@ -179,7 +183,7 @@ LoCoView
 | [测试计划](docs/TEST_PLAN.md) | 单元 / 集成 / 真机 / 压力测试 |
 | [验收报告](docs/ACCEPTANCE_REPORT.md) | 逐项对照需求，标明验证状态 |
 | [已知问题](docs/KNOWN_ISSUES.md) | 未解决问题与后续计划 |
-| [浏览器模式](docs/BROWSER_MODE.md) | 实验性：fMP4 + MSE，真机已验证画面，延迟与兼容性待验 |
+| [浏览器门户](docs/BROWSER_MODE.md) | 应用级、去中心化、全网房间列表；fMP4 + MSE；真机已验证画面，延迟与兼容性待验 |
 
 ## 明确不做（第一阶段）
 

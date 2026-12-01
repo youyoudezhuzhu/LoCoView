@@ -100,6 +100,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     val pendingJoin by viewModel.pendingJoin.collectAsState()
     val rooms by viewModel.nearbyRooms.collectAsState()
     val scanStatus by viewModel.scanStatus.collectAsState()
+    val webPortal by viewModel.webPortal.collectAsState()
 
     var routeName by rememberSaveable { mutableStateOf(Route.HOME.name) }
     val route = runCatching { Route.valueOf(routeName) }.getOrDefault(Route.HOME)
@@ -328,6 +329,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             prefs = prefs,
                             addressLabel = viewModel.localAddressLabel(),
                             version = viewModel.appVersion(),
+                            webPortal = webPortal,
                             onBack = { go(Route.HOME) },
                             onEditProfile = { showProfile = true },
                             onOpenDiagnostics = {
@@ -341,6 +343,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             onSetCaptureAudio = viewModel::setCaptureAudio,
                             onSetCodec = viewModel::setVideoCodec,
                             onSetDisplayMode = viewModel::setDisplayMode,
+                            onSetWebPortal = viewModel::setWebPortalEnabled,
                         )
 
                         Route.DIAGNOSTICS -> {
@@ -453,10 +456,6 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
             } else null,
             hasPassword = summary?.hasPassword == true,
             onDismiss = { showInvite = false },
-            browser = ui.browser,
-            // 共享开始前也允许打开：它会决定开始共享时使用 H.264 并自动开服务。
-            canEnableBrowser = true,
-            onSetBrowser = viewModel::setBrowserMode,
         )
     }
 

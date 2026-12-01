@@ -7,16 +7,18 @@
 > - ⚪ **已知限制**：设计上不解决，已在文档中说明
 >
 > **本报告仍不包含第二台 Android 设备的端到端播放数据。** 真机部分见 §16：
-> 已在 OnePlus GM1911（Android 16）上验证采集、编码、房间链路与浏览器观看，
+> 已在 OnePlus GM1911（Android 16）上验证采集、编码、房间链路与浏览器门户，
 > 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
 > 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
+>
+> **alpha.3 变更摘要见 §17**；§1–§16 保留 alpha.2 的验收记录。
 
-- 版本：`0.1.0-alpha.2`
+- 版本：`0.1.0-alpha.3`（§1–§16 记录的是 alpha.2 构建）
 - 日期：2026-12-01
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
   Wi-Fi `192.168.31.60`；另用 Windows PC 的 Edge 作为浏览器观看端
-- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 90 项
+- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 88 项
 - 本轮验证方式：模拟器与真机 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
 
 ## 1. 项目与工程
@@ -197,7 +199,9 @@
 
 ## 12. 单元测试
 
-本地执行 `./gradlew test`，**90 项唯一测试方法全部通过**（debug 与 release 两个变体各跑一遍）：
+alpha.3 本地执行 `./gradlew testDebugUnitTest`，**88 项唯一测试方法全部通过**。
+alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下表为当时清单；
+旧的 `BrowserStreamServerTest`（2 项）已随房间级浏览器模式删除：
 
 | 模块 | 测试类 | 项数 |
 |---|---|---|
@@ -212,13 +216,12 @@
 | `app` | `QrPayloadTest` | 6 |
 | `media:encoder` | `AdaptiveQualityTest` | 8 |
 | `media:encoder` | `BlackScreenHeuristicTest` | 5 |
-| `media:transport` | `BrowserStreamServerTest` | 2 |
-| **合计** | | **90** |
+| **合计（alpha.3）** | | **88** |
 
 覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
 fMP4 初始化段与分片偏移；Annex-B 起始码；音频时钟锚定；视频调度四决策；
 IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）；
-自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值；浏览器流服务的 chunked 推送与令牌拒绝。
+自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值。
 
 **未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、
 `media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
@@ -233,9 +236,20 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | 大小 | debug 约 67 MB，含 CameraX / ZXing / 图标库；release 约 50 MB（未压缩资源） |
 | SHA-256 前缀 | `b82cf603e01c9a0b…`（debug，alpha.2 构建）<br>`37fe71173181694f…`（release，alpha.2 构建） |
 | 包名 | `com.jzh.locoview` |
-| versionName | `0.1.0-alpha.2`（versionCode 2） |
+| versionName | `0.1.0-alpha.2`（versionCode 2）；alpha.3 为 `0.1.0-alpha.3`（versionCode 3） |
 | minSdk / targetSdk | 29 / 36 |
 | 签名 | release 使用仓库外固定证书（`CN=LoCoView, OU=Release…`，证书 SHA-256 `b370f5dd5025ed8e…`）；`apksigner verify` 通过。密钥与口令存于 `~/.locoview/`，不入库 |
+
+**alpha.3 构建结果**（2026-12-01，本地）：
+
+| 项 | 结果 |
+|---|---|
+| 命令 | `./gradlew :app:assembleRelease :app:testDebugUnitTest lintDebug` |
+| 结果 | BUILD SUCCESSFUL；88 项单测 0 失败 |
+| release 产物 | `app-release.apk`，**7,207,707 字节**，已签名 |
+| SHA-256 | `374731c034906857284a2da1ee4d9a1c5a91050254eeceaf5c6be3e349d84071` |
+| 签名证书 | SHA-256 `b370f5dd5025ed8ec4f0c9e75fbb3ee733631f2d04cde096be1d851fc2d73526` |
+| R8 | `isMinifyEnabled=true`、`isShrinkResources=true`；为规避原生崩溃加 `-dontoptimize` |
 
 **云端 CI 未在本轮重做后执行**；工作流文件保留，推送后需重新确认。
 
@@ -278,15 +292,15 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
    动态画质也只在单测里验证过决策，未触发真实升降档。
 3. **扫码加入未验证**（模拟器无相机，真机未走到扫码）；mDNS / IPv6 发现只在
    模拟器 ↔ 真机之间成功发现过一次，稳定性未测。
-4. **浏览器模式是实验性**：真机 + PC Edge 能出画面，但没有音频，
-   延迟、长时间稳定性与浏览器兼容矩阵未测。
+4. **浏览器门户是实验性**：真机 + PC Edge 能找房间、加入、出画面，
+   但没有音频，延迟、长时间稳定性与浏览器兼容矩阵未测。
 5. **DRM 黑屏只是启发式提示**：依据编码帧大小，可能误报或漏报；绝不绕过内容保护。
 6. **i18n 未接线**：界面文案直接写在 Compose 中，默认只有简体中文。
 
 下一步仍是准备**两台同网段真机**（最好再有一台低端机），按 `docs/TEST_PLAN.md`
 跑端到端链路与性能矩阵。
 
-## 16. 真机验证记录（2026-12-01）
+## 16. 真机验证记录（2026-12-01，alpha.2）
 
 ### 16.1 设备与环境
 
@@ -348,3 +362,56 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 这是 **Windows 上 Android 模拟器的 NAT 限制**，不是应用逻辑的验证结论：
 应用侧已在真机上确认订阅包格式、源端口与发送行为正确。
 `KNOWN_ISSUES.md` 中记为 K-MEDIA-13。
+
+## 17. alpha.3 增量验收（2026-12-01）
+
+### 17.1 浏览器观看改为应用级门户
+
+| 项 | 实现 | 验证 | 状态 |
+|---|---|---|---|
+| 应用级开关 | 设置页「允许浏览器观看」，启动 `WebPortalServer`（默认 45763，占用时随机端口） | 真机设置页显示 `http://192.168.31.60:45763/` | ✅ 真机 |
+| 全网房间列表 | 门户持续运行 `RoomScanner`；`/api/rooms` 合并扫描结果与本机当前房间 | 真机房间 + PC 伪造 `LCVD` 房间同时出现 | ✅ 真机 + 伪造节点 |
+| 加入观看 | 每个浏览器会话建立独立 `RoomClient` + `MediaSubscriber` + `Fmp4VideoEncoder` | PC Edge 加入后 App 成员列表出现观众；`readyState=4`、1920×1080、播放时间前进 | ✅ 真机 |
+| 只读观众 | 页面与服务端均无共享入口 | 代码审阅 | ✅ |
+| 聊天 / 资料 / 弹幕 | `/api/chat`、`/api/profile`、页面弹幕模式与透明度 | 中文留言与「电脑观众」昵称在 App 侧同步 | ✅ 真机 |
+| 播放器 | 标准 `<video controls muted playsinline>`；全屏 + 横屏锁定；画中画 | `requestFullscreen` / `requestPictureInPicture` 接口存在；实际横竖屏/PiP 交互未逐项截图 | 🟡 部分验证 |
+| 会话治理 | HttpOnly `lv_sid`；30s 闲置回收；最多 8 会话；`pagehide` beacon 离开 | 关闭页面后会话与媒体订阅回收 | ✅ 真机 |
+
+### 17.2 alpha.3 修复
+
+| 问题 | 根因 | 修复 |
+|---|---|---|
+| 开热点时显示 `127.0.0.1` | 热点/AP 接口未纳入候选，失败后回退回环地址 | 补全接口判定；无地址时返回空串，由 UI 提示 |
+| 浏览器「无法订阅媒体流」 | 订阅 ACK 固定 10 字节，校验条件要求 ≥11 | 改为 ≥6 并校验 magic/type |
+| 共享者出现幽灵观众 | 订阅失败只关 socket，不发 UNSUBSCRIBE | 失败路径先发 UNSUBSCRIBE 再关闭 |
+| 停止共享时偶发原生崩溃 | 订阅与接收共用 socket，停止阶段重复 close fd | 接收端只关闭自己创建的 socket；订阅发送/关闭加互斥 |
+| 媒体每秒重建 | `startMedia` 先 `stopMedia` 清空 `sharingKey`，随后读到空 key | 停止后重新计算 key |
+| init 段每秒重发 | 重复 SPS/PPS 触发 muxer 重建 | 配置未变化时复用 |
+| 改头像重置昵称输入 | 身份渲染覆盖输入框 | 拆分选择同步与文本赋值 |
+| 长连接导致门户不可达 | 按 IP 连接数上限误伤长流 | 移除按 IP 上限，改为会话闲置回收 |
+
+### 17.3 release R8 与原生崩溃（未完全解决）
+
+- 开启 R8 优化（4,565,638 字节）时，浏览器关闭页面触发 `/api/leave` 后，
+  进程在 `locoview-portal` 线程出现 SIGSEGV（可复现，无 tombstone）。
+- 已加入 socket 互斥仍未消除；debug 构建连续 5 次关闭页面稳定。
+- 当前发布版使用 `-dontoptimize`（7,207,707 字节），连续 3 次关闭页面稳定；
+  仍保留裁剪与资源压缩。
+- **根因尚未定位**，不能声称该崩溃已修复；只是当前构建未复现。
+
+### 17.4 alpha.3 未验证
+
+- 浏览器首帧/持续延迟、>30 分钟稳定性、Safari / Firefox / 移动浏览器；
+- 两台真实 Android 手机同时开房间、由一个门户跨节点加入；
+- 真机开热点（AP）后的实际地址与跨设备访问；
+- 浏览器横屏全屏与画中画的真实交互（仅确认 API 存在）；
+- 浏览器无音频、H.265 不支持（设计限制）。
+
+### 17.5 去中心化架构结论
+
+浏览器门户不是中心服务器：每台 App 都可以独立开启门户，门户只代理
+**单个浏览器会话**的加入与订阅；房间列表来自各 App 原有的广播发现，
+因此在任意节点打开门户都能看到全网房间。浏览器除不能共享外，
+在房间内与 App 观众等价。浏览器入口仍需一个节点地址 `IP:45763`；
+局域网域名依赖路由器本地 DNS 或 mDNS，当前不作为承诺，详见
+`docs/BROWSER_MODE.md` §2。

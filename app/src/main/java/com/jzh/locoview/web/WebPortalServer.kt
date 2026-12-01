@@ -1,0 +1,1041 @@
+package com.jzh.locoview.web
+
+import com.jzh.locoview.AppContainer
+import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.model.JoinOutcome
+import com.jzh.locoview.core.model.RoomSummary
+import com.jzh.locoview.core.model.UserProfile
+import com.jzh.locoview.core.network.LanAddress
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+
+/**
+ * 应用级 Web 门户：浏览器在局域网内打开 `http://<手机IP>:端口/`，
+ * 可以看到附近房间、加入、观看、聊天、改昵称头像和弹幕设置。
+ *
+ * 与旧的"房间内浏览器模式"的区别：
+ * - 门户属于**应用**，不要求本机正在共享，也不要求本机在房间内；
+ * - 浏览器可以加入**任意**发现到的房间（本机作为代理替它建立 RoomClient）；
+ * - 浏览器**只能观看**，不提供共享入口；
+ * - 播放器使用标准 `<video>` + MSE，支持原生控制条、全屏与画中画。
+ */
+class WebPortalServer(
+    private val container: AppContainer,
+    private val preferredPort: Int = DEFAULT_PORT,
+) {
+    data class State(
+        val enabled: Boolean = false,
+        val host: String = "",
+        val port: Int = DEFAULT_PORT,
+        val sessions: Int = 0,
+        val viewers: Int = 0,
+        val error: String? = null,
+    ) {
+        val url: String
+            get() = if (enabled && host.isNotBlank() && port > 0) {
+                "http://${LanAddress.formatHostPort(host, port)}/"
+            } else ""
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+    private var ticker: Job? = null
+    @Volatile private var running = false
+
+    private val sessions = ConcurrentHashMap<String, WebRoomSession>()
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    fun start(): State {
+        if (running) return _state.value
+        val bound = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(preferredPort))
+            }
+        } catch (t: Throwable) {
+            L.w(TAG, "端口 $preferredPort 不可用，改用随机端口: ${t.message}")
+            try {
+                ServerSocket(0)
+            } catch (t2: Throwable) {
+                _state.value = State(error = "无法启动浏览器入口：${t2.message}")
+                return _state.value
+            }
+        }
+        serverSocket = bound
+        running = true
+        // 门户需要持续发现附近房间；即使 App 已进入某个房间也要继续扫描。
+        runCatching { container.scanner.start() }
+        val host = LanAddress.primaryHostAddress().orEmpty()
+        _state.value = State(enabled = true, host = host, port = bound.localPort)
+        acceptThread = thread(name = "locoview-portal-accept", isDaemon = true) {
+            acceptLoop(bound)
+        }
+        ticker = scope.launch {
+            while (isActive && running) {
+                delay(2_000)
+                // 浏览器直接关标签页不会发 /api/leave；靠轮询心跳回收会话，
+                // 否则它会一直占着房间名额和一条媒体订阅。
+                val now = System.currentTimeMillis()
+                sessions.values.filter { now - it.lastSeenMs > SESSION_IDLE_MS }.forEach { s ->
+                    sessions.remove(s.id)
+                    s.closeNow()
+                    L.i(TAG, "回收闲置浏览器会话 ${s.id.take(8)}（${s.browserAddress}）")
+                }
+                _state.value = _state.value.copy(
+                    sessions = sessions.size,
+                    viewers = sessions.values.sumOf { it.streamCount() },
+                    host = LanAddress.primaryHostAddress().orEmpty(),
+                )
+            }
+        }
+        L.i(TAG, "浏览器门户已启动 ${_state.value.url}")
+        return _state.value
+    }
+
+    fun stop() {
+        running = false
+        ticker?.cancel(); ticker = null
+        sessions.values.forEach { it.closeNow() }
+        sessions.clear()
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        acceptThread = null
+        _state.value = State()
+        L.i(TAG, "浏览器门户已停止")
+    }
+
+    private fun acceptLoop(ss: ServerSocket) {
+        while (running && !ss.isClosed) {
+            val socket = try {
+                ss.accept()
+            } catch (t: Throwable) {
+                if (!running) break
+                L.d(TAG, "accept 结束: ${t.message}")
+                break
+            }
+            val ip = socket.inetAddress?.hostAddress ?: "?"
+            thread(name = "locoview-portal-conn", isDaemon = true) {
+                try {
+                    socket.tcpNoDelay = true
+                    handle(socket, ip)
+                } catch (e: IOException) {
+                    // 浏览器关标签页是常态
+                } catch (e: Throwable) {
+                    L.d(TAG, "门户连接异常: ${e.message}")
+                } finally {
+                    val streaming = sessions.values.any { it.isStreaming(socket) }
+                    if (!streaming) runCatching { socket.close() }
+                }
+            }
+        }
+    }
+
+    private fun handle(socket: Socket, ip: String) {
+        val input = BufferedInputStream(socket.getInputStream(), 8 * 1024)
+        val requestLine = readLine(input) ?: return
+        val parts = requestLine.split(' ')
+        if (parts.size < 2) return sendText(socket, 400, "Bad Request")
+        val method = parts[0]
+        val fullPath = parts[1]
+        var contentLength = 0
+        var cookie: String? = null
+        var line: String?
+        do {
+            line = readLine(input)
+            if (line == null) break
+            if (line.startsWith("Content-Length:", true)) {
+                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+            } else if (line.startsWith("Cookie:", true)) {
+                cookie = line.substringAfter(':').trim()
+            }
+        } while (line.isNotEmpty())
+        val path = fullPath.substringBefore('?')
+
+        when {
+            method == "GET" && (path == "/" || path == "/index.html") ->
+                sendHtml(socket, PORTAL_HTML)
+
+            method == "GET" && path == "/api/rooms" ->
+                sendJson(socket, 200, roomsJson().toString())
+
+            method == "POST" && path == "/api/join" -> {
+                val body = parseBody(readBody(input, contentLength))
+                handleJoin(socket, ip, body)
+            }
+
+            method == "GET" && path == "/api/session" -> {
+                val session = sessionOf(cookie) ?: return sendJson(socket, 401, err("no_session"))
+                sendJson(socket, 200, session.toJson().toString())
+            }
+
+            method == "POST" && path == "/api/chat" -> {
+                val session = sessionOf(cookie) ?: return sendJson(socket, 401, err("no_session"))
+                val obj = parseBody(readBody(input, contentLength))
+                val text = obj.optString("text")
+                val ok = session.sendChat(text)
+                sendJson(socket, if (ok) 200 else 400, JSONObject().put("ok", ok).toString())
+            }
+
+            method == "POST" && path == "/api/profile" -> {
+                val session = sessionOf(cookie) ?: return sendJson(socket, 401, err("no_session"))
+                val obj = parseBody(readBody(input, contentLength))
+                val ok = session.updateProfile(
+                    obj.optString("nickname"),
+                    obj.optString("avatar"),
+                )
+                sendJson(socket, if (ok) 200 else 400, JSONObject().put("ok", ok).toString())
+            }
+
+            method == "POST" && path == "/api/leave" -> {
+                val session = sessionOf(cookie)
+                if (session != null) {
+                    L.i(TAG, "收到浏览器 leave ${session.id.take(8)}")
+                    runBlocking { runCatching { session.leave() } }
+                    sessions.remove(session.id)
+                }
+                sendJson(socket, 200, JSONObject().put("ok", true).toString())
+            }
+
+            method == "GET" && path == "/stream/init.mp4" -> {
+                val session = sessionOf(cookie) ?: return sendText(socket, 403, "forbidden")
+                val init = session.initSegment
+                if (init == null) return sendText(socket, 503, "编码器尚未就绪")
+                sendBytes(socket, 200, "video/mp4", init)
+            }
+
+            method == "GET" && path == "/stream/live.mp4" -> {
+                val session = sessionOf(cookie) ?: return sendText(socket, 403, "forbidden")
+                session.registerStream(socket)
+            }
+
+            else -> sendText(socket, 404, "Not Found")
+        }
+    }
+
+    private fun handleJoin(socket: Socket, ip: String, body: JSONObject) {
+        if (sessions.size >= MAX_SESSIONS) {
+            return sendJson(socket, 429, err("too_many_sessions"))
+        }
+        val host = body.optString("host").trim().removePrefix("[").removeSuffix("]")
+        val port = body.optInt("port", 0)
+        if (host.isBlank() || port !in 1..65535) {
+            return sendJson(socket, 400, err("bad_address"))
+        }
+        // 每个浏览器会话（标签页）分配独立 UserId：同一浏览器的两个标签页
+        // 就是两个观众，否则会被房间的"同一身份只保留一个连接"逻辑互相踢下线。
+        // 昵称/头像仍然来自浏览器本地存储，展示身份保持稳定。
+        val profile = WebRoomSession.profileFrom(
+            rawId = null,
+            nickname = body.optString("nickname"),
+            avatar = body.optString("avatar"),
+        )
+        val password = body.optString("password").takeIf { it.isNotBlank() }
+        val id = randomId()
+        val session = WebRoomSession(
+            id = id,
+            clock = container.clock,
+            initialProfile = profile,
+            host = host,
+            port = port,
+            password = password,
+            browserAddress = ip,
+        )
+        val outcome = runBlocking { session.join() }
+        when (outcome) {
+            is JoinOutcome.Success -> {
+                sessions[id] = session
+                session.startObserving()
+                val headers = "Set-Cookie: lv_sid=$id; Path=/; HttpOnly; SameSite=Lax\r\n"
+                sendJson(socket, 200, session.toJson().toString(), extraHeaders = headers)
+                L.i(TAG, "浏览器 $ip 加入房间 ${outcome.room.summary.name}")
+            }
+            JoinOutcome.WrongPassword -> sendJson(socket, 401, err("wrong_password"))
+            JoinOutcome.RoomFull -> sendJson(socket, 409, err("room_full"))
+            JoinOutcome.RoomClosed -> sendJson(socket, 410, err("room_closed"))
+            JoinOutcome.Rejected -> sendJson(socket, 403, err("rejected"))
+            is JoinOutcome.Failed -> sendJson(socket, 502, err("failed", outcome.reason))
+        }
+        if (outcome !is JoinOutcome.Success) session.closeNow()
+    }
+
+    private fun roomsJson(): JSONObject {
+        val list = LinkedHashMap<String, RoomSummary>()
+        container.scanner.rooms.value.forEach { list[it.roomId] = it }
+        val current = container.session?.let { s ->
+            s.server?.summary() ?: s.client?.room?.value?.summary
+        }
+        if (current != null) list[current.roomId] = current
+        val arr = JSONArray()
+        list.values.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("roomId", r.roomId)
+                put("name", r.name)
+                put("host", r.hostNickname)
+                put("hostAvatar", r.hostAvatar)
+                put("hostAddress", r.hostAddress)
+                put("controlPort", r.controlPort)
+                put("members", r.memberCount)
+                put("maxMembers", r.maxMembers)
+                put("hasPassword", r.hasPassword)
+                put("open", r.open)
+                put("sharing", r.sharing.active)
+                put("quality", r.sharing.qualityLabel)
+                put("codec", r.sharing.codecMime)
+            })
+        }
+        return JSONObject().put("rooms", arr)
+    }
+
+    private fun sessionOf(cookie: String?): WebRoomSession? {
+        val sid = cookie?.split(';')
+            ?.map { it.trim() }
+            ?.firstOrNull { it.startsWith("lv_sid=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+            ?: return null
+        return sessions[sid]?.also { it.touch() }
+    }
+
+    // ---------------- HTTP 工具 ----------------
+
+    private fun readLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) {
+                if (sb.endsWith("\r")) sb.setLength(sb.length - 1)
+                return sb.toString()
+            }
+            if (sb.length > 16 * 1024) return null
+            sb.append(b.toChar())
+        }
+    }
+
+    private fun readBody(input: InputStream, length: Int): String {
+        if (length <= 0) return ""
+        val n = length.coerceAtMost(16 * 1024)
+        val buf = ByteArray(n)
+        var read = 0
+        while (read < n) {
+            val r = input.read(buf, read, n - read)
+            if (r < 0) break
+            read += r
+        }
+        return String(buf, 0, read, Charsets.UTF_8)
+    }
+
+    private fun parseBody(raw: String): JSONObject =
+        runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+
+    private fun err(code: String, message: String = code): String =
+        JSONObject().put("ok", false).put("error", code).put("message", message).toString()
+
+    private fun sendJson(socket: Socket, code: Int, body: String, extraHeaders: String = "") {
+        sendBytes(socket, code, "application/json; charset=utf-8", body.toByteArray(), extraHeaders)
+    }
+
+    private fun sendText(socket: Socket, code: Int, message: String) {
+        sendBytes(socket, code, "text/plain; charset=utf-8", message.toByteArray())
+    }
+
+    private fun sendHtml(socket: Socket, html: String) {
+        sendBytes(socket, 200, "text/html; charset=utf-8", html.toByteArray(), cache = false)
+    }
+
+    private fun sendBytes(
+        socket: Socket,
+        code: Int,
+        contentType: String,
+        body: ByteArray,
+        extraHeaders: String = "",
+        cache: Boolean = false,
+    ) {
+        runCatching {
+            val head = buildString {
+                append("HTTP/1.1 $code ${reason(code)}\r\n")
+                append("Content-Type: $contentType\r\n")
+                append("Content-Length: ${body.size}\r\n")
+                append("X-Content-Type-Options: nosniff\r\n")
+                if (!cache) append("Cache-Control: no-store\r\n")
+                append(extraHeaders)
+                append("Connection: close\r\n\r\n")
+            }
+            val out = BufferedOutputStream(socket.getOutputStream())
+            out.write(head.toByteArray(Charsets.US_ASCII))
+            out.write(body)
+            out.flush()
+        }
+        runCatching { socket.close() }
+    }
+
+    private fun reason(code: Int): String = when (code) {
+        200 -> "OK"; 400 -> "Bad Request"; 401 -> "Unauthorized"; 403 -> "Forbidden"
+        404 -> "Not Found"; 409 -> "Conflict"; 410 -> "Gone"; 429 -> "Too Many Requests"
+        502 -> "Bad Gateway"; 503 -> "Service Unavailable"; else -> "OK"
+    }
+
+    private fun randomId(): String {
+        val b = ByteArray(16)
+        SecureRandom().nextBytes(b)
+        return b.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val TAG = "WebPortal"
+        const val DEFAULT_PORT = 45763
+        private const val MAX_SESSIONS = 8
+        /** 浏览器关标签页后不再轮询，超过这个时间就回收会话。 */
+        private const val SESSION_IDLE_MS = 30_000L
+
+        /**
+         * 门户页面。单文件、无外部依赖（局域网可能没有外网）。
+         *
+         * 播放器是标准 `<video>` + MSE：原生控制条、全屏 API、画中画 API
+         * 都由浏览器提供，和"通用播放器接口"的预期一致。
+         */
+        val PORTAL_HTML: String = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0E1014">
+<title>LoCoView · 局域网同屏</title>
+<style>
+  :root{
+    --bg:#0E1014;--surface:#171A20;--high:#1D2128;--text:#E8EBEF;--muted:#A8B0BC;
+    --faint:#78818F;--accent:#E0A34D;--accent2:#F2C078;--live:#E5484D;--hairline:#262B33;
+    --mint:#7FD6B0;--radius:18px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif}
+  body{overflow-x:hidden}
+  button,input{font-family:inherit}
+  button{cursor:pointer;border:none;background:none;color:inherit}
+  .page{max-width:1080px;margin:0 auto;padding:0 18px 110px}
+  header.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;
+    padding:calc(env(safe-area-inset-top) + 16px) 0 14px;background:rgba(14,16,20,.86);
+    backdrop-filter:blur(14px)}
+  .brand{display:flex;flex-direction:column;gap:1px;flex:1}
+  .brand b{font-size:19px;letter-spacing:.4px;font-weight:650}
+  .brand span{font-size:11px;color:var(--faint);letter-spacing:2.6px;text-transform:uppercase}
+  .identity{display:flex;align-items:center;gap:9px;background:var(--surface);
+    border:1px solid var(--hairline);border-radius:999px;padding:5px 12px 5px 5px;max-width:46vw}
+  .identity .av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+    background:var(--high);font-size:17px}
+  .identity .nm{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hero{margin:8px 0 22px;border-radius:24px;padding:22px;background:
+    radial-gradient(120% 140% at 100% 0%,rgba(224,163,77,.18),transparent 55%),
+    linear-gradient(160deg,#1B1E24,#13161B);border:1px solid var(--hairline)}
+  .hero h1{margin:0 0 6px;font-size:25px;font-weight:600;letter-spacing:.2px}
+  .hero p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.65;max-width:560px}
+  .hero .pill{display:inline-flex;align-items:center;gap:6px;margin-top:14px;padding:5px 10px;
+    border-radius:999px;background:rgba(224,163,77,.12);color:var(--accent2);font-size:11.5px;
+    border:1px solid rgba(224,163,77,.25)}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--live);animation:breath 2.4s infinite}
+  @keyframes breath{0%,100%{opacity:1}50%{opacity:.3}}
+  .section-head{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 12px}
+  .section-head h2{font-size:15px;margin:0;font-weight:600}
+  .section-head button{font-size:12px;color:var(--accent2)}
+  .rooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+  .room{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius);
+    padding:16px;display:flex;flex-direction:column;gap:10px;transition:.18s}
+  .room:hover{transform:translateY(-2px);border-color:#3A404A}
+  .room .top{display:flex;align-items:center;gap:10px}
+  .room .av{width:40px;height:40px;border-radius:12px;background:var(--high);display:grid;
+    place-items:center;font-size:21px;flex:none}
+  .room .t{flex:1;min-width:0}
+  .room .t b{display:block;font-size:14.5px;font-weight:600;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .room .t span{font-size:11.5px;color:var(--faint)}
+  .room .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+  .tag{padding:3px 8px;border-radius:999px;background:var(--high);border:1px solid var(--hairline)}
+  .tag.live{color:#FFB4B6;background:rgba(229,72,77,.12);border-color:rgba(229,72,77,.25)}
+  .tag.quality{color:var(--mint);background:rgba(127,214,176,.1);border-color:rgba(127,214,176,.2)}
+  .room .go{margin-top:2px;padding:10px;border-radius:12px;background:var(--accent);
+    color:#26190A;font-weight:650;font-size:13px;text-align:center}
+  .room .go.off{background:var(--high);color:var(--faint)}
+  .empty{padding:36px 18px;text-align:center;color:var(--faint);font-size:13px;
+    border:1px dashed var(--hairline);border-radius:var(--radius)}
+  .manual{margin-top:20px;background:var(--surface);border:1px solid var(--hairline);
+    border-radius:var(--radius);padding:16px}
+  .manual h3{margin:0 0 10px;font-size:13px;color:var(--muted);font-weight:500}
+  .manual .row{display:flex;gap:8px}
+  .manual input{flex:1;min-width:0;background:var(--high);border:1px solid var(--hairline);
+    border-radius:12px;color:var(--text);padding:11px 12px;font-size:13px;outline:none}
+  .manual button{padding:0 16px;border-radius:12px;background:var(--accent);color:#26190A;
+    font-weight:650;font-size:13px}
+  .note{margin-top:16px;font-size:11.5px;color:var(--faint);line-height:1.6}
+  /* room */
+  #view-room{display:none;position:fixed;inset:0;background:#000;z-index:30}
+  #stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+  #stage video{width:100%;height:100%;object-fit:contain;background:#000}
+  #roomtop{position:absolute;top:0;left:0;right:0;z-index:12;display:flex;align-items:center;
+    gap:10px;padding:calc(env(safe-area-inset-top) + 12px) 14px 12px;
+    background:linear-gradient(180deg,rgba(0,0,0,.78),transparent);transition:.2s}
+  #roomtop .back{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.08);
+    display:grid;place-items:center;font-size:18px;color:#fff}
+  #roomtop .rt{flex:1;min-width:0}
+  #roomtop .rt b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  #roomtop .rt span{font-size:11px;color:#B9C0CA}
+  #roomtop .tools{display:flex;gap:6px}
+  #roomtop .tools button{width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.08);
+    color:#fff;font-size:14px}
+  #danmaku{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:8}
+  .dm{position:absolute;left:100%;white-space:nowrap;color:#fff;font-weight:500;
+    text-shadow:0 1px 3px rgba(0,0,0,.9);will-change:transform;animation:dm linear forwards}
+  @keyframes dm{to{transform:translateX(calc(-100vw - 100%))}}
+  #chatpanel{position:absolute;left:0;right:0;bottom:0;z-index:11;padding:10px 14px
+    calc(env(safe-area-inset-bottom) + 10px);background:linear-gradient(0deg,rgba(0,0,0,.8),transparent)}
+  #chatlist{max-height:34vh;overflow:auto;display:flex;flex-direction:column;gap:5px;
+    padding:4px 0 8px;scrollbar-width:none}
+  #chatlist::-webkit-scrollbar{display:none}
+  .msg{font-size:12.5px;line-height:1.5;word-break:break-word;
+    background:rgba(20,23,28,.72);backdrop-filter:blur(6px);border-radius:12px;padding:6px 10px;
+    align-self:flex-start;max-width:88%}
+  .msg .who{color:var(--accent2);font-size:11px;margin-right:6px}
+  #composer{display:flex;gap:8px}
+  #composer input{flex:1;background:rgba(23,26,32,.9);border:1px solid rgba(255,255,255,.1);
+    border-radius:999px;color:#fff;padding:11px 16px;font-size:13px;outline:none}
+  #composer button{width:44px;height:44px;border-radius:50%;background:var(--accent);
+    color:#26190A;font-size:17px;font-weight:700}
+  #roomoverlay{position:absolute;inset:0;z-index:15;display:none;place-items:center;
+    background:rgba(8,9,12,.88);text-align:center;padding:30px}
+  #roomoverlay.show{display:grid}
+  #roomoverlay .box{max-width:340px}
+  #roomoverlay h2{font-size:17px;margin:14px 0 6px;font-weight:550}
+  #roomoverlay p{font-size:13px;color:var(--muted);line-height:1.6;margin:0}
+  .spinner{width:26px;height:26px;border:2.5px solid var(--hairline);border-top-color:var(--accent);
+    border-radius:50%;animation:spin .8s linear infinite;margin:0 auto}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  /* settings */
+  #view-settings{display:none}
+  .card{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius);
+    padding:18px;margin-bottom:14px}
+  .card h3{margin:0 0 14px;font-size:13.5px;font-weight:600}
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:11.5px;color:var(--faint);margin-bottom:7px}
+  .field input{width:100%;background:var(--high);border:1px solid var(--hairline);
+    border-radius:12px;color:var(--text);padding:11px 12px;font-size:14px;outline:none}
+  .avatars{display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
+  .avatars button{aspect-ratio:1;border-radius:11px;background:var(--high);font-size:19px;
+    border:2px solid transparent}
+  .avatars button.on{border-color:var(--accent);background:rgba(224,163,77,.14)}
+  .seg{display:flex;gap:6px;background:var(--high);padding:4px;border-radius:12px}
+  .seg button{flex:1;padding:9px 6px;border-radius:9px;font-size:12.5px;color:var(--muted)}
+  .seg button.on{background:var(--surface);color:var(--text);box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  .range{display:flex;align-items:center;gap:10px}
+  .range input{flex:1;accent-color:var(--accent)}
+  .range span{font-size:12px;color:var(--muted);min-width:44px;text-align:right}
+  .primary{width:100%;padding:13px;border-radius:13px;background:var(--accent);
+    color:#26190A;font-weight:650;font-size:14px;margin-top:4px}
+  .hint{font-size:11.5px;color:var(--faint);line-height:1.65}
+  .tabs{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 14px);
+    z-index:25;display:flex;gap:4px;background:rgba(23,26,32,.92);backdrop-filter:blur(16px);
+    border:1px solid var(--hairline);padding:5px;border-radius:999px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+  .tabs button{padding:9px 22px;border-radius:999px;font-size:12.5px;color:var(--muted)}
+  .tabs button.on{background:var(--accent);color:#26190A;font-weight:650}
+  /* modal */
+  #modal{position:fixed;inset:0;z-index:60;display:none;place-items:center;padding:24px;
+    background:rgba(5,6,9,.7);backdrop-filter:blur(8px)}
+  #modal.show{display:grid}
+  .modal-card{width:100%;max-width:360px;background:var(--surface);border:1px solid var(--hairline);
+    border-radius:22px;padding:22px}
+  .modal-card h3{margin:0 0 6px;font-size:16px}
+  .modal-card p{margin:0 0 16px;font-size:12.5px;color:var(--muted);line-height:1.55}
+  .modal-card input{width:100%;background:var(--high);border:1px solid var(--hairline);
+    border-radius:12px;color:var(--text);padding:12px;font-size:14px;outline:none;margin-bottom:12px}
+  .modal-card .err{color:#FF9A9C;font-size:12px;margin:-4px 0 10px;min-height:16px}
+  @media (max-width:640px){
+    .hero h1{font-size:22px}
+    .rooms{grid-template-columns:1fr}
+    .identity{max-width:42vw}
+    .avatars{grid-template-columns:repeat(6,1fr)}
+  }
+</style>
+</head>
+<body>
+<div id="view-home" class="page">
+  <header class="top">
+    <div class="brand"><b>LoCoView</b><span>LOCAL · CO-WATCH</span></div>
+    <button class="identity" id="identityBtn">
+      <span class="av" id="myAvatar">🐼</span><span class="nm" id="myName">浏览器观众</span>
+    </button>
+  </header>
+  <section class="hero">
+    <h1>局域网一起看</h1>
+    <p>选择附近房间加入观看。浏览器只负责观看，不能发起共享；改昵称、发表情、看弹幕都可以。</p>
+    <span class="pill"><span class="dot"></span>仅同一局域网 · 无账号 · 无云端</span>
+  </section>
+  <div class="section-head"><h2>附近房间</h2><button id="refreshBtn">刷新</button></div>
+  <div class="rooms" id="rooms"></div>
+  <div class="manual">
+    <h3>手动加入</h3>
+    <div class="row">
+      <input id="manualAddr" placeholder="192.168.1.23:47800" autocomplete="off">
+      <button id="manualBtn">加入</button>
+    </div>
+  </div>
+  <p class="note">发现依赖房主手机的 UDP 广播 / mDNS。若列表为空，可让房主在 App 里打开邀请页查看地址，或连接同一热点后再试。</p>
+</div>
+
+<div id="view-room">
+  <div id="stage"><video id="video" playsinline controls muted></video></div>
+  <div id="danmaku"></div>
+  <div id="roomtop">
+    <button class="back" id="backBtn">‹</button>
+    <div class="rt"><b id="roomName">放映厅</b><span id="roomMeta">正在连接…</span></div>
+    <div class="tools">
+      <button id="fullBtn" title="全屏">⛶</button>
+      <button id="pipBtn" title="画中画">▣</button>
+      <button id="moreBtn" title="设置">⋯</button>
+    </div>
+  </div>
+  <div id="chatpanel">
+    <div id="chatlist"></div>
+    <div id="composer">
+      <input id="chatInput" maxlength="200" placeholder="说点什么…" autocomplete="off">
+      <button id="sendBtn">↑</button>
+    </div>
+  </div>
+  <div id="roomoverlay" class="show">
+    <div class="box"><div class="spinner" id="waitSpin"></div>
+      <h2 id="waitTitle">正在进入放映厅</h2><p id="waitText">等待共享者开始共享…</p></div>
+  </div>
+</div>
+
+<div id="view-settings" class="page">
+  <header class="top">
+    <div class="brand"><b>设置</b><span>PROFILE · DANMAKU</span></div>
+    <button class="identity" id="settingsBack"><span class="av" id="setAvatar">🐼</span><span class="nm">返回</span></button>
+  </header>
+  <div class="card">
+    <h3>我的身份</h3>
+    <div class="field"><label>昵称（1–16 字）</label><input id="nickInput" maxlength="16"></div>
+    <div class="field"><label>头像</label><div class="avatars" id="avatarGrid"></div></div>
+    <button class="primary" id="saveProfile">保存身份</button>
+  </div>
+  <div class="card">
+    <h3>弹幕显示</h3>
+    <div class="field"><label>显示方式</label>
+      <div class="seg" id="modeSeg">
+        <button data-mode="live">直播浮层</button>
+        <button data-mode="danmaku">弹幕</button>
+        <button data-mode="off">纯净</button>
+      </div>
+    </div>
+    <div class="field"><label>不透明度</label>
+      <div class="range"><input type="range" id="opacity" min="20" max="100" step="5"><span id="opacityVal"></span></div>
+    </div>
+    <div class="field"><label>字号</label>
+      <div class="range"><input type="range" id="fontSize" min="14" max="36" step="1"><span id="fontSizeVal"></span></div>
+    </div>
+    <p class="hint">弹幕与直播浮层只影响本浏览器，不会改变其他观众或手机端的设置。</p>
+  </div>
+  <p class="note">浏览器只能观看视频，不能共享屏幕；修改昵称头像会同步到当前房间。关闭手机端「浏览器访问」后本页将不再可用。</p>
+</div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="home" class="on">房间</button>
+  <button data-tab="settings">设置</button>
+</nav>
+
+<div id="modal">
+  <div class="modal-card">
+    <h3 id="modalTitle">加入房间</h3>
+    <p id="modalDesc">这个房间需要密码</p>
+    <input id="modalInput" type="password" maxlength="32" placeholder="房间密码">
+    <div class="err" id="modalErr"></div>
+    <button class="primary" id="modalGo">加入</button>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+var LS_UID='lv_uid', LS_NICK='lv_nick', LS_AV='lv_avatar';
+var LS_MODE='lv_dm_mode', LS_OPACITY='lv_dm_opacity', LS_FONT='lv_dm_font';
+var AVATARS=['🐼','🦊','🐱','🐶','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐰','🦉','🦄','🐙','🐳','🍿','🎬','🎧','🎮','☕','🍜','🌙','⭐️'];
+var S={joined:false, room:null, self:null, video:null, chat:[], mode:'live',
+  opacity:80, fontSize:22, myAvatar:'🐼', myName:'浏览器观众', uid:'', lastChat:'',
+  started:false, pendingJoin:null, pollTimer:null, dmTimers:[]};
+var video=document.getElementById('video');
+var stage=document.getElementById('stage');
+var overlay=document.getElementById('roomoverlay');
+var waitTitle=document.getElementById('waitTitle');
+var waitText=document.getElementById('waitText');
+var waitSpin=document.getElementById('waitSpin');
+var chatlist=document.getElementById('chatlist');
+var danmaku=document.getElementById('danmaku');
+var modal=document.getElementById('modal');
+var modalErr=document.getElementById('modalErr');
+
+function $(id){return document.getElementById(id)}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function randomId(){
+  if(window.crypto&&crypto.randomUUID) return crypto.randomUUID();
+  var a=new Uint8Array(16); crypto.getRandomValues(a);
+  return Array.prototype.map.call(a,function(b){return ('0'+b.toString(16)).slice(-2)}).join('');
+}
+function loadIdentity(){
+  try{
+    S.uid=localStorage.getItem(LS_UID)||''; if(!S.uid){S.uid=randomId();localStorage.setItem(LS_UID,S.uid)}
+    S.myName=localStorage.getItem(LS_NICK)||('浏览器'+(Math.floor(Math.random()*900)+100));
+    S.myAvatar=localStorage.getItem(LS_AV)||AVATARS[0];
+    S.mode=localStorage.getItem(LS_MODE)||'live';
+    S.opacity=parseInt(localStorage.getItem(LS_OPACITY)||'80',10);
+    S.fontSize=parseInt(localStorage.getItem(LS_FONT)||'22',10);
+  }catch(e){S.uid=S.uid||randomId()}
+  if(!localStorage.getItem(LS_NICK)){try{localStorage.setItem(LS_NICK,S.myName)}catch(e){}}
+  if(!localStorage.getItem(LS_AV)){try{localStorage.setItem(LS_AV,S.myAvatar)}catch(e){}}
+  renderIdentity(); renderSettings(); applyDanmakuMode();
+  $('nickInput').value=S.myName;
+}
+function renderIdentity(){
+  $('myAvatar').textContent=S.myAvatar; $('myName').textContent=S.myName;
+  $('setAvatar').textContent=S.myAvatar;
+}
+function syncAvatarSelection(){
+  $('avatarGrid').querySelectorAll('button').forEach(function(b){
+    b.classList.toggle('on',b.textContent===S.myAvatar);
+  });
+}
+function renderSettings(){
+  var g=$('avatarGrid'); g.innerHTML='';
+  AVATARS.forEach(function(a){
+    var b=document.createElement('button'); b.textContent=a;
+    b.onclick=function(){S.myAvatar=a;renderIdentity();syncAvatarSelection()};
+    g.appendChild(b);
+  });
+  syncAvatarSelection();
+  $('modeSeg').querySelectorAll('button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.mode===S.mode);
+  });
+  $('opacity').value=S.opacity; $('opacityVal').textContent=S.opacity+'%';
+
+  $('fontSize').value=S.fontSize; $('fontSizeVal').textContent=S.fontSize+' px';
+  danmaku.style.fontSize=S.fontSize+'px';
+}
+function applyDanmakuMode(){
+  danmaku.style.display=(S.mode==='danmaku')?'block':'none';
+  chatlist.style.display=(S.mode==='off')?'none':'flex';
+  document.getElementById('chatpanel').style.opacity=(S.mode==='off')?'0':'1';
+  document.getElementById('chatpanel').style.pointerEvents=(S.mode==='off')?'none':'auto';
+}
+function saveIdentity(){
+  S.myName=$('nickInput').value.trim()||S.myName;
+  try{localStorage.setItem(LS_NICK,S.myName);localStorage.setItem(LS_AV,S.myAvatar)}catch(e){}
+  renderIdentity(); renderSettings();
+  if(S.joined){api('/api/profile',{nickname:S.myName,avatar:S.myAvatar}).catch(function(){})}
+}
+function api(path,body){
+  var opts={method:body?'POST':'GET',credentials:'same-origin'};
+  if(body){opts.headers={'Content-Type':'application/json'};opts.body=JSON.stringify(body)}
+  return fetch(path,opts).then(function(r){
+    return r.json().catch(function(){return {}}).then(function(j){j.httpStatus=r.status;return j});
+  });
+}
+
+// ── 房间列表 ─────────────────────────────────────────
+function loadRooms(){
+  api('/api/rooms').then(function(j){
+    var list=(j&&j.rooms)||[]; var box=$('rooms');
+    if(!list.length){box.innerHTML='<div class="empty">还没有发现房间。确认房主已开房、设备在同一 Wi-Fi / 热点。</div>';return}
+    box.innerHTML='';
+    list.forEach(function(r){
+      var d=document.createElement('div'); d.className='room';
+      d.innerHTML='<div class="top"><div class="av">'+esc(r.hostAvatar||'🎬')+'</div><div class="t"><b>'+esc(r.name)+'</b><span>'+esc(r.host||'房主')+' 的放映厅</span></div></div>'+
+        '<div class="meta"><span class="tag">'+((r.members||1))+'/'+(r.maxMembers||8)+' 人</span>'+
+        (r.sharing?'<span class="tag live">● 正在共享</span>':'<span class="tag">待开始</span>')+
+        (r.sharing?'<span class="tag quality">'+esc(r.quality||'')+'</span>':'')+
+        (r.hasPassword?'<span class="tag">🔒 密码</span>':'')+'</div>';
+      var go=document.createElement('button'); go.className='go'+(r.open===false?' off':'');
+      go.textContent=r.open===false?'已关闭':'加入观看';
+      if(r.open!==false) go.onclick=function(){beginJoin(r)};
+      d.appendChild(go); box.appendChild(d);
+    });
+  }).catch(function(){});
+}
+function beginJoin(r){
+  if(!r.hostAddress||!r.controlPort){alert('没有拿到这个房间的地址，请手动输入 IP:端口');return}
+  if(r.hasPassword){
+    S.pendingJoin=r;
+    $('modalTitle').textContent='加入「'+r.name+'」';
+    $('modalDesc').textContent='这个房间需要密码';
+    $('modalInput').value=''; modalErr.textContent=''; modal.classList.add('show');
+    setTimeout(function(){$('modalInput').focus()},50);
+  }else doJoin(r.hostAddress,r.controlPort,'');
+}
+function doJoin(host,port,password){
+  var payload={host:host,port:port,password:password,nickname:S.myName,avatar:S.myAvatar,userId:S.uid};
+  $('modalGo').disabled=true;
+  api('/api/join',payload).then(function(j){
+    $('modalGo').disabled=false;
+    if(j.ok){modal.classList.remove('show'); S.joined=true; S.room=j.room; S.self=j.self; enterRoom();}
+    else{
+      var map={wrong_password:'密码错误',room_full:'房间人数已满',room_closed:'房间已关闭',rejected:'房主拒绝了加入',too_many_sessions:'浏览器会话已满'};
+      var msg=map[j.error]||j.message||'加入失败';
+      if(j.error==='wrong_password'){modalErr.textContent=msg;modal.classList.add('show');}
+      else alert(msg);
+    }
+  }).catch(function(){ $('modalGo').disabled=false; modalErr.textContent='连接失败，确认在同一局域网'; });
+}
+function manualJoin(){
+  var raw=$('manualAddr').value.trim();
+  if(!raw)return;
+  var host=raw,port=47800;
+  var m=raw.match(/^\[([^\]]+)\]:(\d+)$/);
+  if(m){host=m[1];port=parseInt(m[2],10)}
+  else { m=raw.match(/^([^:]+):(\d+)$/); if(m){host=m[1];port=parseInt(m[2],10)} }
+  doJoin(host,port,'');
+}
+
+// ── 房间内 ───────────────────────────────────────────
+function enterRoom(){
+  showTab('home'); // reset tab highlight
+  document.getElementById('view-home').style.display='none';
+  document.getElementById('view-settings').style.display='none';
+  document.getElementById('view-room').style.display='block';
+  document.getElementById('tabs').style.display='none';
+  S.started=false; S.lastChat=''; chatlist.innerHTML=''; danmaku.innerHTML='';
+  overlay.classList.add('show'); waitTitle.textContent='正在进入放映厅'; waitText.textContent='等待共享者开始共享…';
+  waitSpin.style.display='block';
+  poll();
+  if(S.pollTimer)clearInterval(S.pollTimer);
+  S.pollTimer=setInterval(poll,1500);
+}
+function leaveRoom(){
+  if(S.pollTimer){clearInterval(S.pollTimer);S.pollTimer=null}
+  api('/api/leave',{}).catch(function(){});
+  S.joined=false;S.room=null;S.self=null;S.started=false;
+  stopPlayer(); document.getElementById('view-room').style.display='none';
+  document.getElementById('tabs').style.display='flex';
+  showTab('home'); loadRooms();
+}
+function showTab(tab){
+  document.getElementById('view-home').style.display=tab==='home'?'block':'none';
+  document.getElementById('view-settings').style.display=tab==='settings'?'block':'none';
+  document.getElementById('tabs').querySelectorAll('button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.tab===tab);
+  });
+  if(tab==='home') loadRooms();
+}
+function poll(){
+  api('/api/session').then(function(j){
+    if(!j.ok||!j.joined){leaveRoom();return}
+    S.room=j.room;S.self=j.self;
+    $('roomName').textContent=j.room.name||'放映厅';
+    $('roomMeta').textContent=(j.room.memberCount||1)+' 人在线'+(j.sharing&&j.sharing.quality?' · '+j.sharing.quality:'');
+    renderChat(j.chat||[]);
+    updateVideo(j);
+  }).catch(function(){});
+}
+function updateVideo(j){
+  var v=j.video||{}; var sharing=j.sharing||{};
+  if(v.status==='playing'){
+    overlay.classList.remove('show');
+    if(!S.started) startPlayer();
+  }else if(v.status==='unsupported'||v.status==='error'){
+    overlay.classList.add('show'); waitSpin.style.display='none';
+    waitTitle.textContent='无法播放'; waitText.textContent=v.error||'共享者暂不可观看';
+  }else if(!sharing.active){
+    overlay.classList.add('show'); waitSpin.style.display='block';
+    waitTitle.textContent='等待共享开始'; waitText.textContent='共享者还没有开始共享，稍等一下…';
+  }else{
+    overlay.classList.add('show'); waitSpin.style.display='block';
+    waitTitle.textContent='正在连接画面'; waitText.textContent='正在订阅共享者的媒体流…';
+  }
+}
+
+// ── 聊天 / 弹幕 ──────────────────────────────────────
+function renderChat(list){
+  if(!list.length)return;
+  var key=list.map(function(m){return m.id}).join('|');
+  if(key===S.lastChat)return;
+  var fresh=S.lastChat?list.filter(function(m){return !S.lastChat.split('|').includes(m.id)}):[];
+  S.lastChat=key;
+  chatlist.innerHTML='';
+  list.slice(-30).forEach(function(m){
+    var d=document.createElement('div');d.className='msg';
+    d.innerHTML='<span class="who">'+esc(m.avatar||'')+' '+esc(m.nickname||'')+'</span>'+esc(m.text||'');
+    chatlist.appendChild(d);
+  });
+  chatlist.scrollTop=chatlist.scrollHeight;
+  if(S.mode==='danmaku'){fresh.forEach(fireDanmaku)}
+}
+function fireDanmaku(m){
+  var d=document.createElement('div');d.className='dm';
+  d.textContent=(m.avatar||'')+' '+(m.nickname||'')+': '+(m.text||'');
+  d.style.top=(8+Math.random()*62)+'%';
+  d.style.animationDuration=(7+Math.random()*4)+'s';
+  d.style.opacity=(S.opacity/100);
+  danmaku.appendChild(d);
+  setTimeout(function(){if(d.parentNode)d.parentNode.removeChild(d)},12000);
+}
+function sendChat(){
+  var input=$('chatInput'); var text=input.value.trim(); if(!text)return;
+  input.value='';
+  api('/api/chat',{text:text}).catch(function(){});
+}
+
+// ── MSE 播放器 ───────────────────────────────────────
+var ms=null,sb=null,queue=[],appending=false,reader=null,streamAbort=null;
+function codecString(buf){
+  var u=new Uint8Array(buf);
+  for(var i=0;i+8<u.length;i++){
+    if(u[i]===0x61&&u[i+1]===0x76&&u[i+2]===0x63&&u[i+3]===0x43){
+      var hex=function(n){return ('0'+n.toString(16)).slice(-2)};
+      return 'avc1.'+hex(u[i+5])+hex(u[i+6])+hex(u[i+7]);
+    }
+  }
+  return 'avc1.42E01F';
+}
+function startPlayer(){
+  if(S.started)return; S.started=true;
+  fetch('/stream/init.mp4',{credentials:'same-origin'}).then(function(r){
+    if(!r.ok)throw new Error('init '+r.status); return r.arrayBuffer();
+  }).then(function(init){
+    var codec=codecString(init);
+    if(!('MediaSource' in window))throw new Error('浏览器不支持 MSE');
+    ms=new MediaSource(); video.src=URL.createObjectURL(ms);
+    ms.addEventListener('sourceopen',function(){
+      try{
+        sb=ms.addSourceBuffer('video/mp4; codecs="'+codec+'"');
+        sb.mode='segments';
+        sb.addEventListener('updateend',function(){appending=false;trimBuffer();flush()});
+        queue.push(new Uint8Array(init)); flush();
+        fetchLive();
+        video.play().catch(function(){});
+      }catch(e){onPlayerError(e)}
+    },{once:true});
+  }).catch(onPlayerError);
+}
+function fetchLive(){
+  if(streamAbort)streamAbort.abort();
+  streamAbort=new AbortController();
+  fetch('/stream/live.mp4',{credentials:'same-origin',signal:streamAbort.signal}).then(function(r){
+    if(!r.ok)throw new Error('live '+r.status);
+    overlay.classList.remove('show');
+    reader=r.body.getReader();
+    function pump(){
+      reader.read().then(function(res){
+        if(res.done){onPlayerError(new Error('stream ended'));return}
+        queue.push(res.value); if(queue.length>240)queue.shift(); flush(); pump();
+      }).catch(function(e){if(e.name!=='AbortError')onPlayerError(e)});
+    }
+    pump();
+  }).catch(function(e){if(e.name!=='AbortError')onPlayerError(e)});
+}
+function flush(){
+  if(appending||!sb||!queue.length||sb.updating)return;
+  appending=true;
+  try{sb.appendBuffer(queue.shift())}catch(e){appending=false;if(e.name==='QuotaExceededError')queue.shift();}
+}
+function trimBuffer(){
+  if(!sb||!video.buffered.length)return;
+  var start=video.buffered.start(0),end=video.buffered.end(video.buffered.length-1);
+  if(end-start>2.5&&!appending){try{sb.remove(start,end-2.0)}catch(e){}}
+  if(end-video.currentTime>1.2){video.currentTime=end-0.35}
+}
+function onPlayerError(e){
+  console.warn(e); overlay.classList.add('show'); waitSpin.style.display='none';
+  waitTitle.textContent='画面连接中断'; waitText.textContent='刷新页面或重新进入房间可重新连上。';
+  S.started=false;
+}
+function stopPlayer(){
+  if(streamAbort){streamAbort.abort();streamAbort=null}
+  queue=[];appending=false;sb=null;
+  try{video.pause()}catch(e){}
+  video.removeAttribute('src'); video.load();
+  if(ms){try{ms.endOfStream()}catch(e){};ms=null}
+  S.started=false;
+}
+function fullscreen(){
+  var el=document.getElementById('view-room');
+  if(document.fullscreenElement){document.exitFullscreen().catch(function(){})}
+  else if(el.requestFullscreen){el.requestFullscreen().then(function(){
+    if(screen.orientation&&screen.orientation.lock){screen.orientation.lock('landscape').catch(function(){})}
+  }).catch(function(){})}
+}
+function pip(){
+  if(document.pictureInPictureElement){document.exitPictureInPicture().catch(function(){})}
+  else if(video.requestPictureInPicture){video.requestPictureInPicture().catch(function(){alert('当前浏览器不支持画中画')})}
+  else alert('当前浏览器不支持画中画');
+}
+
+// ── 事件 ─────────────────────────────────────────────
+document.getElementById('identityBtn').onclick=function(){showTab('settings');document.getElementById('view-home').style.display='none';document.getElementById('view-settings').style.display='block'};
+document.getElementById('settingsBack').onclick=function(){showTab('home')};
+document.getElementById('saveProfile').onclick=saveIdentity;
+document.getElementById('refreshBtn').onclick=loadRooms;
+document.getElementById('manualBtn').onclick=manualJoin;
+$('manualAddr').addEventListener('keydown',function(e){if(e.key==='Enter')manualJoin()});
+document.getElementById('modeSeg').querySelectorAll('button').forEach(function(b){
+  b.onclick=function(){S.mode=b.dataset.mode;try{localStorage.setItem(LS_MODE,S.mode)}catch(e){};applyDanmakuMode();renderSettings()};
+});
+$('opacity').oninput=function(){S.opacity=parseInt(this.value,10);$('opacityVal').textContent=S.opacity+'%';try{localStorage.setItem(LS_OPACITY,String(S.opacity))}catch(e){}};
+$('fontSize').oninput=function(){S.fontSize=parseInt(this.value,10);$('fontSizeVal').textContent=S.fontSize+' px';danmaku.style.fontSize=S.fontSize+'px';try{localStorage.setItem(LS_FONT,String(S.fontSize))}catch(e){}};
+document.getElementById('tabs').querySelectorAll('button').forEach(function(b){
+  b.onclick=function(){showTab(b.dataset.tab)};
+});
+document.getElementById('backBtn').onclick=leaveRoom;
+document.getElementById('moreBtn').onclick=function(){showTab('settings');document.getElementById('view-room').style.display='none';document.getElementById('tabs').style.display='flex'};
+document.getElementById('fullBtn').onclick=fullscreen;
+document.getElementById('pipBtn').onclick=pip;
+document.getElementById('sendBtn').onclick=sendChat;
+$('chatInput').addEventListener('keydown',function(e){if(e.key==='Enter')sendChat()});
+document.getElementById('modalGo').onclick=function(){
+  if(!S.pendingJoin)return;
+  var pw=$('modalInput').value; doJoin(S.pendingJoin.hostAddress,S.pendingJoin.controlPort,pw);
+};
+$('modalInput').addEventListener('keydown',function(e){if(e.key==='Enter')$('modalGo').click()});
+modal.addEventListener('click',function(e){if(e.target===modal)modal.classList.remove('show')});
+// 点击画面切换控制层
+stage.addEventListener('click',function(){
+  var t=document.getElementById('roomtop');
+  t.style.opacity=t.style.opacity==='0'?'1':'0';
+  t.style.pointerEvents=t.style.opacity==='0'?'none':'auto';
+});
+// 关标签页时尽量立即释放服务端会话（sendBeacon 在页面卸载后仍会发出）。
+window.addEventListener('pagehide',function(){
+  try{navigator.sendBeacon('/api/leave','{}')}catch(e){}
+});
+// 自动进入上一次会话
+loadIdentity(); loadRooms();
+api('/api/session').then(function(j){
+  if(j&&j.ok&&j.joined){S.joined=true;S.room=j.room;S.self=j.self;enterRoom()}
+}).catch(function(){});
+})();
+</script>
+</body>
+</html>
+""".trimIndent()
+    }
+}

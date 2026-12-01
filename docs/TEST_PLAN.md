@@ -26,7 +26,7 @@
 
 | 层 | 运行环境 | 覆盖对象 | 当前状态 | 触发频率 |
 |---|---|---|---|---|
-| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 90 项**（13 个测试类） | 每次提交（CI） |
+| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 88 项**（11 个测试类） | 每次提交（CI） |
 | L2 集成测试（loopback socket） | 本机 / CI，真实 `Socket` + `DatagramSocket` | `room:server` + `room:client` 握手、`room:discovery` 收发、`core:network` 分帧 | 未测（无测试文件） | 每次提交（CI） |
 | L3 真机端到端 | 2–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | **真机（OnePlus GM1911）验证采集/编码/浏览器播放与房间链路**；第二台 Android 接收端未测（见 §10） | 每个版本 |
 | L4 压力与长稳 | 真机，≥2h / ≥4h | 连续运行、内存泄漏、发热降频、编码器重建 | 未测 | 每个里程碑版本 |
@@ -44,7 +44,9 @@
 
 ### 2.1 已实现（已读代码确认，非推测）
 
-本地复跑 `./gradlew test` 通过，**90 项 / 0 失败**（debug/release 两变体各一遍，共 180 次执行）。
+本地复跑 `./gradlew testDebugUnitTest` 通过，**88 项 / 0 失败**（11 个测试类）。
+旧的房间级 `BrowserStreamServerTest`（2 项）随 `BrowserStreamServer` 删除；
+应用级门户 `WebPortalServer` / `WebRoomSession` 目前没有 JVM 单测。
 测试文件：
 
 | 测试文件 | 项数 | 覆盖点 |
@@ -60,7 +62,6 @@
 | `app/src/test/.../QrPayloadTest.kt` | 6 | 二维码编解码往返、密码不入码、IPv6、拒绝外部 scheme / 非法端口 |
 | `media/encoder/src/test/.../AdaptiveQualityTest.kt` | 8 | 降档/升档阈值、4s 窗口、5s 冷却、多观看者取最差、下限 1.5Mbps |
 | `media/encoder/src/test/.../BlackScreenHeuristicTest.kt` | 5 | 4s 窗口、≥24 帧门槛、均值阈值、正常画面不误报 |
-| `media/transport/src/test/.../BrowserStreamServerTest.kt` | 2 | chunked 推送与非法令牌拒绝 |
 
 ### 2.2 待补（按模块，读代码确认「有类无测试」）
 
@@ -73,6 +74,7 @@
 | `room:server` | `RoomServer`、`TicketRegistry`、`Encoders` | 票据签发/校验/过期/吊销（`revokeAll(userId)`）、`MAX_SESSIONS=16` 拒绝、非房主发 `share_response` 被拒（需求 §12 T5）、`captureNanos` 打点编解码 |
 | `room:discovery` | `RoomBeacon`、`RoomAdvertiser`、`RoomScanner` | beacon 编解码往返、**报文里不得出现密码或哈希**（只有 `hasPassword`）、超 1200 字节拒绝、`BYE` 立即移除卡片、6s 过期 |
 | `room:client` | `RoomClient` | 重连退避序列（500/1000/2000/4000/8000ms 上限）、重连时 `clockSync.reset()` 被调用、`RoomClosed/Rejected` 不再重连 |
+| `app:web` | `WebPortalServer`、`WebRoomSession` | 路由与 Cookie 会话、房间列表合并、加入结果映射（401/409/410/502）、会话闲置回收、`/api/leave` 幂等、fMP4 init 就绪前的 503；需把 HTTP 处理与 `AppContainer` 解耦或使用 loopback 集成测试 |
 | `media:source` | `MediaSource`、`ScreenCaptureSource` | 状态机 `Idle→Starting→Running→Stopped`、启动失败进 `Failed` 且带用户可读文案、`reconfigure` 不支持时抛 `UnsupportedOperationException` |
 | `media:transport`（新增部分） | `MediaSender`、`MediaReceiver` | 多观看者独立队列：单慢端不阻塞他人、队列满丢最旧非关键帧（需求 §11）、`addViewer/removeViewer` 后计数与资源释放、关键帧请求的置位-消费语义、`measuredBitrate()` 统计口径 |
 | `media:encoder` | `VideoEncoderConfig` | `negotiate()` 的降级链（1080P60 不支持时的真实回退值，需求 §8.3「不得只改 UI」）、`buildFormat` 字段映射、profile/level 失败重试 AUTO |
@@ -364,7 +366,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 补充要求：
 - 新增业务类**必须**带单测，否则 PR 不合入（`CONTRIBUTING.md`「提交前」）；
-- 单测总时长控制在 5 分钟内（当前 90 项约 1–2 分钟，见本地复跑）；
+- 单测总时长控制在 5 分钟内（当前 88 项约 1–2 分钟，见本地复跑）；
 - L2 loopback 集成测试落地后进 CI，但必须绑定动态端口，避免并发冲突。
 
 ### 9.2 真机（每次版本）
@@ -404,4 +406,4 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 | B12 | 测量工具本身未定标 | §4–§6 的脚本只做过**合成信号自检**（生成→解析一致），没有对真实设备做过已知偏差注入的校准实验 |
 | B13 | 旧版本兼容 | 房间协议目前无版本协商字段，多版本混连行为未定义、未测 |
 
-**结论**：当前能给出的可信结论只有 L1 单测层（13 个测试类、90 项，本地复跑通过），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、浏览器 MSE 播放与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
+**结论**：当前能给出的可信结论只有 L1 单测层（11 个测试类、88 项，本地复跑通过），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、应用级浏览器门户（找房间 / 加入 / MSE 播放）与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。

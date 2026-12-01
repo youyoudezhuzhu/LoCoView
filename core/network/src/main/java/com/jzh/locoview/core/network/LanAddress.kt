@@ -16,36 +16,84 @@ import java.net.NetworkInterface
  * 2. 站点本地 IPv6（fe80:: 链路本地地址需要 scope，跨设备体验差，排后）；
  * 3. 最后才是其他接口。
  *
- * 注意：`NetworkInterface.getNetworkInterfaces()` 在 Android 上会包含
- * `rmnet`（蜂窝）等接口，局域网场景必须过滤掉，否则会把公网/不可达地址发出去。
+ * 热点（SoftAP）在不同 OEM 上的接口名差异很大：`ap0`、`wlan1`、
+ * `swlan0`、`softap0` 都见过，而且部分 ROM 的 `isUp` 在共享初期返回 false。
+ * 因此这里不再只依赖接口名前缀：**名字只用来加分，真正的兜底是扫描
+ * 所有非回环、非蜂窝接口上的私有 IPv4**。任何情况下都不会把 127.0.0.1
+ * 当作局域网地址返回。
  */
 object LanAddress {
 
-    private val LAN_NAME_PREFIXES = listOf("wlan", "ap", "eth", "rndis", "p2p")
+    private val LAN_NAME_PREFIXES = listOf(
+        "wlan", "ap", "swlan", "softap", "eth", "rndis", "p2p", "bt-pan", "usb",
+    )
+
+    /** 蜂窝 / 隧道 / 虚拟网卡：不能作为局域网地址广播。 */
+    private val NON_LAN_PREFIXES = listOf(
+        "rmnet", "ccmni", "pdp", "clat", "dummy", "tun", "tap", "ipsec", "ppp",
+    )
 
     /** 返回本机局域网地址，优先级从高到低。 */
     fun localAddresses(): List<InetAddress> {
-        val result = mutableListOf<InetAddress>()
+        val candidates = ArrayList<Pair<InetAddress, Int>>()
         val interfaces = try {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         } catch (t: Throwable) {
             return emptyList()
         }
         for (nif in interfaces) {
-            val up = try { nif.isUp } catch (t: Throwable) { false }
-            if (!up || nif.isLoopback) continue
             val name = nif.name.orEmpty()
-            if (LAN_NAME_PREFIXES.none { name.startsWith(it) }) continue
+            if (NON_LAN_PREFIXES.any { name.startsWith(it, ignoreCase = true) }) continue
+            val isLoopback = try { nif.isLoopback } catch (t: Throwable) { true }
+            if (isLoopback) continue
+            val up = try { nif.isUp } catch (t: Throwable) { false }
+            val named = LAN_NAME_PREFIXES.any { name.startsWith(it, ignoreCase = true) }
+            // 未启动的接口偶尔也会残留地址；命名接口给一次机会，其余接口要求 up。
+            if (!up && !named) continue
             for (addr in nif.inetAddresses.toList()) {
-                if (addr.isLoopbackAddress || addr.isAnyLocalAddress) continue
-                if (addr is Inet4Address) {
-                    result.add(0, addr) // IPv4 优先
-                } else if (addr is Inet6Address && !addr.isLinkLocalAddress) {
-                    result.add(addr)
+                if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress) continue
+                when (addr) {
+                    is Inet4Address -> {
+                        val private = isPrivateV4(addr)
+                        // 没命中命名接口时，只接受私有网段，避免把公网地址广播出去。
+                        if (!named && !private) continue
+                        val score = nameScore(name) + if (private) 10 else 0
+                        candidates.add(addr to score)
+                    }
+                    is Inet6Address -> {
+                        // 站点本地/唯一本地 IPv6；链路本地地址跨设备需要 scope，跳过。
+                        if (!named) continue
+                        candidates.add(addr to 40)
+                    }
                 }
             }
         }
-        return result.distinct()
+        return candidates
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinctBy { it.hostAddress }
+    }
+
+    private fun nameScore(name: String): Int = when {
+        name.startsWith("wlan", ignoreCase = true) -> 100
+        name.startsWith("ap", ignoreCase = true) -> 95
+        name.startsWith("swlan", ignoreCase = true) -> 94
+        name.startsWith("softap", ignoreCase = true) -> 93
+        name.startsWith("eth", ignoreCase = true) -> 85
+        name.startsWith("rndis", ignoreCase = true) || name.startsWith("usb", ignoreCase = true) -> 80
+        name.startsWith("p2p", ignoreCase = true) -> 60
+        else -> 30
+    }
+
+    fun isPrivateV4(addr: InetAddress): Boolean {
+        val b = addr.address
+        if (b.size != 4) return false
+        val x = b[0].toInt() and 0xFF
+        val y = b[1].toInt() and 0xFF
+        return x == 10 ||
+            (x == 172 && y in 16..31) ||
+            (x == 192 && y == 168) ||
+            (x == 169 && y == 254)
     }
 
     /**

@@ -16,7 +16,7 @@ import java.net.NetworkInterface
  */
 internal object LanInterfaces {
     private const val TAG = "LanInterfaces"
-    private val PREFIXES = listOf("wlan", "ap", "eth", "rndis", "p2p")
+    private val PREFIXES = listOf("wlan", "ap", "swlan", "softap", "eth", "rndis", "p2p", "bt-pan", "usb")
 
     fun all(): List<NetworkInterface> =
         runCatching {

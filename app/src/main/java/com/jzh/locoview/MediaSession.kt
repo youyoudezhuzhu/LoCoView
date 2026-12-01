@@ -147,6 +147,8 @@ class MediaSession(
                 }
             },
             port = localPort,
+            // 与订阅共用同一个 socket：媒体回包发往订阅包的源端口。
+            sharedSocket = subscriber?.receiveSocket,
         )
         receiver = recv
         recv.start()

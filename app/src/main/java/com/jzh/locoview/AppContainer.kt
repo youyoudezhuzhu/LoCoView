@@ -35,6 +35,9 @@ class AppContainer(context: Context) {
     val discoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val scanner = RoomScanner(discoveryScope, appContext)
 
+    /** 应用级浏览器门户：开启后浏览器可发现/加入房间，只观看不共享。 */
+    val webPortal = com.jzh.locoview.web.WebPortalServer(this)
+
     /** 当前房间会话；null 表示不在房间。 */
     @Volatile
     var session: RoomSession? = null
@@ -54,6 +57,7 @@ class AppContainer(context: Context) {
 
     fun close() {
         endSession()
+        webPortal.stop()
         scanner.stop()
         discoveryScope.cancel()
     }
@@ -95,7 +99,9 @@ class RoomSession(
         password: String?,
         maxMembers: Int,
     ): com.jzh.locoview.core.model.RoomSummary {
-        val hostAddr = com.jzh.locoview.core.network.LanAddress.primaryHostAddress() ?: "127.0.0.1"
+        // 热点/多网卡下可能暂时探测不到地址；留空让发现包的来源地址兜底，
+        // 绝不能把 127.0.0.1 广播给其他设备。
+        val hostAddr = com.jzh.locoview.core.network.LanAddress.primaryHostAddress().orEmpty()
         // 媒体端口：让系统分配后回填（这里先用 0，start 后从 summary 取）
         val srv = com.jzh.locoview.room.server.RoomServer(
             clock = container.clock,

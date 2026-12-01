@@ -30,6 +30,13 @@ class MediaReceiver(
     private val clock: MonotonicClock,
     private val listener: Listener,
     private val port: Int,
+    /**
+     * 可选：复用订阅时已经绑定的 socket。
+     *
+     * 观看者的订阅包与媒体回包必须共用同一个源端口；如果这里再 bind 一次，
+     * 轻则 `BindException`，重则收不到共享者发往订阅源端口的包。
+     */
+    private val sharedSocket: DatagramSocket? = null,
 ) {
     interface Listener {
         fun onVideoFrame(frame: Reassembler.Frame)
@@ -51,7 +58,7 @@ class MediaReceiver(
     @Volatile private var running = false
 
     fun start() {
-        val sock = DatagramSocket(port).apply {
+        val sock = sharedSocket ?: DatagramSocket(port).apply {
             receiveBufferSize = 1024 * 1024
             soTimeout = 500
         }
@@ -145,7 +152,9 @@ class MediaReceiver(
     fun stop() {
         running = false
         job?.cancel(); sweepJob?.cancel()
-        runCatching { socket?.close() }
+        // 复用订阅 socket 时由 MediaSubscriber 负责关闭：这里再关一次会让
+        // 接收线程的 recv 与关闭并发踩到同一个 fd。
+        if (sharedSocket == null) runCatching { socket?.close() }
         socket = null
         videoReassembler.reset()
         audioReassembler.reset()

@@ -1,6 +1,5 @@
 package com.jzh.locoview.media.transport.web
 
-import com.jzh.locoview.core.common.FakeMonotonicClock
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -15,16 +14,7 @@ import kotlin.test.assertTrue
  */
 class AnnexBTest {
 
-    private fun bridge(): BrowserModeBridge {
-        val clock = FakeMonotonicClock()
-        val server = BrowserStreamServer(
-            validateTicket = { true },
-            roomInfo = { "{}" },
-            onChatFromBrowser = { _, _ -> },
-            recentChatJson = { "[]" },
-        )
-        return BrowserModeBridge(clock, server)
-    }
+    private fun encoder(): Fmp4VideoEncoder = Fmp4VideoEncoder(onInit = {}, onSegment = {})
 
     @Test
     fun `按 4 字节起始码切分`() {
@@ -33,7 +23,7 @@ class AnnexBTest {
             0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F,
             0, 0, 0, 1, 0x68, 0xCE.toByte(), 0x3C, 0x80.toByte(),
         )
-        val nals = bridge().splitAnnexB(data)
+        val nals = encoder().splitAnnexB(data)
         assertEquals(2, nals.size)
         assertContentEquals(byteArrayOf(0x67, 0x42, 0x00, 0x1F), nals[0])
         assertContentEquals(byteArrayOf(0x68, 0xCE.toByte(), 0x3C, 0x80.toByte()), nals[1])
@@ -45,7 +35,7 @@ class AnnexBTest {
             0, 0, 1, 0x65, 0x11, 0x22,
             0, 0, 1, 0x41, 0x33,
         )
-        val nals = bridge().splitAnnexB(data)
+        val nals = encoder().splitAnnexB(data)
         assertEquals(2, nals.size)
         assertContentEquals(byteArrayOf(0x65, 0x11, 0x22), nals[0])
         assertContentEquals(byteArrayOf(0x41, 0x33), nals[1])
@@ -58,7 +48,7 @@ class AnnexBTest {
             0, 0, 1, 0x68, 0xBB.toByte(),
             0, 0, 0, 1, 0x65, 0xCC.toByte(),
         )
-        val nals = bridge().splitAnnexB(data)
+        val nals = encoder().splitAnnexB(data)
         assertEquals(3, nals.size)
         assertEquals(0x67, nals[0][0].toInt() and 0xFF)
         assertEquals(0x68, nals[1][0].toInt() and 0xFF)
@@ -68,7 +58,7 @@ class AnnexBTest {
     @Test
     fun `没有起始码的数据返回空`() {
         val data = byteArrayOf(0x67, 0x42, 0x00, 0x1F)
-        assertTrue(bridge().splitAnnexB(data).isEmpty())
+        assertTrue(encoder().splitAnnexB(data).isEmpty())
     }
 
     @Test
@@ -79,7 +69,7 @@ class AnnexBTest {
         )
         // 通过反射调用私有方法不合适，这里用公开路径验证：
         // onEncodedFrame 需要 muxer 就绪，所以直接验证 splitAnnexB + 手工重建期望值
-        val nals = bridge().splitAnnexB(data)
+        val nals = encoder().splitAnnexB(data)
         assertEquals(2, nals.size)
         assertEquals(3, nals[0].size)
         assertEquals(1, nals[1].size)
@@ -93,7 +83,7 @@ class AnnexBTest {
             0, 0, 0, 1, 0x68, 0xCE.toByte(),
             0, 0, 0, 1, 0x65, 0x88.toByte(), 0x99.toByte(), 0xAA.toByte(),
         )
-        val nals = bridge().splitAnnexB(data)
+        val nals = encoder().splitAnnexB(data)
         assertEquals(3, nals.size)
         assertEquals(7, nals[0][0].toInt() and 0x1F)  // SPS
         assertEquals(8, nals[1][0].toInt() and 0x1F)  // PPS

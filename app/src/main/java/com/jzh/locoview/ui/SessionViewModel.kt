@@ -82,8 +82,6 @@ data class RoomUiState(
     val shareInfo: SourceInfo? = null,
     /** 共享画面非致命提示（DRM 黑屏检测）。 */
     val shareWarning: String? = null,
-    /** 本机共享时的浏览器观看状态。 */
-    val browser: RoomController.BrowserModeState = RoomController.BrowserModeState(),
     val watching: Boolean = false,
     val shareStartedAtMs: Long = 0L,
     val busy: Boolean = false,
@@ -141,6 +139,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     val nearbyRooms = container.scanner.rooms
     val scanStatus = container.scanner.status
 
+    /** 应用级浏览器门户状态（设置页开关与地址）。 */
+    val webPortal: StateFlow<com.jzh.locoview.web.WebPortalServer.State> = container.webPortal.state
+
     val selfId: String? get() = _profile.value?.id?.value
 
     init {
@@ -188,7 +189,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             _room.value = _room.value.copy(busy = false)
             if (result.isSuccess) {
                 leaving = false
-                container.scanner.stop()
+                // 门户开启时继续扫描，浏览器才能看到附近其它房间。
+                if (!container.webPortal.state.value.enabled) container.scanner.stop()
                 _room.value = _room.value.copy(
                     room = c.room.value,
                     createdRoom = c.createdRoom.value,
@@ -222,7 +224,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 is JoinOutcome.Success -> {
                     bind(c)
                     leaving = false
-                    container.scanner.stop()
+                    if (!container.webPortal.state.value.enabled) container.scanner.stop()
                     _room.value = _room.value.copy(room = outcome.room, chat = c.chat.value)
                     _pendingJoin.value = null
                     _events.tryEmit(UiEvent.EnteredRoom)
@@ -341,11 +343,6 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 }
             },
             viewModelScope.launch {
-                c.browserMode.collect { mode ->
-                    _room.value = _room.value.copy(browser = mode)
-                }
-            },
-            viewModelScope.launch {
                 c.error.collect { err ->
                     if (!err.isNullOrBlank()) {
                         _events.tryEmit(UiEvent.Message(err))
@@ -388,9 +385,10 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** 共享进行中开关"浏览器观看"（仅共享者本机有效）。 */
-    fun setBrowserMode(enabled: Boolean) {
-        controller?.setBrowserModeEnabled(enabled)
+    /** 开关应用级浏览器门户；开启后共享会自动使用 H.264。 */
+    fun setWebPortalEnabled(enabled: Boolean) {
+        if (enabled) container.webPortal.start() else container.webPortal.stop()
+        if (enabled) container.scanner.start()
     }
 
     fun stopSharing() {

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.FiberSmartRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Wifi
@@ -44,6 +45,7 @@ import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.core.model.VideoCodecPreference
 import com.jzh.locoview.sync.multidevice.SyncMode
 import com.jzh.locoview.ui.AppPreferences
+import com.jzh.locoview.web.WebPortalServer
 import com.jzh.locoview.ui.components.Avatar
 import com.jzh.locoview.ui.components.CircleIconButton
 import com.jzh.locoview.ui.components.LcCard
@@ -58,6 +60,7 @@ fun SettingsScreen(
     prefs: AppPreferences,
     addressLabel: String,
     version: String,
+    webPortal: WebPortalServer.State,
     onBack: () -> Unit,
     onEditProfile: () -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -68,6 +71,7 @@ fun SettingsScreen(
     onSetCaptureAudio: (Boolean) -> Unit,
     onSetCodec: (VideoCodecPreference) -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
+    onSetWebPortal: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().statusBarsPadding()) {
@@ -234,6 +238,43 @@ fun SettingsScreen(
                         subtitle = "UDP 广播发现 · 同网段自动可见",
                         icon = Icons.Rounded.Wifi,
                     )
+                }
+            }
+
+            item("browser") {
+                SettingsGroup(title = "浏览器访问") {
+                    SettingRow(
+                        title = "允许浏览器观看",
+                        subtitle = when {
+                            webPortal.error != null -> webPortal.error
+                            webPortal.enabled && webPortal.url.isNotBlank() -> webPortal.url
+                            webPortal.enabled -> "已开启，正在获取局域网地址…"
+                            else -> "电脑浏览器输入地址即可加入观看"
+                        },
+                        icon = Icons.Rounded.Language,
+                        trailing = {
+                            Switch(
+                                checked = webPortal.enabled,
+                                onCheckedChange = onSetWebPortal,
+                            )
+                        },
+                    )
+                    if (webPortal.enabled) {
+                        LcDivider(Modifier.padding(horizontal = 18.dp))
+                        SettingRow(
+                            title = "浏览器观众",
+                            subtitle = "${webPortal.sessions} 个会话 · ${webPortal.viewers} 路画面",
+                            icon = Icons.Rounded.Wifi,
+                        )
+                        Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 14.dp)) {
+                            Text(
+                                text = "浏览器可以选房间、加入观看、聊天、改昵称头像和弹幕样式，" +
+                                    "但不能发起共享。开启期间屏幕共享会自动使用 H.264，浏览器才能解码。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            )
+                        }
+                    }
                 }
             }
 

@@ -31,8 +31,8 @@ android {
         applicationId = "com.jzh.locoview"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.0-alpha.2"
+        versionCode = 3
+        versionName = "0.1.0-alpha.3"
         vectorDrawables { useSupportLibrary = true }
     }
     signingConfigs {
@@ -47,7 +47,13 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 安装包体积优化：R8 删除未使用代码 + 资源压缩。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.findByName("release")
         }
     }
