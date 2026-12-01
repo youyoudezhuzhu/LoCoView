@@ -127,19 +127,25 @@ MediaProjection → VirtualDisplay → MediaCodec.InputSurface
 ```
 
 - 编码器**只有一个**，所有观看者共享同一份编码数据（需求 11）。
-- 每个观看者有自己的有界队列（容量 30 包 ≈ 300ms），满了丢**最旧的非关键帧**。
+- 每个观看者有自己的有界队列（容量 12 帧，30fps 约 400ms），满了丢**最旧的帧**
+  （丢到关键帧则补一次 IDR 请求）——丢新帧会让队列一直保持满，延迟永远下不来。
 - 新观看者加入 → 请求关键帧（`FLAG_KEY_FRAME`），不等自然 GOP。
 
 ### 4.2 接收侧
 
 ```
-UDP → Reassembler（TTL 200ms）→ 解码器（MediaCodec）
+UDP → Reassembler（TTL 200ms）→ FrameOrderer（按 frameId 排序，最多等 30ms）
                                    │
-                    视频 → SurfaceView/TextureView（按 VideoScheduler 调度）
+                    视频 → 解码器（MediaCodec）→ SurfaceView/TextureView
                     音频 → AudioTrack（按 AudioClock 锚定）
 ```
 
-- **音频为主时钟**：`AudioClock.mediaTimeNanos()` 是唯一权威。
+- **为什么要排序**：分片收齐顺序 ≠ 发送顺序。关键帧分片最多、常常最后收齐，
+  若按收齐顺序解码，P 帧会先于参考帧进解码器，画面花屏/拖影并一直传播到
+  下一个 IDR。`FrameOrderer` 对顺序到达的帧零延迟，仅对乱序帧等最多 30ms；
+  出现空洞则跳过并通知上层「参考链已断」→ 重置解码器 + 请求 IDR。
+- **音频为主时钟**：`AudioClock.mediaTimeNanos()` 是唯一权威。音频输出缓冲
+  按同步模式取 60/80/120ms，这个值直接计入端到端延迟。
 - 视频帧到达后先入 1 帧深的调度缓冲，由 `VideoScheduler.decide()` 决定
   WAIT / RENDER_NOW / DROP / RESYNC。
 
@@ -183,17 +189,19 @@ UDP → Reassembler（TTL 200ms）→ 解码器（MediaCodec）
 
 ## 7. 三种同步模式的真实差异
 
-| 参数 | 实时 REALTIME | 同步 SYNC（默认） | 稳定 STABLE |
-|---|---|---|---|
-| 发送侧目标缓冲 | 1 帧 | 2 帧 | 4 帧 |
-| 接收侧抖动缓冲 | 30ms | 80ms | 200ms |
-| 视频调度阈值 | 25ms | 40ms | 80ms |
-| 速率消化（音频） | 关闭 | ±3% | ±1%（更平滑） |
-| 多端对齐策略 | 最小等待 | 中位对齐 | 最慢者对齐（更多人卡） |
-| 丢帧策略 | 激进 | 平衡 | 保守（宁可等） |
+| 参数 | 实时 REALTIME | 同步 SYNC（默认） | 稳定 STABLE | 是否生效 |
+|---|---|---|---|---|
+| 接收侧抖动缓冲（时钟信任门槛） | 30ms | 80ms | 200ms | ✅ |
+| 视频晚到阈值 | 25ms | 40ms | 80ms | ✅ |
+| 重锚阈值 | 250ms | 400ms | 800ms | ✅ |
+| 音频输出缓冲 | 60ms | 80ms | 120ms | ✅ |
+| 发送侧队列 `sendQueueFrames` | 20 | 30 | 60 | ⚪ 未接入（固定 12 帧） |
+| 速率消化（音频） | 关闭 | ±3% | ±1% | ⚪ 未接入 |
+| 多端对齐策略 | 最小等待 | 中位对齐 | 最慢者对齐 | ⚪ 未接入 |
 
 这些参数在 `sync/multi-device/SyncProfile.kt` 中集中定义，
-**UI 切换模式必须改变这些值**，并由诊断面板展示当前生效值（需求 12.5）。
+**UI 切换模式会真实改变标 ✅ 的行**，诊断面板展示当前生效值（需求 12.5）。
+未接入的字段登记在 `docs/KNOWN_ISSUES.md`。
 
 ## 8. 错误与降级
 

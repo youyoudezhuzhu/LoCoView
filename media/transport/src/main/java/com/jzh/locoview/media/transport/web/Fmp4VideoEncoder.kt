@@ -43,6 +43,8 @@ class Fmp4VideoEncoder(
     private var unsupportedWarned = false
     private var axisLogged = false
     private var rawConfigured = false
+    /** 参考链断裂后，必须等下一个 IDR 才能继续出样本。 */
+    private var awaitingKeyFrame = false
 
     private val rawMode: Boolean
         get() = onRawConfig != null && onRawSample != null
@@ -123,19 +125,34 @@ class Fmp4VideoEncoder(
     fun onFrame(data: ByteArray, captureMs: Long, keyFrame: Boolean) {
         if (rawMode) {
             if (!rawConfigured) return
-            if (!keyFrame && framesPushed == 0L) return // 必须从 IDR 开始
+            // 必须从 IDR 开始；断流重连后同样要等到新的 IDR。
+            if (!keyFrame && (framesPushed == 0L || awaitingKeyFrame)) return
+            if (keyFrame) awaitingKeyFrame = false
             val raw = annexBToAvcc(data) ?: return
             framesPushed++
             onRawSample?.invoke(raw, captureMs, keyFrame)
             return
         }
         val m = muxer ?: return
-        if (!keyFrame && framesPushed == 0L) return // 必须从 IDR 开始
+        if (!keyFrame && (framesPushed == 0L || awaitingKeyFrame)) return // 必须从 IDR 开始
+        if (keyFrame) awaitingKeyFrame = false
         val avcc = annexBToAvcc(data) ?: return
         if (pending.isEmpty()) batchStartMs = captureMs
         pending.add(FragmentedMp4Muxer.Frame(avcc, captureMs, keyFrame))
         framesPushed++
         if (pending.size >= FRAMES_PER_SEGMENT) flushLocked()
+    }
+
+    /**
+     * 标记参考链已断（丢帧、重订阅、解码器重置）。
+     *
+     * 之后的 P 帧一律丢弃，直到下一个 IDR。否则浏览器会拿到引用不存在的 P 帧，
+     * 表现为持续花屏/拖影，而且这种错误会一直传到下一个关键帧。
+     */
+    @Synchronized
+    fun markDiscontinuity() {
+        awaitingKeyFrame = true
+        pending.clear()
     }
 
     /** 把不足一批的帧刷出去（静态画面时由定时器调用）。 */
@@ -153,6 +170,7 @@ class Fmp4VideoEncoder(
         framesPushed = 0
         unsupportedWarned = false
         rawConfigured = false
+        awaitingKeyFrame = false
     }
 
     private fun flushLocked() {

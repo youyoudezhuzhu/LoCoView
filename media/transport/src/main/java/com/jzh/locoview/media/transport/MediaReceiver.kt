@@ -43,6 +43,17 @@ class MediaReceiver(
         fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long)
         /** 需要关键帧（连续丢包/刚加入）。 */
         fun onNeedKeyFrame()
+
+        /**
+         * 视频参考链已断（整帧丢失、顺序无法恢复）。
+         *
+         * 与"请求关键帧"的区别：这里必须**停止解码**，否则解码器会拿缺少参考帧的
+         * P 帧继续解，花屏/拖影会一直传播到下一个 IDR。默认退化为只请求关键帧，
+         * 能重置解码器的一方（App 层的 MediaSession）应覆盖它。
+         */
+        fun onVideoStreamBroken() {
+            onNeedKeyFrame()
+        }
     }
 
     private var socket: DatagramSocket? = null
@@ -50,6 +61,8 @@ class MediaReceiver(
     private var sweepJob: Job? = null
     private val videoReassembler = Reassembler(maxInFlight = 32, ttlNanos = 200_000_000L)
     private val audioReassembler = Reassembler(maxInFlight = 64, ttlNanos = 120_000_000L)
+    /** 关键帧分片多、后到的 P 帧可能先收齐；按 frameId 还原发送顺序。 */
+    private val videoOrderer = FrameOrderer(maxWaitMs = 30, maxBuffered = 8)
 
     private val packetsReceived = AtomicLong(0)
     private val packetsLost = AtomicLong(0)
@@ -97,22 +110,32 @@ class MediaReceiver(
         if (parsed.header.track == MediaEnvelope.TRACK_VIDEO) {
             detectLoss(parsed.header.seq)
             val frame = videoReassembler.onPacket(parsed, now) ?: return
-            if (frame.config) {
-                // 配置帧（SPS/PPS）也交给解码器，但不参与调度
-                listener.onVideoFrame(frame)
-                return
-            }
-            if (frame.keyFrame) lastKeyFrameAtMs = clock.millis()
-            // 长时间没有关键帧 → 请求
-            if (!frame.keyFrame && clock.millis() - lastKeyFrameAtMs > KEYFRAME_REQUEST_MS) {
+            val out = videoOrderer.push(frame, now / 1_000_000)
+            if (out.gap) {
+                // 丢了参考帧：先让上层请求 IDR 并暂停解码，避免花屏/拖影扩散。
                 lastKeyFrameAtMs = clock.millis()
-                listener.onNeedKeyFrame()
+                listener.onVideoStreamBroken()
             }
-            listener.onVideoFrame(frame)
+            out.frames.forEach(::deliverVideoFrame)
         } else {
             val frame = audioReassembler.onPacket(parsed, now) ?: return
             listener.onAudioFrame(frame, clock.nanos())
         }
+    }
+
+    private fun deliverVideoFrame(frame: Reassembler.Frame) {
+        if (frame.config) {
+            // 配置帧（SPS/PPS）也交给解码器，但不参与调度
+            listener.onVideoFrame(frame)
+            return
+        }
+        if (frame.keyFrame) lastKeyFrameAtMs = clock.millis()
+        // 长时间没有关键帧 → 请求
+        if (!frame.keyFrame && clock.millis() - lastKeyFrameAtMs > KEYFRAME_REQUEST_MS) {
+            lastKeyFrameAtMs = clock.millis()
+            listener.onNeedKeyFrame()
+        }
+        listener.onVideoFrame(frame)
     }
 
     private fun detectLoss(seq: Int) {
@@ -158,6 +181,7 @@ class MediaReceiver(
         socket = null
         videoReassembler.reset()
         audioReassembler.reset()
+        videoOrderer.reset()
         L.i(TAG, "媒体接收端已停止")
     }
 

@@ -17,16 +17,20 @@ import java.util.concurrent.atomic.AtomicLong
  * 架构要点（需求 11"多人分发"）：
  * - **一次编码**：编码器只有一个，同一份 `FramePacket` 分发给所有观看者；
  * - **每观看者独立有界队列**：慢速端只会丢自己的包，不影响别人；
- * - **队列满时丢最旧的非关键帧**：实时场景宁可花屏一瞬也不要延迟累积；
+ * - **队列满时丢最旧的帧**（丢到关键帧就补一个 IDR 请求）：实时场景宁可花屏一瞬
+ *   也不要延迟累积；
  * - **关键帧优先**：新加入者用 `requestKeyFrame()` 让编码器立即出 IDR。
  *
- * 队列容量换算：默认 [QUEUE_CAPACITY]=30 个帧包。以 60fps 计约 500ms 的余量，
- * 足够吸收网络抖动但不会让延迟无限增长。
+ * 队列容量换算：默认 [DEFAULT_QUEUE_CAPACITY]=12 个帧包。以 30fps 计约 400ms、
+ * 60fps 计约 200ms：够吸收 Wi-Fi 抖动，又不会在慢链路上攒出半秒以上的延迟。
+ * 队列满时丢最旧的帧而不是最新的——后者会让延迟永久停在队列深度上。
  */
 class MediaSender(
     private val scope: CoroutineScope,
     private val clock: MonotonicClock,
     private val socketFactory: () -> DatagramSocket = { DatagramSocket() },
+    /** 每个观看者的发送队列容量（帧）；见类注释。 */
+    private val queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
 ) {
     /** 编码后的一帧（已分片前的原始 ES 数据）。 */
     class FramePacket(
@@ -48,6 +52,8 @@ class MediaSender(
         val dropped = AtomicLong(0)
         val sent = AtomicLong(0)
         val bytesSent = AtomicLong(0)
+        /** 队列中待发帧数；用计数维护，避免读队列时把帧取出来。 */
+        val queued = java.util.concurrent.atomic.AtomicInteger(0)
     }
 
     private val viewers = java.util.concurrent.ConcurrentHashMap<String, Viewer>()
@@ -68,7 +74,7 @@ class MediaSender(
     }
 
     fun addViewer(id: String, address: InetAddress, port: Int): Viewer {
-        val v = Viewer(id, address, port, Channel(capacity = QUEUE_CAPACITY))
+        val v = Viewer(id, address, port, Channel(capacity = queueCapacity))
         viewers[id] = v
         scope.launch { senderLoop(v) }
         L.i(TAG, "观看者加入 $id → $address:$port")
@@ -83,19 +89,32 @@ class MediaSender(
 
     fun viewerCount(): Int = viewers.size
 
-    /** 把一个编码帧分发给所有观看者。**不阻塞**（队列满即丢）。 */
+    /** 把一个编码帧分发给所有观看者。**不阻塞**（队列满时丢最旧的帧）。 */
     fun submit(frame: FramePacket) {
-        val full = viewers.isEmpty()
         totalBytes += frame.data.size
-        if (full) return
-        for (v in viewers.values) {
-            val result = v.queue.trySend(frame)
-            if (result.isFailure) {
-                // 队列满：丢弃这一帧（新帧会覆盖旧帧的语义，见下）
-                v.dropped.incrementAndGet()
-            }
-        }
+        if (viewers.isNotEmpty()) viewers.values.forEach { enqueue(it, frame) }
         updateRate()
+    }
+
+    private fun enqueue(v: Viewer, frame: FramePacket) {
+        if (v.queue.trySend(frame).isSuccess) {
+            v.queued.incrementAndGet()
+            return
+        }
+        // 队列满：丢掉最旧的一帧给新帧腾位置。实时场景里旧帧已经没有价值，
+        // 而丢掉新帧会让队列一直保持满的状态——延迟永远下不来。
+        val old = v.queue.tryReceive()
+        if (old.isSuccess) {
+            v.queued.decrementAndGet()
+            v.dropped.incrementAndGet()
+            // 丢掉的是关键帧：观看者的参考链断了，补一个 IDR 请求。
+            if (old.getOrNull()?.keyFrame == true) keyFrameRequested = true
+        }
+        if (v.queue.trySend(frame).isSuccess) {
+            v.queued.incrementAndGet()
+        } else {
+            v.dropped.incrementAndGet()
+        }
     }
 
     /**
@@ -119,6 +138,7 @@ class MediaSender(
         // 发送缓冲：同一个 Viewer 复用，避免每帧分配
         var outBuf = ByteArray(MediaEnvelope.MAX_DATAGRAM_BYTES)
         for (frame in v.queue) {
+            v.queued.decrementAndGet()
             if (!scope.isActive) break
             val frag = if (frame.track == MediaEnvelope.TRACK_VIDEO) videoFragmenter else audioFragmenter
             val parts = frag.fragment(
@@ -164,7 +184,7 @@ class MediaSender(
     fun stats(): List<ViewerStat> = viewers.values.map {
         ViewerStat(
             id = it.id,
-            queued = it.queue.tryReceive().let { r -> if (r.isSuccess) 1 else 0 },
+            queued = it.queued.get(),
             dropped = it.dropped.get(),
             sent = it.sent.get(),
             bytesSent = it.bytesSent.get(),
@@ -188,6 +208,6 @@ class MediaSender(
 
     companion object {
         private const val TAG = "MediaSender"
-        const val QUEUE_CAPACITY = 30
+        const val DEFAULT_QUEUE_CAPACITY = 12
     }
 }

@@ -26,7 +26,7 @@
 
 | 层 | 运行环境 | 覆盖对象 | 当前状态 | 触发频率 |
 |---|---|---|---|---|
-| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 110 项**（13 个测试类） | 每次提交（CI） |
+| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 120 项**（14 个测试类） | 每次提交（CI） |
 | L2 集成测试（loopback socket） | 本机 / CI，真实 `Socket` + `DatagramSocket` | `room:server` + `room:client` 握手、`room:discovery` 收发、`core:network` 分帧 | 未测（无测试文件） | 每次提交（CI） |
 | L3 真机端到端 | 2–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | **真机（OnePlus GM1911）验证采集/编码/浏览器播放与房间链路**；第二台 Android 接收端未测（见 §10） | 每个版本 |
 | L4 压力与长稳 | 真机，≥2h / ≥4h | 连续运行、内存泄漏、发热降频、编码器重建 | 未测 | 每个里程碑版本 |
@@ -44,7 +44,7 @@
 
 ### 2.1 已实现（已读代码确认，非推测）
 
-本地复跑 `./gradlew testDebugUnitTest` 通过，**110 项 / 0 失败**（13 个测试类）。
+本地复跑 `./gradlew testDebugUnitTest` 通过，**120 项 / 0 失败**（14 个测试类）。
 旧的房间级 `BrowserStreamServerTest`（2 项）随 `BrowserStreamServer` 删除；
 应用级门户 `WebPortalServer` / `WebRoomSession` 目前没有 JVM 单测。
 测试文件：
@@ -366,7 +366,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 补充要求：
 - 新增业务类**必须**带单测，否则 PR 不合入（`CONTRIBUTING.md`「提交前」）；
-- 单测总时长控制在 5 分钟内（当前 110 项约 1–2 分钟，见本地复跑）；
+- 单测总时长控制在 5 分钟内（当前 120 项约 1–2 分钟，见本地复跑）；
 - L2 loopback 集成测试落地后进 CI，但必须绑定动态端口，避免并发冲突。
 
 ### 9.2 真机（每次版本）
@@ -406,4 +406,4 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 | B12 | 测量工具本身未定标 | §4–§6 的脚本只做过**合成信号自检**（生成→解析一致），没有对真实设备做过已知偏差注入的校准实验 |
 | B13 | 旧版本兼容 | 房间协议目前无版本协商字段，多版本混连行为未定义、未测 |
 
-**结论**：当前能给出的可信结论只有 L1 单测层（13 个测试类、110 项，本地复跑通过），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、应用级浏览器门户（找房间 / 加入 / MSE 播放）与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
+**结论**：当前能给出的可信结论只有 L1 单测层（14 个测试类、120 项，本地复跑通过），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、应用级浏览器门户（找房间 / 加入 / MSE 播放）与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。

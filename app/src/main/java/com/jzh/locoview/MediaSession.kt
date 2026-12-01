@@ -75,6 +75,10 @@ class MediaSession(
 
     /** 最近一次解码输出的 PTS（纳秒），供调度循环读取。 */
     @Volatile private var lastDecodedPtsNanos = -1L
+    /** 最近一次送进解码器的 PTS；用于把时钟估计抖动造成的回退抹平。 */
+    private var lastSubmittedPtsNanos = 0L
+    /** 调度器判定严重失步，等下一帧到来时重置解码器。 */
+    @Volatile private var pendingResync = false
 
     val selfMetrics: SyncMetrics get() = metrics
     val currentVideoSize: Pair<Int, Int> get() = videoWidth to videoHeight
@@ -145,6 +149,16 @@ class MediaSession(
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
                     onNeedKeyFrame()
                 }
+
+                override fun onVideoStreamBroken() {
+                    // 参考链断了：必须停解，继续喂 P 帧只会让花屏/拖影越过下一个 IDR。
+                    diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
+                    waitingForKeyFrame = true
+                    pendingResync = false
+                    lastSubmittedPtsNanos = 0
+                    decoder?.reset()
+                    onNeedKeyFrame()
+                }
             },
             port = localPort,
             // 与订阅共用同一个 socket：媒体回包发往订阅包的源端口。
@@ -208,6 +222,8 @@ class MediaSession(
             dec.configure(videoMime, w, h, csd = csd)
             decoder = dec
             waitingForKeyFrame = true
+            pendingResync = false
+            lastSubmittedPtsNanos = 0
             onNeedKeyFrame()
             L.i(TAG, "解码器就绪 ${w}x$h $videoMime")
         } catch (t: Throwable) {
@@ -217,7 +233,7 @@ class MediaSession(
 
     private fun handleAudioFrame(frame: Reassembler.Frame) {
         if (audio == null) {
-            audio = AudioPlayer(clock, audioSampleRate, audioChannels).also {
+            audio = AudioPlayer(clock, audioSampleRate, audioChannels, profile.audioBufferMs).also {
                 runCatching { it.start() }
             }
             metrics.profile = profile
@@ -254,6 +270,17 @@ class MediaSession(
             return
         }
 
+        if (pendingResync) {
+            // 解码器内部积压了过多旧帧（落后超过重锚阈值）：清空重来。
+            // 只丢输出帧是没用的——积压还在，画面会一直卡住。
+            pendingResync = false
+            L.w(TAG, "视频严重落后，重置解码器并等待关键帧")
+            dec.reset()
+            waitingForKeyFrame = true
+            lastSubmittedPtsNanos = 0
+            onNeedKeyFrame()
+        }
+
         if (frame.config) {
             val firstCsd = csd.isEmpty()
             csd = listOf(frame.payload)
@@ -262,7 +289,7 @@ class MediaSession(
                 initDecoder()
                 if (decoder !== dec) return
             }
-            decoder?.submitFrame(frame.payload, targetLocal, keyFrame = true)
+            decoder?.submitFrame(frame.payload, monotonicPts(targetLocal), keyFrame = true)
             return
         }
 
@@ -274,7 +301,19 @@ class MediaSession(
 
         // 所有编码帧都送入解码器（丢 P 帧会破坏参考链）；
         // 真正的"等待/渲染/丢弃"在解码输出时按音频时钟决定。
-        dec.submitFrame(frame.payload, targetLocal, frame.keyFrame)
+        dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame)
+    }
+
+    /**
+     * 时间戳强制单调递增。
+     *
+     * 时钟偏移每 2 秒重估一次，重估会让"共享者时刻 → 本地时刻"的映射轻微回退；
+     * 一旦 PTS 回退，解码器会按错误的顺序呈现，旧帧压住新帧就是肉眼可见的拖影。
+     */
+    private fun monotonicPts(targetLocal: Long): Long {
+        val pts = if (targetLocal <= lastSubmittedPtsNanos) lastSubmittedPtsNanos + 1_000_000 else targetLocal
+        lastSubmittedPtsNanos = pts
+        return pts
     }
 
     /**
@@ -301,8 +340,13 @@ class MediaSession(
                 else System.nanoTime() + aheadNs.coerceAtMost(500_000_000L)
             }
             VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
-            VideoScheduler.Decision.DROP,
-            VideoScheduler.Decision.RESYNC -> VideoDecoder.DROP_FRAME
+            VideoScheduler.Decision.RESYNC -> {
+                // 记下来，下一帧到来时真正重置解码器；在这里直接 reset 会动到
+                // 正在执行的 drain()。
+                pendingResync = true
+                VideoDecoder.DROP_FRAME
+            }
+            VideoScheduler.Decision.DROP -> VideoDecoder.DROP_FRAME
         }
     }
 
@@ -354,6 +398,8 @@ class MediaSession(
         renderLoopJob?.cancel()
         renderLoopJob = null
         waitingForKeyFrame = true
+        pendingResync = false
+        lastSubmittedPtsNanos = 0
         lastDecodedPtsNanos = -1
         L.i(TAG, "媒体接收已停止")
     }

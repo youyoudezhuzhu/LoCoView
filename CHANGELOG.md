@@ -2,6 +2,45 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 修复（视频延迟过大 / 解码拖影）
+- **关键帧被重组器提前丢弃**：`Reassembler` 只要看到更大的 `frameId`，就把前一帧
+  的后续分片当成"迟到包"丢掉。关键帧分片最多、常常最后收齐，于是 IDR 永远
+  不完整，画面只能等下一个关键帧。现在不再按 `frameId` 提前丢弃，内存靠 TTL
+  与在飞帧上限约束，顺序交给 `FrameOrderer`。
+- **乱序帧导致花屏与拖影**：UDP 分片使「帧收齐」的顺序不等于发送顺序，关键帧
+  分片多、常常最后收齐，P 帧先于参考帧进解码器，错误沿参考链一直传到下一个
+  IDR。新增 `FrameOrderer`：顺序到达不增加延迟，出现空洞最多等 30ms，超时跳过
+  并上报「参考链已断」；关键帧/配置帧无条件交付并作为新的顺序基准。
+- **参考链断裂后继续解码**：`MediaReceiver` 新增 `onVideoStreamBroken()`，
+  `MediaSession` 收到后置 `waitingForKeyFrame`、`flush + start` 解码器并请求 IDR，
+  不再让残缺 P 帧继续污染画面。
+- **`VideoDecoder.reset()` 只 flush 不 start**：`MediaCodec` 执行 `flush()` 后处于
+  Flushed 子状态，必须 `start()` 才能继续送帧，否则抛 `IllegalStateException`。
+- **重锚后画面永久卡住**：`VideoScheduler` 判定 `RESYNC` 后每一帧都继续丢弃，
+  解码器积压却不会消失。现在 `MediaSession` 在下一帧到来时重置解码器、等新的
+  IDR；`VideoScheduler` 增加 3 秒重锚冷却期，冷却期内落后帧直接呈现，
+  避免「一直重置、永远黑屏」。
+- **时间戳回退**：时钟偏移每 2 秒重估会让映射轻微回退，送入解码器的 PTS 现在
+  强制单调递增，旧帧不会再压住新帧。
+- **发送队列延迟累积**：`MediaSender` 队列满时原本丢**新**帧，队列一直保持满，
+  延迟固定在半个队列深度；改为丢最旧的帧（丢到关键帧则补一个 IDR 请求），
+  容量从 30 帧降到 12 帧。`stats()` 不再通过 `tryReceive()` 读队列长度（那会真的
+  取走一帧）。
+- **音频输出缓冲过大**：`AudioTrack` 缓冲原本固定为 `minBuf * 2`（约 200ms），
+  而音频是主时钟，这份缓冲原样加到端到端延迟上。现在按同步模式取
+  60 / 80 / 120ms（新增 `SyncProfile.audioBufferMs`）。
+- **浏览器直播边缘过远**：播放器原本要落后 2 秒才回贴、保留 6 秒缓冲；改为
+  落后 0.7 秒回贴、保留约 2 秒。
+- **浏览器断流后继续发 P 帧**：`Fmp4VideoEncoder.markDiscontinuity()` +
+  `FragmentedMp4AvSegmenter.dropPendingVideo()`，门户收到「参考链断裂」时先停发
+  并丢掉残帧，再向共享者请求 IDR。
+
+### 测试
+- 新增 `FrameOrdererTest`（9 项）与 `Reassembler` 关键帧交错用例；单测总数
+  **120 项 / 14 个测试类**，全部通过。
+
 ## [0.1.0-alpha.3] - 2026-12-01
 
 ### 新增（应用级浏览器门户）

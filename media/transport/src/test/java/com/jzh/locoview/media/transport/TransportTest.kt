@@ -50,6 +50,33 @@ class TransportTest {
     }
 
     @Test
+    fun `关键帧分片晚于后续帧到达仍能重组`() {
+        val key = ByteArray(3_000) { 1 }
+        val p = ByteArray(200) { 2 }
+        val frag = Fragmenter(MediaEnvelope.TRACK_VIDEO)
+        val keyParts = frag.fragment(key, 0, key.size, captureNanos = 1L, keyFrame = true)
+        val pParts = frag.fragment(p, 0, p.size, captureNanos = 2L, keyFrame = false)
+        assertTrue(keyParts.size > 1)
+
+        val re = Reassembler()
+        var keyFrame: Reassembler.Frame? = null
+        var pFrame: Reassembler.Frame? = null
+        // 关键帧的首片先到，随后整个（更小的）P 帧收齐，最后才是关键帧剩下的分片。
+        re.onPacket(MediaEnvelope.parse(keyParts.first().datagram)!!, nowNanos = 1L)
+        for (part in pParts) {
+            pFrame = re.onPacket(MediaEnvelope.parse(part.datagram)!!, nowNanos = 2L) ?: pFrame
+        }
+        for (part in keyParts.drop(1)) {
+            keyFrame = re.onPacket(MediaEnvelope.parse(part.datagram)!!, nowNanos = 3L) ?: keyFrame
+        }
+        assertNotNull(pFrame)
+        assertNotNull(keyFrame)
+        assertTrue(keyFrame!!.keyFrame)
+        assertContentEquals(key, keyFrame!!.payload)
+        assertEquals(2, re.stats().deliveredFrames)
+    }
+
+    @Test
     fun `帧长度刚好等于一片时可单片传输`() {
         val frame = ByteArray(MediaEnvelope.MAX_PAYLOAD_BYTES) { 7 }
         val frag = Fragmenter(MediaEnvelope.TRACK_AUDIO)

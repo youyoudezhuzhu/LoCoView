@@ -28,6 +28,14 @@ class AudioPlayer(
     private val clock: MonotonicClock,
     private val sampleRate: Int,
     private val channelCount: Int,
+    /**
+     * 输出缓冲目标深度（毫秒）。
+     *
+     * 音频是主时钟：视频会等到"音频真正出声"的那一刻才上屏，所以这里的缓冲深度
+     * 会**原封不动地加到端到端延迟上**。曾经固定成 `minBuf * 2`（约 200ms），
+     * 表现为整场画面都慢半拍。取 60–120ms 既能吸收网络抖动，又不会明显拖后腿。
+     */
+    private val bufferMs: Int = 80,
 ) {
     private var track: AudioTrack? = null
     private val timestamp = AudioTimestamp()
@@ -45,8 +53,10 @@ class AudioPlayer(
             AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(sampleRate / 10 * 2 * channelCount) // 至少 ~100ms
-        val bufferBytes = minBuf * 2 // 2 个 period 的余量
+        )
+        // 不能低于系统最小值，否则构造失败；目标深度由调用方按同步模式给出。
+        val targetBytes = sampleRate * 2 * channelCount * bufferMs / 1000
+        val bufferBytes = maxOf(minBuf, targetBytes).coerceAtLeast(sampleRate / 50 * 2 * channelCount)
         val t = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()

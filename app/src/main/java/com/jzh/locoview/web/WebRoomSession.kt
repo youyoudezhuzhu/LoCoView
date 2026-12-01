@@ -346,6 +346,13 @@ class WebRoomSession(
                     }
 
                     override fun onNeedKeyFrame() {
+                        // 先本地停发 P 帧、丢掉已缓冲的残帧，再向共享者要 IDR；
+                        // 否则浏览器会先收到一批引用不存在的 P 帧（花屏/拖影）。
+                        encoder?.markDiscontinuity()
+                        synchronized(muxLock) {
+                            segmenter?.dropPendingVideo()
+                            earlyVideo.clear()
+                        }
                         subscriber?.requestKeyFrame()
                     }
                 },

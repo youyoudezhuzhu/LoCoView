@@ -998,16 +998,19 @@ function flush(){
   appending=true;
   try{sb.appendBuffer(queue.shift())}catch(e){appending=false;if(e.name==='QuotaExceededError')queue.shift();}
 }
-var lastSeekAt=0;
+var lastSeekAt=0, KEEP_S=3.0, MAX_LAG_S=1.2;
 function trimBuffer(){
   if(!sb||!video.buffered.length)return;
   var start=video.buffered.start(0),end=video.buffered.end(video.buffered.length-1);
-  // 只保留最近约 6 秒；频繁 remove 会让 readyState 反复回到 HAVE_METADATA。
-  if(end-start>8&&!appending&&!sb.updating){try{sb.remove(start,end-6.0)}catch(e){}}
+  // 只删播放头之前至少 1 秒的数据：删到播放头附近会让 readyState 掉下来、
+  // 画面卡住，然后又被 seek 拉回来，来回抖。
+  var cut=Math.min(end-KEEP_S, video.currentTime-1.0);
+  if(cut>start+0.5&&!appending&&!sb.updating){try{sb.remove(start,cut)}catch(e){}}
+  // 直播边缘：落后超过 1.2 秒就往回贴，1.5 秒最多一次，避免频繁抖动。
   var now=Date.now();
-  if(end-video.currentTime>2.0&&now-lastSeekAt>2000){
+  if(end-video.currentTime>MAX_LAG_S&&now-lastSeekAt>1500){
     lastSeekAt=now;
-    video.currentTime=end-0.6;
+    video.currentTime=Math.max(0,end-0.3);
   }
 }
 function onPlayerError(e){

@@ -9,6 +9,11 @@ package com.jzh.locoview.media.transport
  *   等它已经没有意义——播放调度早就过了它的显示时刻；
  * - 只保留最近的 [maxInFlight] 帧，避免乱序/重放导致的无限增长；
  * - 收齐即交付，收不齐则到期丢弃并计入 [stats]（供诊断使用）。
+ *
+ * **不按 frameId 提前丢弃**：同一帧的分片可能与后续帧的分片交错到达
+ * （关键帧分片最多、常常最后收齐）。如果在看到更大的 frameId 后就丢掉旧帧的
+ * 分片，关键帧会永远收不齐，画面只能等下一个 IDR。内存由 TTL 与在飞帧上限
+ * 约束，顺序由 [FrameOrderer] 恢复。
  */
 class Reassembler(
     private val maxInFlight: Int = 24,
@@ -27,7 +32,6 @@ class Reassembler(
     data class Stats(
         val deliveredFrames: Long = 0,
         val droppedIncomplete: Long = 0,
-        val droppedLate: Long = 0,
         val duplicateFragments: Long = 0,
         val reorderedFragments: Long = 0,
     )
@@ -47,7 +51,6 @@ class Reassembler(
     }
 
     private var stats = Stats()
-    private var lastFrameId = Long.MIN_VALUE
 
     /**
      * @param nowNanos 当前单调纳秒（用于 TTL 与乱序统计），由调用方注入便于测试
@@ -56,15 +59,6 @@ class Reassembler(
     @Synchronized
     fun onPacket(parsed: MediaEnvelope.Parsed, nowNanos: Long): Frame? {
         val h = parsed.header
-        if (h.frameId <= lastFrameId && h.frameId + 0x8000_0000L < lastFrameId + 0x8000_0000L) {
-            // 明显老的帧（回绕安全比较），直接丢
-            if (h.frameId < lastFrameId) {
-                stats = stats.copy(droppedLate = stats.droppedLate + 1)
-                return null
-            }
-        }
-        lastFrameId = maxOf(lastFrameId, h.frameId)
-
         val slot = slots.getOrPut(h.frameId) {
             Slot(h, arrayOfNulls(h.fragCount), 0, nowNanos)
         }
@@ -130,7 +124,6 @@ class Reassembler(
     @Synchronized
     fun reset() {
         slots.clear()
-        lastFrameId = Long.MIN_VALUE
         stats = Stats()
     }
 }

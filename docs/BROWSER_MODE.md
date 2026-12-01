@@ -89,11 +89,15 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 - 共享者仍按原有 `MediaHub` 协议发送 H.264/H.265 与 PCM 音频；
 - 门户所在 App 用与普通观众完全相同的订阅方式收流；
 - 视频 Annex-B 转 AVCC；音频 PCM 用 Android `MediaCodec` 编成 AAC LC；
+- 收到「参考链已断」（整帧丢失/乱序无法恢复）时，门户先
+  `Fmp4VideoEncoder.markDiscontinuity()` + 丢弃 `FragmentedMp4AvSegmenter`
+  里还没发出的视频样本，再向共享者请求 IDR；下一个 IDR 之前的 P 帧不会进浏览器；
 - 两条轨交给 `FragmentedMp4AvSegmenter`，按约 100 ms 窗口合成**一个**
   `moof + mdat`；两条 `tfdt` 都减去同一个 `MediaTimeline` 原点；
 - 浏览器只调用一次 `addSourceBuffer('video/mp4; codecs="avc1...,mp4a.40.2"')`，
   声音与画面由同一个 `<video>` 输出；
-- 浏览器持续裁掉旧缓冲、把播放头贴到直播边缘（约 0.3–1.2 秒窗口）；
+- 浏览器保留约 2 秒缓冲；落后直播边缘 0.7 秒就把播放头贴回去（距末尾约
+  0.25 秒），seek 最多 1.5 秒做一次，避免频繁抖动；
 - 门户开启期间，本机发起共享会自动改用 **H.264**（MSE 基本不支持 H.265）。
 
 > 音频时间轴注意：视频 `captureNanos` 来自 `elapsedRealtimeNanos()`
@@ -214,6 +218,17 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 4. 服务端音频：`pcmFrames≈200`、`segments≈200`、`droppedOld=0`、
    `streams=1`，说明 AAC 帧确实进入了合流段；
 5. 页面内没有 `<audio>` 元素。
+
+**修复版本复测（模拟器 + PC Edge，2026-12-01，帧排序 / 延迟修复之后）**
+
+同一套流程重跑：门户列出房间 → 浏览器加入 → `addSourceBuffer` 只调用一次
+（`before=[] after=1`）→ `<video>` 1920×1080、`muted=false`、无 `<audio>` 元素；
+`/api/session` 的 `audio.streams=1`、`droppedOld=0`；
+播放 9 秒内 `currentTime` 2.06 → 10.1、`webkitAudioDecodedByteCount` 8,709 →
+59,565，声音与画面同时前进。结束快照 `readyState=2` 是因为共享内容是模拟器上
+的静止画面、播放头贴着直播边缘等下一段，不是卡死；`readyState=4` 出现在起播时。
+`webkitDecodedFrameCount` 全程只有个位数，与静止画面下编码器只发少量帧一致，
+不能据此判断真机上的解码表现。
 
 **尚未验证（不得当作已完成）**
 

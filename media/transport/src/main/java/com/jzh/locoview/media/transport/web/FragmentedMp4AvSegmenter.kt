@@ -33,6 +33,13 @@ class FragmentedMp4AvSegmenter(
         maybeFlushLocked(captureMs)
     }
 
+    /** 参考链断裂：丢掉还没发出的视频样本（音频与它无关，照常发）。 */
+    @Synchronized
+    fun dropPendingVideo() {
+        video.clear()
+        firstCaptureMs = audio.firstOrNull()?.captureTimeMs ?: -1L
+    }
+
     /** 定时器调用：即使画面/声音静止也要把已攒的样本发出去。 */
     @Synchronized
     fun flush() {

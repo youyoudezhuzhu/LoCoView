@@ -20,6 +20,8 @@
 | K-MEDIA-9 | 部分编码器拒绝完整 `MediaFormat` | ✅ 已缓解 | — | `configureWithFallback()` 最小参数回退；模拟器触发过回退，OnePlus 真机常规配置成功（回退分支未触发） |
 | K-MEDIA-10 | 接收端解码、Surface 渲染、音频输出从未在第二台设备跑过 | 🔵 | **端到端可用性未知** | 真机侧已确认共享者真实编码（H.264/H.265）与浏览器端 MSE 播放；第二台 Android 的接收链仍未跑通，见 K-MEDIA-13 |
 | K-MEDIA-13 | Windows 上 Android 模拟器的 NAT 不回送入站 UDP：模拟器作观看端时订阅超时 | ⚪ 测试环境限制 | 真机 ↔ 模拟器无法验证应用内接收；真机日志确认已收到订阅并发出 390KB 媒体包 | 用两台真机（或 Linux/真机热点）做双机联调 |
+| K-MEDIA-14 | 接收端代码未做"重新排序"以外的拥塞控制：发送队列只按丢帧降延迟 | 🟡 | 真拥塞时仍会花屏，只是不再累积延迟 | 二期 FEC / 自适应码率（已有动态画质） |
+| K-MEDIA-15 | `AudioTrack.write` 在接收线程上执行（阻塞式） | 🟡 | 写入期间 UDP 包压在 socket 缓冲里，增加抖动 | 拆独立音频写线程 + 有界队列 |
 
 ## 2. 同步
 
@@ -32,6 +34,8 @@
 | K-SYNC-5 | 视频侧不做速率消化，只有等待与丢帧 | ⚪ | 小幅持续漂移只能靠丢帧 | 调研后决定不做 |
 | K-SYNC-6 | 共享者本机画面必然早于观看者 | ⚪ | 需求明确接受 | 不虚假承诺 |
 | K-SYNC-7 | 渲染调度接线（`renderAtProvider`）只经过代码审阅 | 🔵 | 可能出现"以为同步了，其实没有" | 双机录屏逐帧核对 |
+| K-SYNC-8 | `SyncProfile` 的 `sendQueueFrames` / `alignment` / `favorSlowest` / `audioRateCorrectionPercent` 尚未接入 | 🟡 已在文档标注 | STABLE 并不真的"以最慢者对齐"；三种模式的真实差异只有阈值与音频缓冲 | 接入发送侧队列与多端对齐，或在 UI 上去掉对应描述 |
+| K-SYNC-9 | 视频延迟/拖影的修复只经代码与单元测试 | 🔵 | 需真机确认延迟下降与拖影消失 | 真机复测（本轮 `192.168.31.60` 离线） |
 
 ## 3. 房间与网络
 
@@ -67,7 +71,7 @@
 | K-ENG-2 | ~~UI 仅骨架~~ **已重做**：首页 / 房间 / 观看 / 设置 / 诊断 / 扫码 + 弹层 | ✅ 模拟器验证 | — | 观看页真实画面仍待双机 |
 | K-ENG-3 | 媒体链路已接线：采集 → 编码 → `MediaHub` → 接收 → 解码 → Surface | 🔵 | 真机侧编码与浏览器 MSE 播放已验；Android 接收端仍未验（K-MEDIA-13） | 双真机联调 |
 | K-ENG-4 | 前台投影服务：真机（Android 16）上 `dumpsys` 可见 `foregroundId=1001, types=0x20 (mediaProjection)`，Android 14+ 时序无异常 | ✅ 真机验证 | — | — |
-| K-ENG-5 | 110 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险 | 补 instrumented test 与门户 HTTP 测试 |
+| K-ENG-5 | 120 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险 | 补 instrumented test 与门户 HTTP 测试 |
 | K-ENG-6 | 无 Compose UI 测试 | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 未接线：文案硬编码在 Compose 中，只有简体中文 | 🟡 | 英文界面缺失 | 抽到 `strings.xml` |

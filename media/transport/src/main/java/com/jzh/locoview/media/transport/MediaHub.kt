@@ -58,7 +58,7 @@ class MediaHub(
             broadcast = false
         }
         socket = sock
-        val s = MediaSender(scope, clock) { DatagramSocket() }
+        val s = MediaSender(scope, clock, socketFactory = { DatagramSocket() })
         s.start()
         sender = s
         running = true

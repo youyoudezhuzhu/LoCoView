@@ -18,7 +18,7 @@
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
   Wi-Fi `192.168.31.60`；另用 Windows PC 的 Edge 作为浏览器观看端
-- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 110 项
+- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 120 项
 - 本轮验证方式：模拟器与真机 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
 
 ## 1. 项目与工程
@@ -199,7 +199,7 @@
 
 ## 12. 单元测试
 
-alpha.3 本地执行 `./gradlew testDebugUnitTest`，**110 项唯一测试方法全部通过**。
+alpha.3 本地执行 `./gradlew testDebugUnitTest`，**120 项唯一测试方法全部通过**。
 alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下表为当时清单；
 旧的 `BrowserStreamServerTest`（2 项）已随房间级浏览器模式删除：
 
@@ -207,7 +207,7 @@ alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下�
 |---|---|---|
 | `core:model` | `EmojiAvatarTest` | 14 |
 | `core:network` | `LanAddressTest` | 5 |
-| `media:transport` | `TransportTest` | 9 |
+| `media:transport` | `TransportTest` | 10 |
 | `media:transport` | `FragmentedMp4MuxerTest` | 13 |
 | `media:transport` | `AnnexBTest` | 6 |
 | `sync:clock` | `ClockSyncTest` | 7 |
@@ -216,12 +216,16 @@ alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下�
 | `app` | `QrPayloadTest` | 6 |
 | `media:encoder` | `AdaptiveQualityTest` | 8 |
 | `media:encoder` | `BlackScreenHeuristicTest` | 5 |
-| **合计（alpha.3）** | | **88** |
+| `media:transport` | `FragmentedMp4AvMuxerTest` | 16 |
+| `media:transport` | `FragmentedMp4AudioMuxerTest` | 6 |
+| `media:transport` | `FrameOrdererTest` | 9 |
+| **合计（alpha.3 之后的工作副本）** | **14 个测试类** | **120** |
 
 覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
-fMP4 初始化段与分片偏移；Annex-B 起始码；音频时钟锚定；视频调度四决策；
+fMP4（含音视频合流）初始化段与时序；Annex-B 起始码；音频时钟锚定；视频调度四决策；
 IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）；
-自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值。
+自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值；乱序帧排序
+（顺序零延迟、空洞等待与跳过、迟到关键帧、缓冲上界）。
 
 **未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、
 `media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
@@ -245,7 +249,7 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | 项 | 结果 |
 |---|---|
 | 命令 | `./gradlew :app:assembleRelease :app:testDebugUnitTest lintDebug` |
-| 结果 | BUILD SUCCESSFUL；110 项单测 0 失败 |
+| 结果 | BUILD SUCCESSFUL；120 项单测 0 失败 |
 | release 产物 | `app-release.apk`，**7,240,475 字节**，已签名 |
 | SHA-256 | `374731c034906857284a2da1ee4d9a1c5a91050254eeceaf5c6be3e349d84071` |
 | 签名证书 | SHA-256 `b370f5dd5025ed8ec4f0c9e75fbb3ee733631f2d04cde096be1d851fc2d73526` |

@@ -51,6 +51,7 @@ class VideoDecoder(
      * @param mime 编码格式（video/avc 或 video/hevc）
      * @param csd 解码器配置数据（SPS/PPS/VPS）。**必须提供**，否则部分设备无法解码。
      */
+    @Synchronized
     fun configure(mime: String, width: Int, height: Int, csd: List<ByteArray>) {
         release()
         val safeW = maxOf(width, 16)
@@ -91,6 +92,7 @@ class VideoDecoder(
      * 送入一帧 ES 数据（阻塞直到送入成功或超时）。
      * @param presentationNanos 本地呈现时刻（纳秒），会转成 µs 作为 PTS
      */
+    @Synchronized
     fun submitFrame(data: ByteArray, presentationNanos: Long, keyFrame: Boolean): Boolean {
         val c = codec ?: return false
         val idx = try {
@@ -116,6 +118,7 @@ class VideoDecoder(
     }
 
     /** 排空解码器输出（驱动 Surface 渲染）。 */
+    @Synchronized
     fun drain() {
         val c = codec ?: return
         val info = MediaCodec.BufferInfo()
@@ -156,6 +159,7 @@ class VideoDecoder(
     }
 
     /** 请求关键帧（仅解码器支持时有效）。 */
+    @Synchronized
     fun requestKeyFrame() {
         val c = codec ?: return
         runCatching {
@@ -165,13 +169,26 @@ class VideoDecoder(
         }
     }
 
-    /** 解码重建（严重失步/格式变化时）。 */
+    /**
+     * 清空解码器（严重失步 / 参考链断裂时）。
+     *
+     * 两个要点：
+     * - `flush()` 之后编解码器回到 Flushed 子状态，**必须再 `start()`** 才能继续
+     *   `queueInputBuffer`（否则抛 IllegalStateException）；
+     * - flush 会丢掉所有排队中的输入与已解码未呈现的输出，这正是重锚需要的：
+     *   积压的旧帧一起清掉，延迟回到最低，等下一个 IDR 重新起步。
+     */
+    @Synchronized
     fun reset() {
         val c = codec ?: return
-        runCatching { c.flush() }
+        runCatching {
+            c.flush()
+            c.start()
+        }
         errorCount++
     }
 
+    @Synchronized
     fun release() {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
