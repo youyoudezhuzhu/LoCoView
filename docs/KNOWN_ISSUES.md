@@ -16,7 +16,7 @@
 | K-MEDIA-7 | DRM / `FLAG_SECURE` 应用采集为黑屏或静音 | 🟡 已加启发式提示 | 用户会看到"共享画面可能是黑屏"的黄色提示；**仍然不绕过内容保护** | 依据编码帧大小判断（4s 窗口、≥24 帧、均值阈值），可能误报/漏报；Android 14 不允许同一 MediaProjection 建第二个 VirtualDisplay，无法做像素级检测 |
 | K-MEDIA-8 | 单 APP 共享（Android 14+）尺寸随应用变化 | 🟡 | 分辨率可能突变 | 监听尺寸变化并重配编码器 |
 | K-MEDIA-11 | 动态画质只有"降档/升档"两支，依赖观看端上报的 sent/dropped 计数 | 🟡 | 弱网恢复较慢（4 秒窗口 + 5 秒冷却）；多观看者时以最差者为准 | 只重建编码器与 VirtualDisplay，不回退授权；重建失败会回退原参数，再失败则停止共享 |
-| K-MEDIA-12 | 应用级浏览器门户无音频、强制 H.264；真机 + PC Edge 已验证找房间、加入、出画面（1920×1080） | 🟡 真机验证（无音频） | 电脑端只能"看"不能"听"；门户开启时共享自动切 H.264 | 见 `docs/BROWSER_MODE.md` §7 |
+| K-MEDIA-12 | 应用级浏览器门户强制 H.264；画面链路已在真机 + PC Edge 验证，音视频合流在模拟器 + PC Edge 验证（单 SourceBuffer、AAC 解码字节 > 0） | 🟡 真机画面 ✅ / 合流待真机复测 | 共享者未开声音、源 App 禁止采集或设备无 AAC 编码器时自动降级为纯视频；门户开启时共享自动切 H.264 | 见 `docs/BROWSER_MODE.md` §7、§8 |
 | K-MEDIA-9 | 部分编码器拒绝完整 `MediaFormat` | ✅ 已缓解 | — | `configureWithFallback()` 最小参数回退；模拟器触发过回退，OnePlus 真机常规配置成功（回退分支未触发） |
 | K-MEDIA-10 | 接收端解码、Surface 渲染、音频输出从未在第二台设备跑过 | 🔵 | **端到端可用性未知** | 真机侧已确认共享者真实编码（H.264/H.265）与浏览器端 MSE 播放；第二台 Android 的接收链仍未跑通，见 K-MEDIA-13 |
 | K-MEDIA-13 | Windows 上 Android 模拟器的 NAT 不回送入站 UDP：模拟器作观看端时订阅超时 | ⚪ 测试环境限制 | 真机 ↔ 模拟器无法验证应用内接收；真机日志确认已收到订阅并发出 390KB 媒体包 | 用两台真机（或 Linux/真机热点）做双机联调 |
@@ -67,7 +67,7 @@
 | K-ENG-2 | ~~UI 仅骨架~~ **已重做**：首页 / 房间 / 观看 / 设置 / 诊断 / 扫码 + 弹层 | ✅ 模拟器验证 | — | 观看页真实画面仍待双机 |
 | K-ENG-3 | 媒体链路已接线：采集 → 编码 → `MediaHub` → 接收 → 解码 → Surface | 🔵 | 真机侧编码与浏览器 MSE 播放已验；Android 接收端仍未验（K-MEDIA-13） | 双真机联调 |
 | K-ENG-4 | 前台投影服务：真机（Android 16）上 `dumpsys` 可见 `foregroundId=1001, types=0x20 (mediaProjection)`，Android 14+ 时序无异常 | ✅ 真机验证 | — | — |
-| K-ENG-5 | 88 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险 | 补 instrumented test 与门户 HTTP 测试 |
+| K-ENG-5 | 110 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险 | 补 instrumented test 与门户 HTTP 测试 |
 | K-ENG-6 | 无 Compose UI 测试 | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 未接线：文案硬编码在 Compose 中，只有简体中文 | 🟡 | 英文界面缺失 | 抽到 `strings.xml` |
@@ -76,7 +76,7 @@
 | K-ENG-11 | ~~设置页导航未接线~~ **已接**：首页齿轮打开设置，诊断从设置/房间/观看页进入 | ✅ | — | — |
 | K-ENG-12 | ~~诊断导出无文件~~ **已修**：FileProvider + ClipData 授权，模拟器导出成功 | ✅ | — | — |
 | K-ENG-13 | 云端 CI 在本轮重做后未重新执行 | 🔵 | 不知道 CI 是否仍全绿 | 推送后查看 Actions |
-| K-ENG-14 | ~~浏览器模式无 UI 入口~~ **已改为应用级门户并真机验证**：设置页开关，PC Edge 找房间、加入、`readyState=4`、1920×1080、聊天与改资料 | ✅ 真机验证（无音频） | 延迟、长时间稳定性、多真机节点未测 | 见 `docs/BROWSER_MODE.md` §8 |
+| K-ENG-14 | ~~浏览器模式无 UI 入口~~ **已改为应用级门户并在真机验证画面链路**：设置页开关，PC Edge 找房间、加入、`readyState=4`、1920×1080、聊天与改资料；音视频合流在模拟器验证 | ✅ 画面真机验证 / 合流待真机复测 | 延迟、长时间稳定性、多真机节点未测 | 见 `docs/BROWSER_MODE.md` §8 |
 | K-ENG-17 | R8 优化版在浏览器关闭页面时会于 `locoview-portal` 线程原生崩溃（SIGSEGV，优化版可复现） | 🟡 `-dontoptimize` 规避 | release 体积 7.2MB 而非 4.6MB | 根因未定位；当前优先稳定性，后续用定向 keep/优化规则恢复 |
 | K-ENG-18 | 门户没有单元测试；验证依赖真机 + headless Edge 脚本 | 🟡 | 协议回归不可见 | 抽 HTTP 处理层做 JVM 测试 |
 | K-ENG-15 | debug 构建含 `PlayerPreviewActivity`（仅布局预览，合成状态） | ⚪ | 不会进入 release | 保留用于无第二设备时检查观看页布局 |

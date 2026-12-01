@@ -15,6 +15,13 @@
   透明度、字号）；页面结构尽量与 App 端一致。
 - 浏览器播放器改用标准 `<video controls>` + MSE：原生控制条、
   `requestFullscreen` + 横屏方向锁定、`requestPictureInPicture` 小窗。
+- **浏览器声音与画面合流**：新增 `FragmentedMp4AvMuxer` /
+  `FragmentedMp4AvSegmenter`，把 H.264 与门户转码的 AAC 合成同一个 fMP4，
+  浏览器只挂一条 SourceBuffer，声音直接从 `<video>` 输出；两条轨共用
+  `MediaTimeline` 原点，不再需要独立 `<audio>` 元素。
+- **局域网域名**：门户开启后发布 mDNS `A` 记录，
+  地址形如 `http://locoview-964b5f.local:45763/`；设置页同时显示 IP 与域名，
+  并注明 Windows 浏览器默认不解析 `.local`。
 - 浏览器为**只读观众**：无共享入口，服务端也不提供共享接口。
 - 每个浏览器标签页分配独立 `UserId`，昵称/头像来自浏览器本地存储，
   同一浏览器多标签页不会互相踢下线。
@@ -35,11 +42,17 @@
 - 浏览器改头像时昵称输入框被重置：身份渲染与选择同步拆开。
 - 浏览器长时间挂起后门户不可达：移除按 IP 的连接数上限（流式长连接会误伤），
   改为会话闲置回收。
+- **浏览器音频与画面相差约 27 小时**：视频时间戳用
+  `elapsedRealtimeNanos()`（含深度休眠），`AudioRecord` 的
+  `TIMEBASE_MONOTONIC` 不含休眠；`InternalAudioCapture` 现换算到同一
+  BOOTTIME，音频帧不再被判定为「早于时间轴原点」而丢弃。
+- 门户播放器初始化时 `S.started` 提前置位，导致拿到 init 段后直接返回、
+  从不请求 `/stream/live.mp4`；改为独立的 `starting` 状态。
 
 ### 工程与发布
 - release 开启 R8 裁剪与资源压缩，并新增 `app/proguard-rules.pro`
   （保留 kotlinx.serialization 序列化器）。
-- 安装包体积从约 **52.6MB** 降至 **7,207,707 字节**（约 6.9MB）；
+- 安装包体积从约 **52.6MB** 降至 **7,240,475 字节**（约 6.9MB）；
   不关闭优化的版本为 4,565,638 字节，但存在下述原生崩溃，暂不发布。
 - **已知规避**：R8 优化版在浏览器关闭页面（`/api/leave`）时会在
   `locoview-portal` 线程原生崩溃（SIGSEGV）；加入 socket 互斥后仍可复现。
@@ -49,7 +62,7 @@
   `WebPortalServer`（HTTP/JSON + chunked fMP4）与 `WebRoomSession`
   （每个浏览器会话一个 `RoomClient` + 订阅 + 转封装）。
 - 删除旧的房间级 `BrowserStreamServer` / `BrowserModeBridge` 及其测试。
-- 单测 11 个测试类、**88 项**，本地复跑全绿。
+- 单测 13 个测试类、**110 项**，本地复跑全绿。
 
 ### 真机验证（OnePlus GM1911，Android 16 / API 36，Wi-Fi）
 - 设置页地址为 `192.168.31.60:45763`，不再是 127 回环。
@@ -62,7 +75,8 @@
 - 浏览器延迟、长时间稳定性、Safari / Firefox / 移动浏览器兼容矩阵。
 - 两台真实 Android 手机同时开房间、一个门户跨节点加入。
 - 真机开热点（AP）后的实际地址与跨设备访问。
-- 浏览器仍无音频；H.265 不支持，门户开启时共享强制 H.264。
+- 真机上的音视频合流播放（本轮真机离线，合流在模拟器 + PC Edge 验证）；
+  H.265 不支持，门户开启时共享强制 H.264。
 
 ## [0.1.0-alpha.2] - 2026-12-01
 

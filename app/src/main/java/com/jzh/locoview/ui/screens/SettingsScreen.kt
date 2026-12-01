@@ -260,6 +260,14 @@ fun SettingsScreen(
                         },
                     )
                     if (webPortal.enabled) {
+                        if (webPortal.domainUrl.isNotBlank()) {
+                            LcDivider(Modifier.padding(horizontal = 18.dp))
+                            SettingRow(
+                                title = "局域网域名",
+                                subtitle = webPortal.domainUrl,
+                                icon = Icons.Rounded.Language,
+                            )
+                        }
                         LcDivider(Modifier.padding(horizontal = 18.dp))
                         SettingRow(
                             title = "浏览器观众",
@@ -273,6 +281,14 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             )
+                            if (webPortal.domainUrl.isNotBlank()) {
+                                Text(
+                                    text = "域名基于 mDNS：macOS / iOS / 多数 Linux 可直接打开；" +
+                                        "Windows 的浏览器默认不解析 .local，请使用上面的 IP 地址。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                )
+                            }
                         }
                     }
                 }

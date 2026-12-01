@@ -11,7 +11,11 @@ import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.media.transport.MediaReceiver
 import com.jzh.locoview.media.transport.MediaSubscriber
 import com.jzh.locoview.media.transport.Reassembler
+import com.jzh.locoview.media.transport.web.Fmp4AudioEncoder
 import com.jzh.locoview.media.transport.web.Fmp4VideoEncoder
+import com.jzh.locoview.media.transport.web.FragmentedMp4AvMuxer
+import com.jzh.locoview.media.transport.web.FragmentedMp4AvSegmenter
+import com.jzh.locoview.media.transport.web.MediaTimeline
 import com.jzh.locoview.room.client.RoomClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +31,7 @@ import java.io.BufferedOutputStream
 import java.io.OutputStream
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 一个浏览器观众的完整会话：控制通道 + 媒体订阅 + fMP4 转封装。
@@ -64,9 +69,25 @@ class WebRoomSession(
     var videoError: String? = null
         private set
 
+    /** 音视频合流的初始化段（含视频轨与可选音频轨）。 */
     @Volatile
     var initSegment: ByteArray? = null
         private set
+
+    /** waiting / playing / error / unavailable。 */
+    @Volatile
+    var audioStatus: String = "waiting"
+        private set
+
+    @Volatile
+    var audioError: String? = null
+        private set
+
+    /** 浏览器音视频诊断计数。 */
+    private val audioPcmFrames = AtomicLong()
+    private val audioPcmBytes = AtomicLong()
+    private val segmentsSent = AtomicLong()
+    private val segmentBytesSent = AtomicLong()
 
     @Volatile
     private var closed = false
@@ -87,7 +108,24 @@ class WebRoomSession(
     private var subscriber: MediaSubscriber? = null
     private var receiver: MediaReceiver? = null
     private var encoder: Fmp4VideoEncoder? = null
+    private var audioEncoder: Fmp4AudioEncoder? = null
+    private var timeline: MediaTimeline? = null
     private var sharingKey: String? = null
+
+    /** 合流封装状态；配置帧和样本可能来自不同线程，统一用这个锁保护。 */
+    private val muxLock = Any()
+    private var muxer: FragmentedMp4AvMuxer? = null
+    private var segmenter: FragmentedMp4AvSegmenter? = null
+    private var videoSps: ByteArray? = null
+    private var videoPps: ByteArray? = null
+    private var audioAsc: ByteArray? = null
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var videoFps = 0
+    private var audioTrackActive = false
+    private var forceVideoOnly = false
+    private val earlyVideo = ArrayList<FragmentedMp4AvMuxer.VideoSample>()
+    private val earlyAudio = ArrayList<FragmentedMp4AvMuxer.AudioSample>()
 
     private class StreamClient(val socket: Socket, val out: OutputStream)
 
@@ -110,7 +148,7 @@ class WebRoomSession(
         flushJob = scope.launch {
             while (isActive && !closed) {
                 delay(100)
-                encoder?.flushPending()
+                segmenter?.flush()
             }
         }
     }
@@ -159,7 +197,10 @@ class WebRoomSession(
             append(sharing.sharerAddress).append('|')
             append(state.mediaToken).append('|')
             append(sharing.captureWidth).append('x').append(sharing.captureHeight).append('@')
-            append(sharing.captureFps)
+            append(sharing.captureFps).append('|')
+            append(sharing.hasAudio).append('|')
+            append(sharing.audioSampleRate).append('|')
+            append(sharing.audioChannels)
         }
     }
 
@@ -171,6 +212,24 @@ class WebRoomSession(
         videoStatus = "connecting"
         videoError = null
         initSegment = null
+        audioStatus = if (sharing.hasAudio) "connecting" else "unavailable"
+        audioError = null
+        videoWidth = sharing.captureWidth
+        videoHeight = sharing.captureHeight
+        videoFps = sharing.captureFps
+        synchronized(muxLock) {
+            muxer = null
+            segmenter = null
+            videoSps = null
+            videoPps = null
+            audioAsc = null
+            audioTrackActive = false
+            forceVideoOnly = false
+            earlyVideo.clear()
+            earlyAudio.clear()
+        }
+        val activeTimeline = MediaTimeline()
+        timeline = activeTimeline
         val key = sharingKey
         mediaJob = scope.launch {
             val mediaHost = sharing.sharerAddress.ifBlank { state.summary.hostAddress }
@@ -197,18 +256,69 @@ class WebRoomSession(
             }
             subscriber = sub
             val enc = Fmp4VideoEncoder(
-                onInit = {
-                    initSegment = it
-                    videoStatus = "playing"
-                },
-                onSegment = { pushSegment(it) },
                 onUnsupported = { msg ->
                     videoStatus = "unsupported"
                     videoError = msg
                 },
+                timeline = activeTimeline,
+                onRawConfig = { sps, pps ->
+                    synchronized(muxLock) {
+                        videoSps = sps.copyOf()
+                        videoPps = pps.copyOf()
+                        maybeBuildMuxerLocked(sharing, activeTimeline)
+                    }
+                },
+                onRawSample = { data, captureMs, keyFrame ->
+                    acceptVideoSample(data, captureMs, keyFrame)
+                },
             )
             enc.setVideoSize(sharing.captureWidth, sharing.captureHeight, sharing.captureFps)
             encoder = enc
+            if (sharing.hasAudio) {
+                val rate = sharing.audioSampleRate.takeIf { it > 0 } ?: 48_000
+                val ch = sharing.audioChannels.takeIf { it in 1..2 } ?: 2
+                val aenc = Fmp4AudioEncoder(
+                    onError = { msg ->
+                        audioStatus = "error"
+                        audioError = msg
+                        synchronized(muxLock) {
+                            forceVideoOnly = true
+                            maybeBuildMuxerLocked(sharing, activeTimeline)
+                        }
+                    },
+                    timeline = activeTimeline,
+                    onRawConfig = { asc ->
+                        synchronized(muxLock) {
+                            audioAsc = asc.copyOf()
+                            maybeBuildMuxerLocked(sharing, activeTimeline)
+                        }
+                    },
+                    onRawSample = { data, captureMs -> acceptAudioSample(data, captureMs) },
+                )
+                if (aenc.configure(rate, ch)) {
+                    audioEncoder = aenc
+                } else {
+                    audioStatus = "error"
+                    synchronized(muxLock) {
+                        forceVideoOnly = true
+                        maybeBuildMuxerLocked(sharing, activeTimeline)
+                    }
+                }
+                // 音频帧可能迟迟不来（例如共享者没有播放任何声音）；
+                // 不能让视频一直等音频，超时后先发纯视频。
+                scope.launch {
+                    delay(2_000)
+                    synchronized(muxLock) {
+                        if (muxer == null) {
+                            forceVideoOnly = true
+                            if (audioError == null) {
+                                audioError = "没有收到可编码的音频，当前只播放画面"
+                            }
+                            maybeBuildMuxerLocked(sharing, activeTimeline)
+                        }
+                    }
+                }
+            }
             val recv = MediaReceiver(
                 scope = scope,
                 clock = clock,
@@ -226,7 +336,14 @@ class WebRoomSession(
                         enc.onFrame(frame.payload, frame.captureNanos / 1_000_000, frame.keyFrame)
                     }
 
-                    override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) = Unit
+                    override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) {
+                        val n = audioPcmFrames.incrementAndGet()
+                        audioPcmBytes.addAndGet(frame.payload.size.toLong())
+                        if (n == 1L) {
+                            L.i(TAG, "浏览器音频首帧 ${frame.payload.size}B capture=${frame.captureNanos / 1_000_000}")
+                        }
+                        audioEncoder?.onPcm(frame.payload, frame.captureNanos / 1_000_000)
+                    }
 
                     override fun onNeedKeyFrame() {
                         subscriber?.requestKeyFrame()
@@ -241,6 +358,80 @@ class WebRoomSession(
             sub.requestKeyFrame()
             L.i(TAG, "浏览器会话开始收流 $mediaHost:${sharing.mediaPort} 本地 :$localPort")
         }
+    }
+
+    /** 视频配置、音频配置都到齐（或已决定只发视频）后建立合流封装器。 */
+    private fun maybeBuildMuxerLocked(sharing: SharingState, timeline: MediaTimeline) {
+        if (muxer != null) return
+        val sps = videoSps ?: return
+        val pps = videoPps ?: return
+        if (videoWidth <= 0 || videoHeight <= 0) return
+        val wantAudio = sharing.hasAudio && audioAsc != null && !forceVideoOnly
+        if (sharing.hasAudio && !forceVideoOnly && audioAsc == null) return
+        val audioCfg = if (wantAudio) {
+            FragmentedMp4AvMuxer.AudioConfig(
+                sampleRate = sharing.audioSampleRate.takeIf { it > 0 } ?: 48_000,
+                channels = sharing.audioChannels.takeIf { it in 1..2 } ?: 2,
+                audioSpecificConfig = audioAsc!!,
+            )
+        } else {
+            null
+        }
+        val m = runCatching {
+            FragmentedMp4AvMuxer(videoWidth, videoHeight, videoFps, sps, pps, audioCfg)
+        }.onFailure {
+            videoStatus = "error"
+            videoError = "浏览器封装初始化失败：${it.message}"
+        }.getOrNull() ?: return
+        val init = runCatching { m.buildInitSegment() }.onFailure {
+            videoStatus = "error"
+            videoError = "浏览器初始化段失败：${it.message}"
+        }.getOrNull() ?: return
+        muxer = m
+        audioTrackActive = audioCfg != null
+        val seg = FragmentedMp4AvSegmenter(m, timeline, onSegment = { pushSegment(it) })
+        segmenter = seg
+        initSegment = init
+        videoStatus = "playing"
+        audioStatus = if (audioTrackActive) "playing" else "unavailable"
+        if (sharing.hasAudio && !audioTrackActive && audioError == null) {
+            audioError = "当前版本只能播放画面：音频编码器尚未就绪"
+        }
+        earlyVideo.forEach { seg.addVideo(it.data, it.captureTimeMs, it.keyFrame) }
+        earlyVideo.clear()
+        earlyAudio.forEach { if (audioTrackActive) seg.addAudio(it.data, it.captureTimeMs) }
+        earlyAudio.clear()
+        L.i(TAG, "浏览器音视频合流就绪 ${m.codecMime} audio=$audioTrackActive")
+    }
+
+    private fun acceptVideoSample(data: ByteArray, captureMs: Long, keyFrame: Boolean) {
+        val seg = synchronized(muxLock) {
+            if (segmenter == null) {
+                if (earlyVideo.size < 240) {
+                    earlyVideo.add(FragmentedMp4AvMuxer.VideoSample(data, captureMs, keyFrame))
+                }
+                null
+            } else {
+                segmenter
+            }
+        }
+        seg?.addVideo(data, captureMs, keyFrame)
+    }
+
+    private fun acceptAudioSample(data: ByteArray, captureMs: Long) {
+        val seg = synchronized(muxLock) {
+            if (muxer != null && !audioTrackActive) {
+                null // 已经决定只发视频，迟到的音频样本直接丢弃
+            } else if (segmenter == null) {
+                if (earlyAudio.size < 240) {
+                    earlyAudio.add(FragmentedMp4AvMuxer.AudioSample(data, captureMs))
+                }
+                null
+            } else {
+                segmenter
+            }
+        }
+        seg?.addAudio(data, captureMs)
     }
 
     private fun scheduleRetry(expectedKey: String?) {
@@ -268,11 +459,31 @@ class WebRoomSession(
         L.i(TAG, "停媒体：完成")
         encoder?.reset()
         encoder = null
+        audioEncoder?.reset()
+        audioEncoder = null
+        timeline = null
         initSegment = null
+        synchronized(muxLock) {
+            muxer = null
+            segmenter = null
+            videoSps = null
+            videoPps = null
+            audioAsc = null
+            audioTrackActive = false
+            forceVideoOnly = false
+            earlyVideo.clear()
+            earlyAudio.clear()
+        }
+        audioPcmFrames.set(0)
+        audioPcmBytes.set(0)
+        segmentsSent.set(0)
+        segmentBytesSent.set(0)
         sharingKey = null
         if (clearStatus) {
             videoStatus = "waiting"
             videoError = null
+            audioStatus = "waiting"
+            audioError = null
         }
     }
 
@@ -304,6 +515,8 @@ class WebRoomSession(
     fun isStreaming(socket: Socket): Boolean = streams.any { it.socket === socket }
 
     private fun pushSegment(segment: ByteArray) {
+        segmentsSent.incrementAndGet()
+        segmentBytesSent.addAndGet(segment.size.toLong())
         if (streams.isEmpty()) return
         val dead = ArrayList<StreamClient>()
         for (client in streams) {
@@ -370,9 +583,28 @@ class WebRoomSession(
             put("quality", sharing.qualityLabel)
             put("hasAudio", sharing.hasAudio)
         })
+        val codecMime = synchronized(muxLock) { muxer?.codecMime.orEmpty() }
+        val hasAudioTrack = synchronized(muxLock) { audioTrackActive }
         obj.put("video", JSONObject().apply {
             put("status", videoStatus)
             put("error", videoError ?: "")
+            put("mime", codecMime)
+        })
+        obj.put("audio", JSONObject().apply {
+            put("status", audioStatus)
+            put("error", audioError ?: "")
+            put("ready", hasAudioTrack)
+            put("pcmFrames", audioPcmFrames.get())
+            put("pcmBytes", audioPcmBytes.get())
+            put("segments", segmentsSent.get())
+            put("bytes", segmentBytesSent.get())
+            put("streams", streams.size)
+            audioEncoder?.let { enc ->
+                put("pcmCalls", enc.pcmCalls)
+                put("inputsQueued", enc.inputsQueued)
+                put("outputsSeen", enc.outputsSeen)
+                put("droppedOld", enc.framesDroppedOld)
+            }
         })
         obj.put("chat", JSONArray().apply {
             chat.takeLast(50).forEach { m -> put(chatJson(m)) }

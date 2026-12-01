@@ -18,7 +18,7 @@
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
   Wi-Fi `192.168.31.60`；另用 Windows PC 的 Edge 作为浏览器观看端
-- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 88 项
+- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 110 项
 - 本轮验证方式：模拟器与真机 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
 
 ## 1. 项目与工程
@@ -199,7 +199,7 @@
 
 ## 12. 单元测试
 
-alpha.3 本地执行 `./gradlew testDebugUnitTest`，**88 项唯一测试方法全部通过**。
+alpha.3 本地执行 `./gradlew testDebugUnitTest`，**110 项唯一测试方法全部通过**。
 alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下表为当时清单；
 旧的 `BrowserStreamServerTest`（2 项）已随房间级浏览器模式删除：
 
@@ -245,8 +245,8 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | 项 | 结果 |
 |---|---|
 | 命令 | `./gradlew :app:assembleRelease :app:testDebugUnitTest lintDebug` |
-| 结果 | BUILD SUCCESSFUL；88 项单测 0 失败 |
-| release 产物 | `app-release.apk`，**7,207,707 字节**，已签名 |
+| 结果 | BUILD SUCCESSFUL；110 项单测 0 失败 |
+| release 产物 | `app-release.apk`，**7,240,475 字节**，已签名 |
 | SHA-256 | `374731c034906857284a2da1ee4d9a1c5a91050254eeceaf5c6be3e349d84071` |
 | 签名证书 | SHA-256 `b370f5dd5025ed8ec4f0c9e75fbb3ee733631f2d04cde096be1d851fc2d73526` |
 | R8 | `isMinifyEnabled=true`、`isShrinkResources=true`；为规避原生崩溃加 `-dontoptimize` |
@@ -371,7 +371,9 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 |---|---|---|---|
 | 应用级开关 | 设置页「允许浏览器观看」，启动 `WebPortalServer`（默认 45763，占用时随机端口） | 真机设置页显示 `http://192.168.31.60:45763/` | ✅ 真机 |
 | 全网房间列表 | 门户持续运行 `RoomScanner`；`/api/rooms` 合并扫描结果与本机当前房间 | 真机房间 + PC 伪造 `LCVD` 房间同时出现 | ✅ 真机 + 伪造节点 |
-| 加入观看 | 每个浏览器会话建立独立 `RoomClient` + `MediaSubscriber` + `Fmp4VideoEncoder` | PC Edge 加入后 App 成员列表出现观众；`readyState=4`、1920×1080、播放时间前进 | ✅ 真机 |
+| 加入观看 | 每个浏览器会话建立独立 `RoomClient` + `MediaSubscriber` + 原始样本视频/音频编码器 + `FragmentedMp4AvMuxer` | PC Edge 加入后 App 成员列表出现观众；`readyState=4`、1920×1080、播放时间前进 | ✅ 真机画面 |
+| 浏览器声音 | 门户把共享者 PCM 转 AAC，与 H.264 合流进同一个 fMP4；页面只挂一条 SourceBuffer、只用 `<video>` | 模拟器 + PC Edge：`addSourceBuffer` 仅 1 次、`webkitAudioDecodedByteCount=141075`、`muted=false`、页面无 `<audio>`；服务端 `segments≈200`、`droppedOld=0` | 🟡 模拟器 + PC Edge（真机合流待复测） |
+| 局域网域名 | 门户发布 mDNS `A` 记录，主机名 `locoview-xxxxxx.local` | 真机日志发布成功；PC 查询到 `A 192.168.31.60`；Windows Edge 不解析 `.local` | 🟡 系统差异已记录 |
 | 只读观众 | 页面与服务端均无共享入口 | 代码审阅 | ✅ |
 | 聊天 / 资料 / 弹幕 | `/api/chat`、`/api/profile`、页面弹幕模式与透明度 | 中文留言与「电脑观众」昵称在 App 侧同步 | ✅ 真机 |
 | 播放器 | 标准 `<video controls muted playsinline>`；全屏 + 横屏锁定；画中画 | `requestFullscreen` / `requestPictureInPicture` 接口存在；实际横竖屏/PiP 交互未逐项截图 | 🟡 部分验证 |
@@ -389,13 +391,15 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | init 段每秒重发 | 重复 SPS/PPS 触发 muxer 重建 | 配置未变化时复用 |
 | 改头像重置昵称输入 | 身份渲染覆盖输入框 | 拆分选择同步与文本赋值 |
 | 长连接导致门户不可达 | 按 IP 连接数上限误伤长流 | 移除按 IP 上限，改为会话闲置回收 |
+| 浏览器音频帧全部丢弃 | 视频用 CLOCK_BOOTTIME，`AudioRecord` 用 CLOCK_MONOTONIC，差约 27 小时 | `InternalAudioCapture` 把音频时间戳换算到 BOOTTIME |
+| 浏览器只请求 init、不出画面 | `startPlayer` 入口就置 `S.started`，拿到 init 段后误判为已启动直接返回 | 增加独立 `starting` 状态，成功后置 `started` |
 
 ### 17.3 release R8 与原生崩溃（未完全解决）
 
 - 开启 R8 优化（4,565,638 字节）时，浏览器关闭页面触发 `/api/leave` 后，
   进程在 `locoview-portal` 线程出现 SIGSEGV（可复现，无 tombstone）。
 - 已加入 socket 互斥仍未消除；debug 构建连续 5 次关闭页面稳定。
-- 当前发布版使用 `-dontoptimize`（7,207,707 字节），连续 3 次关闭页面稳定；
+- 当前发布版使用 `-dontoptimize`（7,240,475 字节），连续 3 次关闭页面稳定；
   仍保留裁剪与资源压缩。
 - **根因尚未定位**，不能声称该崩溃已修复；只是当前构建未复现。
 
@@ -405,13 +409,15 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 - 两台真实 Android 手机同时开房间、由一个门户跨节点加入；
 - 真机开热点（AP）后的实际地址与跨设备访问；
 - 浏览器横屏全屏与画中画的真实交互（仅确认 API 存在）；
-- 浏览器无音频、H.265 不支持（设计限制）。
+- 真机上的音视频合流播放（本轮真机离线，合流只在模拟器 + PC Edge 验证）；
+- H.265 不支持（设计限制）；源 App 禁止采集或无 AAC 编码器时自动降级纯视频。
 
 ### 17.5 去中心化架构结论
 
 浏览器门户不是中心服务器：每台 App 都可以独立开启门户，门户只代理
 **单个浏览器会话**的加入与订阅；房间列表来自各 App 原有的广播发现，
 因此在任意节点打开门户都能看到全网房间。浏览器除不能共享外，
-在房间内与 App 观众等价。浏览器入口仍需一个节点地址 `IP:45763`；
-局域网域名依赖路由器本地 DNS 或 mDNS，当前不作为承诺，详见
+在房间内与 App 观众等价。浏览器入口可用 `IP:45763`，门户也会发布
+`locoview-xxxxxx.local` 的 mDNS `A` 记录；macOS / iOS / 多数 Linux 可直接
+打开，Windows 浏览器默认不解析 `.local`，需用 IP。详见
 `docs/BROWSER_MODE.md` §2。

@@ -90,8 +90,14 @@ class FragmentedMp4Muxer(
      *
      * @param frames 一组连续帧（通常 1 帧也能独立成段，但 1 段含 3–10 帧更省开销）
      * @param startTimeMs 第一帧的时间戳（毫秒，单调递增）
+     * @param decodeTimeMs 指定本段 `tfdt`（相对共享时间轴原点）；传负数时沿用
+     *   内部累计值。浏览器门户用它把视频与音频对齐到同一个原点。
      */
-    fun buildMediaSegment(frames: List<Frame>, startTimeMs: Long): ByteArray {
+    fun buildMediaSegment(
+        frames: List<Frame>,
+        startTimeMs: Long,
+        decodeTimeMs: Long = -1L,
+    ): ByteArray {
         require(frames.isNotEmpty()) { "frames 不能为空" }
         val out = ByteArrayOutputStream(4096)
 
@@ -108,13 +114,14 @@ class FragmentedMp4Muxer(
         }
 
         // 2) moof（先算大小，因为 trun 里要写 dataOffset = moof 长度 + 8）
-        val moof = buildMoof(samples, durationAccum)
+        val baseTime = if (decodeTimeMs >= 0) decodeTimeMs else baseMediaDecodeTimeMs
+        val moof = buildMoof(samples, durationAccum, baseTime)
         out.write(moof)
         // 3) mdat：8 字节头 + payload
         out.write(box("mdat", mdatPayload.toByteArray()))
 
         // 4) 推进时间基（下一段的 baseMediaDecodeTime）
-        baseMediaDecodeTimeMs += durationAccum
+        baseMediaDecodeTimeMs = baseTime + durationAccum
         sequenceNumber++
         return out.toByteArray()
     }
@@ -321,7 +328,7 @@ class FragmentedMp4Muxer(
         return box("mvex", mvex.toByteArray())
     }
 
-    private fun buildMoof(samples: List<Sample>, totalDuration: Int): ByteArray {
+    private fun buildMoof(samples: List<Sample>, totalDuration: Int, baseTimeMs: Long): ByteArray {
         val mfhd = ByteArrayOutputStream(16)
         mfhd.write(byteArrayOf(0, 0, 0, 0))
         mfhd.write(intBytes(sequenceNumber))
@@ -335,11 +342,11 @@ class FragmentedMp4Muxer(
         // 浏览器会因越界读而整个不播且不给有意义的报错。
         // 修法就是"永远写出该字段"——尺寸恒定，两遍结果一致。
         // 单测「trun 的 dataOffset 正好指向 mdat 内第一帧数据」锁住了这个行为。
-        val probeTraf = buildTraf(samples, totalDuration, dataOffset = 0)
+        val probeTraf = buildTraf(samples, totalDuration, baseTimeMs, dataOffset = 0)
         val moofLen = 8 + mfhdBox.size + probeTraf.size
         // dataOffset 是**相对 moof 起点**的偏移：moof 全长 + mdat 的 8 字节头
         val realDataOffset = moofLen + 8
-        val finalTraf = buildTraf(samples, totalDuration, realDataOffset)
+        val finalTraf = buildTraf(samples, totalDuration, baseTimeMs, realDataOffset)
 
         check(finalTraf.size == probeTraf.size) {
             "traf 尺寸必须稳定（探测=${probeTraf.size}, 最终=${finalTraf.size}）"
@@ -353,7 +360,12 @@ class FragmentedMp4Muxer(
         return result
     }
 
-    private fun buildTraf(samples: List<Sample>, totalDuration: Int, dataOffset: Int): ByteArray {
+    private fun buildTraf(
+        samples: List<Sample>,
+        totalDuration: Int,
+        baseTimeMs: Long,
+        dataOffset: Int,
+    ): ByteArray {
         val b = ByteArrayOutputStream(256)
         // tfhd：default-base-is-moof
         val tfhd = ByteArrayOutputStream(24)
@@ -364,7 +376,7 @@ class FragmentedMp4Muxer(
         // tfdt：baseMediaDecodeTime
         val tfdt = ByteArrayOutputStream(24)
         tfdt.write(byteArrayOf(1, 0, 0, 0))     // version 1（64 位时间）
-        tfdt.write(longBytes(baseMediaDecodeTimeMs))
+        tfdt.write(longBytes(baseTimeMs))
         b.write(box("tfdt", tfdt.toByteArray()))
 
         // trun：样本列表

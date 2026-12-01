@@ -52,10 +52,17 @@ class WebPortalServer(
         val sessions: Int = 0,
         val viewers: Int = 0,
         val error: String? = null,
+        /** mDNS 域名（如 `locoview-ab12cd.local`），不可用时为空。 */
+        val domain: String = "",
     ) {
         val url: String
             get() = if (enabled && host.isNotBlank() && port > 0) {
                 "http://${LanAddress.formatHostPort(host, port)}/"
+            } else ""
+
+        val domainUrl: String
+            get() = if (enabled && domain.isNotBlank() && port > 0) {
+                "http://$domain:$port/"
             } else ""
     }
 
@@ -63,13 +70,14 @@ class WebPortalServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var ticker: Job? = null
+    private var mdns: MdnsPortalResponder? = null
     @Volatile private var running = false
 
     private val sessions = ConcurrentHashMap<String, WebRoomSession>()
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    fun start(): State {
+    fun start(deviceId: String = ""): State {
         if (running) return _state.value
         val bound = try {
             ServerSocket().apply {
@@ -91,6 +99,11 @@ class WebPortalServer(
         runCatching { container.scanner.start() }
         val host = LanAddress.primaryHostAddress().orEmpty()
         _state.value = State(enabled = true, host = host, port = bound.localPort)
+        // mDNS 域名是可选增强：绑定失败（端口被系统 mdnsd 占用等）时仍然保留 IP 入口。
+        mdns = runCatching {
+            MdnsPortalResponder(container.appContext, deviceId, bound.localPort)
+                .also { if (it.start() != null) _state.value = _state.value.copy(domain = it.hostname) }
+        }.onFailure { L.w(TAG, "mDNS 域名启动失败: ${it.message}") }.getOrNull()
         acceptThread = thread(name = "locoview-portal-accept", isDaemon = true) {
             acceptLoop(bound)
         }
@@ -118,6 +131,8 @@ class WebPortalServer(
 
     fun stop() {
         running = false
+        runCatching { mdns?.stop() }
+        mdns = null
         ticker?.cancel(); ticker = null
         sessions.values.forEach { it.closeNow() }
         sessions.clear()
@@ -685,9 +700,10 @@ var LS_MODE='lv_dm_mode', LS_OPACITY='lv_dm_opacity', LS_FONT='lv_dm_font';
 var AVATARS=['🐼','🦊','🐱','🐶','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐰','🦉','🦄','🐙','🐳','🍿','🎬','🎧','🎮','☕','🍜','🌙','⭐️'];
 var S={joined:false, room:null, self:null, video:null, chat:[], mode:'live',
   opacity:80, fontSize:22, myAvatar:'🐼', myName:'浏览器观众', uid:'', lastChat:'',
-  started:false, pendingJoin:null, pollTimer:null, dmTimers:[]};
+  started:false, starting:false, pendingJoin:null, pollTimer:null, dmTimers:[]};
 var video=document.getElementById('video');
 var stage=document.getElementById('stage');
+video.addEventListener('playing',function(){overlay.classList.remove('show')});
 var overlay=document.getElementById('roomoverlay');
 var waitTitle=document.getElementById('waitTitle');
 var waitText=document.getElementById('waitText');
@@ -696,6 +712,8 @@ var chatlist=document.getElementById('chatlist');
 var danmaku=document.getElementById('danmaku');
 var modal=document.getElementById('modal');
 var modalErr=document.getElementById('modalErr');
+// 自动播放被拦截时，点一下遮罩继续（浏览器要求在用户手势里播放有声媒体）。
+overlay.addEventListener('click',function(){if(S.needTap)resumePlayback()});
 
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -852,7 +870,8 @@ function poll(){
     if(!j.ok||!j.joined){leaveRoom();return}
     S.room=j.room;S.self=j.self;
     $('roomName').textContent=j.room.name||'放映厅';
-    $('roomMeta').textContent=(j.room.memberCount||1)+' 人在线'+(j.sharing&&j.sharing.quality?' · '+j.sharing.quality:'');
+    $('roomMeta').textContent=(j.room.memberCount||1)+' 人在线'+(j.sharing&&j.sharing.quality?' · '+j.sharing.quality:'')+
+      (j.sharing&&j.sharing.hasAudio?' · 有声':'');
     renderChat(j.chat||[]);
     updateVideo(j);
   }).catch(function(){});
@@ -860,8 +879,7 @@ function poll(){
 function updateVideo(j){
   var v=j.video||{}; var sharing=j.sharing||{};
   if(v.status==='playing'){
-    overlay.classList.remove('show');
-    if(!S.started) startPlayer();
+    if(!S.started&&!S.starting) startPlayer(v.mime||'', sharing.hasAudio===true);
   }else if(v.status==='unsupported'||v.status==='error'){
     overlay.classList.add('show'); waitSpin.style.display='none';
     waitTitle.textContent='无法播放'; waitText.textContent=v.error||'共享者暂不可观看';
@@ -905,44 +923,66 @@ function sendChat(){
   api('/api/chat',{text:text}).catch(function(){});
 }
 
-// ── MSE 播放器 ───────────────────────────────────────
+// ── MSE 播放器：一条 SourceBuffer，音视频在同一个 fMP4 里 ──────
 var ms=null,sb=null,queue=[],appending=false,reader=null,streamAbort=null;
-function codecString(buf){
-  var u=new Uint8Array(buf);
-  for(var i=0;i+8<u.length;i++){
-    if(u[i]===0x61&&u[i+1]===0x76&&u[i+2]===0x63&&u[i+3]===0x43){
-      var hex=function(n){return ('0'+n.toString(16)).slice(-2)};
-      return 'avc1.'+hex(u[i+5])+hex(u[i+6])+hex(u[i+7]);
-    }
-  }
-  return 'avc1.42E01F';
-}
-function startPlayer(){
-  if(S.started)return; S.started=true;
+function startPlayer(mime,hasAudio){
+  if(S.started||S.starting)return; S.starting=true;
   fetch('/stream/init.mp4',{credentials:'same-origin'}).then(function(r){
-    if(!r.ok)throw new Error('init '+r.status); return r.arrayBuffer();
+    if(r.ok)return r.arrayBuffer();
+    if(r.status===503){
+      // 共享刚开始时合流初始化段可能还没就绪，稍后重试。
+      S.starting=false;
+      setTimeout(function(){if(!S.started)startPlayer(mime,hasAudio)},600);
+      return null;
+    }
+    throw new Error('init '+r.status);
   }).then(function(init){
-    var codec=codecString(init);
+    if(!init){S.starting=false;return}
+    if(S.started||!S.starting)return;
+    S.starting=false; S.started=true;
+    if(!mime)mime='video/mp4; codecs="avc1.42E01F"';
     if(!('MediaSource' in window))throw new Error('浏览器不支持 MSE');
     ms=new MediaSource(); video.src=URL.createObjectURL(ms);
     ms.addEventListener('sourceopen',function(){
       try{
-        sb=ms.addSourceBuffer('video/mp4; codecs="'+codec+'"');
+        sb=ms.addSourceBuffer(mime);
         sb.mode='segments';
         sb.addEventListener('updateend',function(){appending=false;trimBuffer();flush()});
+        sb.addEventListener('error',function(){
+          console.warn('media source error',sb.error&&sb.error.message);
+          onPlayerError(new Error(sb.error&&sb.error.message||'媒体解码失败'));
+        });
         queue.push(new Uint8Array(init)); flush();
         fetchLive();
-        video.play().catch(function(){});
+        // 自动播放先静音最稳；播放成功后再取消静音，音轨本来就在这个视频里。
+        video.muted=true;
+        video.play().then(function(){
+          if(hasAudio)video.muted=false;
+        }).catch(function(e){
+          console.warn('play blocked',e);
+          showPlayHint();
+        });
       }catch(e){onPlayerError(e)}
     },{once:true});
   }).catch(onPlayerError);
+}
+function showPlayHint(){
+  S.needTap=true;
+  overlay.classList.add('show'); waitSpin.style.display='none';
+  waitTitle.textContent='点击开始播放';
+  waitText.textContent='浏览器阻止了自动播放，点一下画面即可继续。';
+}
+function resumePlayback(){
+  S.needTap=false;
+  overlay.classList.remove('show');
+  video.muted=false;
+  video.play().catch(function(e){console.warn('play',e)});
 }
 function fetchLive(){
   if(streamAbort)streamAbort.abort();
   streamAbort=new AbortController();
   fetch('/stream/live.mp4',{credentials:'same-origin',signal:streamAbort.signal}).then(function(r){
     if(!r.ok)throw new Error('live '+r.status);
-    overlay.classList.remove('show');
     reader=r.body.getReader();
     function pump(){
       reader.read().then(function(res){
@@ -958,20 +998,26 @@ function flush(){
   appending=true;
   try{sb.appendBuffer(queue.shift())}catch(e){appending=false;if(e.name==='QuotaExceededError')queue.shift();}
 }
+var lastSeekAt=0;
 function trimBuffer(){
   if(!sb||!video.buffered.length)return;
   var start=video.buffered.start(0),end=video.buffered.end(video.buffered.length-1);
-  if(end-start>2.5&&!appending){try{sb.remove(start,end-2.0)}catch(e){}}
-  if(end-video.currentTime>1.2){video.currentTime=end-0.35}
+  // 只保留最近约 6 秒；频繁 remove 会让 readyState 反复回到 HAVE_METADATA。
+  if(end-start>8&&!appending&&!sb.updating){try{sb.remove(start,end-6.0)}catch(e){}}
+  var now=Date.now();
+  if(end-video.currentTime>2.0&&now-lastSeekAt>2000){
+    lastSeekAt=now;
+    video.currentTime=end-0.6;
+  }
 }
 function onPlayerError(e){
-  console.warn(e); overlay.classList.add('show'); waitSpin.style.display='none';
+  console.warn(e); S.needTap=false; S.starting=false; overlay.classList.add('show'); waitSpin.style.display='none';
   waitTitle.textContent='画面连接中断'; waitText.textContent='刷新页面或重新进入房间可重新连上。';
   S.started=false;
 }
 function stopPlayer(){
   if(streamAbort){streamAbort.abort();streamAbort=null}
-  queue=[];appending=false;sb=null;
+  queue=[];appending=false;sb=null;S.needTap=false;S.starting=false;
   try{video.pause()}catch(e){}
   video.removeAttribute('src'); video.load();
   if(ms){try{ms.endOfStream()}catch(e){};ms=null}

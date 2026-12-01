@@ -17,11 +17,19 @@ import com.jzh.locoview.core.common.L
  */
 class Fmp4VideoEncoder(
     /** 初始化段（SPS/PPS 变化时重建）。 */
-    private val onInit: (ByteArray) -> Unit,
+    private val onInit: (ByteArray) -> Unit = {},
     /** 媒体段（每 3–6 帧一段）。 */
-    private val onSegment: (ByteArray) -> Unit,
+    private val onSegment: (ByteArray) -> Unit = {},
     /** 收到 H.265 配置帧时回调一次。 */
     private val onUnsupported: (String) -> Unit = {},
+    /** 与音频共用的时间轴原点；默认独立原点（不影响旧调用方）。 */
+    private val timeline: MediaTimeline = MediaTimeline(),
+    /**
+     * 原始样本模式：只把 SPS/PPS 和 AVCC 样本交给上层，由上层做音视频合流。
+     * 设置后不再生成独立视频 fMP4。
+     */
+    private val onRawConfig: ((sps: ByteArray, pps: ByteArray) -> Unit)? = null,
+    private val onRawSample: ((avcc: ByteArray, captureMs: Long, keyFrame: Boolean) -> Unit)? = null,
 ) {
     private var width = 0
     private var height = 0
@@ -33,6 +41,11 @@ class Fmp4VideoEncoder(
     private var batchStartMs = 0L
     private var framesPushed = 0L
     private var unsupportedWarned = false
+    private var axisLogged = false
+    private var rawConfigured = false
+
+    private val rawMode: Boolean
+        get() = onRawConfig != null && onRawSample != null
 
     @Synchronized
     fun setVideoSize(width: Int, height: Int, fps: Int) {
@@ -47,6 +60,7 @@ class Fmp4VideoEncoder(
             lastSps = null
             lastPps = null
             muxer = null
+            rawConfigured = false
         }
     }
 
@@ -62,6 +76,17 @@ class Fmp4VideoEncoder(
         val nals = splitAnnexB(config)
         val sps = nals.firstOrNull { it.isNotEmpty() && (it[0].toInt() and 0x1F) == 7 }
         val pps = nals.firstOrNull { it.isNotEmpty() && (it[0].toInt() and 0x1F) == 8 }
+        if (sps != null && pps != null && rawMode) {
+            if (rawConfigured &&
+                lastSps?.contentEquals(sps) == true && lastPps?.contentEquals(pps) == true
+            ) return true
+            if (width <= 0 || height <= 0) return false
+            lastSps = sps
+            lastPps = pps
+            rawConfigured = true
+            onRawConfig?.invoke(sps, pps)
+            return true
+        }
         if (sps != null && pps != null && muxer != null &&
             lastSps?.contentEquals(sps) == true && lastPps?.contentEquals(pps) == true
         ) {
@@ -96,6 +121,14 @@ class Fmp4VideoEncoder(
      */
     @Synchronized
     fun onFrame(data: ByteArray, captureMs: Long, keyFrame: Boolean) {
+        if (rawMode) {
+            if (!rawConfigured) return
+            if (!keyFrame && framesPushed == 0L) return // 必须从 IDR 开始
+            val raw = annexBToAvcc(data) ?: return
+            framesPushed++
+            onRawSample?.invoke(raw, captureMs, keyFrame)
+            return
+        }
         val m = muxer ?: return
         if (!keyFrame && framesPushed == 0L) return // 必须从 IDR 开始
         val avcc = annexBToAvcc(data) ?: return
@@ -119,6 +152,7 @@ class Fmp4VideoEncoder(
         muxer = null
         framesPushed = 0
         unsupportedWarned = false
+        rawConfigured = false
     }
 
     private fun flushLocked() {
@@ -127,7 +161,13 @@ class Fmp4VideoEncoder(
         val batch = pending
         pending = ArrayList(8)
         try {
-            onSegment(m.buildMediaSegment(batch, batchStartMs))
+            val origin = timeline.originFor(batch.first().captureTimeMs)
+            if (!axisLogged) {
+                axisLogged = true
+                L.i(TAG, "视频时间轴 capture=${batch.first().captureTimeMs} origin=$origin")
+            }
+            val decodeMs = (batch.first().captureTimeMs - origin).coerceAtLeast(0)
+            onSegment(m.buildMediaSegment(batch, batchStartMs, decodeMs))
         } catch (t: Throwable) {
             L.w(TAG, "生成媒体段失败: ${t.message}", t)
         }

@@ -4,9 +4,14 @@
 > 「浏览器找房间 → 加入 → 出画面 → 聊天 / 改资料」全链路，
 > `readyState=4`、1920×1080、播放时间持续前进。**
 >
+> 浏览器声音与画面在**同一个 fMP4、同一条 SourceBuffer、同一个 `<video>`** 里：
+> 门户把共享者的 PCM 转成 AAC，与 H.264 一起封装，浏览器原生控制条直接调音量。
+> 合流播放已在模拟器 + PC Edge（headless）验证：`webkitAudioDecodedByteCount > 0`、
+> `readyState=4`、单条 SourceBuffer；测试时真机离线，真机合流路径待复测。
+>
 > 门户属于**应用**，不再属于某个房间：在设置页打开「允许浏览器观看」后，
 > 同一局域网内任何浏览器打开 `http://<手机IP>:45763/` 即可使用。
-> 浏览器**只能观看，不能发起共享**；无音频；延迟与浏览器兼容矩阵仍未测。
+> 浏览器**只能观看，不能发起共享**；延迟与浏览器兼容矩阵仍未测。
 
 ## 1. 它是什么
 
@@ -53,33 +58,48 @@
 
 ### 关于「局域网域名」
 
-要做到 `locoview.lan` 这种浏览器可直接访问的域名，需要满足其一：
+门户开启后会同时发布一条 mDNS 记录，主机名形如
+`locoview-964b5f.local`，设置页会直接显示完整地址
+（`http://locoview-964b5f.local:45763/`）。实现位于
+`MdnsPortalResponder`，不依赖 Android 的 NSD 服务，只发布 `A` 记录并响应
+`_http._tcp.local` 查询，因此不需要 root、额外 App 或修改系统。
 
-| 方案 | 现实情况 |
+| 客户端 | 实际表现 |
 |---|---|
-| 路由器本地 DNS | 需要用户进路由器配置静态解析，不是所有路由器都支持 |
-| mDNS / `.local` | 桌面浏览器支持不稳定；Android 默认不发布可由浏览器解析的主机名，且通常需要 root 才能改 |
-| 自建 DNS / 修改 hosts | 违背「不修改系统、不装额外软件」的约束 |
+| macOS / iOS / 多数 Linux | 系统自带 mDNS 解析，浏览器可直接打开 `.local` 地址 |
+| Android 浏览器 | 通常可解析 `.local` |
+| Windows + Edge/Chrome | **默认不解析 mDNS**（实测 `ERR_NAME_NOT_RESOLVED`），请使用设置页上的 IP 地址 |
 
-所以本项目**不承诺局域网域名**，只提供 `IP:45763` + 二维码/收藏。
-如果用户的网络环境本身提供本地 DNS，把手机固定 IP 解析成任意域名即可，
-门户代码不需要改。
+IP 地址始终显示并作为兜底；域名只是更方便记忆的入口，不是唯一入口。
+如果路由器本身提供本地 DNS，也可以把手机固定 IP 解析成任意域名。
 
 ## 3. 技术链路
 
 ```
-共享者手机                         观看者手机（门户宿主）                  浏览器
-MediaCodec(H.264) ──UDP──► MediaReceiver ──► Fmp4VideoEncoder ──HTTP chunked──► MSE ──► <video>
-                              ▲
-                              └── MediaSubscriber（与接收共用 socket）
+共享者手机                     观看者手机（门户宿主）                          浏览器
+MediaCodec(H.264) ──UDP──► MediaReceiver ──► Fmp4VideoEncoder(原始样本) ─┐
+PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始样本) ─┤
+                                                                          ▼
+                                              FragmentedMp4AvMuxer + Segmenter
+                                                                          │ HTTP chunked
+                                                                          ▼
+                                              MediaSource ─► 单条 SourceBuffer ─► <video>
 ```
 
-- 共享者仍按原有 `MediaHub` 协议发送 H.264/H.265；
+- 共享者仍按原有 `MediaHub` 协议发送 H.264/H.265 与 PCM 音频；
 - 门户所在 App 用与普通观众完全相同的订阅方式收流；
-- 收到 Annex-B 后转 AVCC，用 `FragmentedMp4Muxer` 生成 init 段与媒体段；
-- 浏览器用 `MediaSource` + `SourceBuffer` 边收边播，并持续裁掉旧缓冲、
-  把播放头贴到直播边缘（约 0.3–1.2 秒窗口）；
+- 视频 Annex-B 转 AVCC；音频 PCM 用 Android `MediaCodec` 编成 AAC LC；
+- 两条轨交给 `FragmentedMp4AvSegmenter`，按约 100 ms 窗口合成**一个**
+  `moof + mdat`；两条 `tfdt` 都减去同一个 `MediaTimeline` 原点；
+- 浏览器只调用一次 `addSourceBuffer('video/mp4; codecs="avc1...,mp4a.40.2"')`，
+  声音与画面由同一个 `<video>` 输出；
+- 浏览器持续裁掉旧缓冲、把播放头贴到直播边缘（约 0.3–1.2 秒窗口）；
 - 门户开启期间，本机发起共享会自动改用 **H.264**（MSE 基本不支持 H.265）。
+
+> 音频时间轴注意：视频 `captureNanos` 来自 `elapsedRealtimeNanos()`
+> （CLOCK_BOOTTIME，包含深度休眠），而 `AudioRecord` 的
+> `TIMEBASE_MONOTONIC` 不含休眠。`InternalAudioCapture` 会把音频时间戳
+> 换算到 BOOTTIME，否则长时间待机后两条轨会相差数小时。
 
 ## 4. HTTP / JSON 接口
 
@@ -95,8 +115,8 @@ MediaCodec(H.264) ──UDP──► MediaReceiver ──► Fmp4VideoEncoder �
 | `/api/chat` | POST | `{text}`，发送留言 |
 | `/api/profile` | POST | `{nickname, avatar}`，修改昵称 / 头像 |
 | `/api/leave` | POST | 主动离开（关页面时用 `sendBeacon` 兜底） |
-| `/stream/init.mp4` | GET | fMP4 初始化段（含真实 `avcC`） |
-| `/stream/live.mp4` | GET | fMP4 媒体段，chunked 持续推送 |
+| `/stream/init.mp4` | GET | fMP4 初始化段（`avcC` + 可选 `mp4a/esds`，音视频同一 moov） |
+| `/stream/live.mp4` | GET | fMP4 媒体段（单条时间轴），chunked 持续推送 |
 
 浏览器每 1.5 秒轮询 `/api/session` 刷新房间、成员和聊天；轮询同时充当心跳。
 超过 **30 秒**没有请求的会话会被服务端回收，避免关标签页后一直占着房间名额
@@ -114,6 +134,10 @@ MediaCodec(H.264) ──UDP──► MediaReceiver ──► Fmp4VideoEncoder �
 ```html
 <video id="video" controls muted playsinline></video>
 ```
+
+页面初始 `muted` 只是为了通过浏览器自动播放策略；`play()` 成功后立即
+`video.muted = false`，声音来自视频自带的音轨，不再有独立 `<audio>`。
+若浏览器仍拦截自动播放，遮罩会提示「点击开始播放」，用户点一下即可。
 
 - **横屏全屏**：`requestFullscreen()` + `screen.orientation.lock('landscape')`，
   失败时保留浏览器原生全屏；
@@ -144,19 +168,19 @@ MediaCodec(H.264) ──UDP──► MediaReceiver ──► Fmp4VideoEncoder �
 
 | # | 限制 | 原因 / 现状 | 计划 |
 |---|---|---|---|
-| B1 | **只推视频，无音频** | 双轨 muxer 与浏览器端音画同步复杂度高一个量级 | 后续：独立 SourceBuffer + 时间戳对齐 |
+| B1 | 浏览器音频依赖系统声音采集 | 共享者未开「共享系统声音」、源 App 禁止被采集（如 DRM 播放器）或设备无 AAC 编码器时，`<video>` 只有画面；会话 JSON 的 `audio.status` 会说明原因 | 已按会话降级为纯视频，不阻断画面 |
 | B2 | 强制 H.264 | MSE 基本不支持 H.265 | 门户开启时共享自动切 H.264 |
-| B3 | 延迟**未实测** | 只验证了能播与时间前进，没有测首帧 / 持续延迟 | DevTools 测 `buffered` 与首帧时间 |
+| B3 | 延迟**未实测** | 只验证了能播、有声音与时间前进，没有测首帧 / 持续延迟 | DevTools 测 `buffered` 与首帧时间 |
 | B4 | 浏览器兼容矩阵未测 | 只在 PC Edge（Chromium）验证 | 补 Safari / Firefox / 移动浏览器 |
 | B5 | 多个**真实** App 节点未联调 | 已用 PC 伪造第二个 `LCVD` 广播验证「一个门户列出多个节点的房间」；没有两台真机同时开房间 | 双真机 + 浏览器 |
-| B6 | 没有局域网域名 / 门户发现 | 浏览器无法监听发现协议；见 §2 | 可选：门户地址广播 + 网页入口列表 |
+| B6 | **Windows 不解析 `.local` 域名** | mDNS 记录已发布，macOS / iOS / Linux 可用；Windows 浏览器需用 IP；见 §2 | 可选：门户页面显示可点击的 IP 备选 |
 | B7 | 真机热点下的接口识别未实测 | 已修复代码路径（热点接口不再回退到 127.0.0.1），但测试机当时连的是 Wi-Fi | 开热点复测设置页地址 |
 | B8 | release 关闭了 R8 优化 | 优化版在关闭浏览器页面时会在 `locoview-portal` 线程原生崩溃（SIGSEGV）；`-dontoptimize` 后连续 3 次稳定 | 定位具体优化规则后再恢复，当前优先稳定性 |
 | B9 | 长时间播放未测 | 未跑 >30 分钟 | 内存与缓冲观察 |
 
 ## 8. 已验证的范围（2026-12-01）
 
-**真机（OnePlus GM1911，Android 16 / API 36，Wi-Fi `192.168.31.60`）**
+**真机画面链路（OnePlus GM1911，Android 16 / API 36，Wi-Fi `192.168.31.60`；合流前的版本）**
 
 1. 设置页显示 `http://192.168.31.60:45763/`，不再显示 `127.0.0.1`；
 2. 房间内开始整屏共享（强制 H.264，1920×1080）；
@@ -177,8 +201,23 @@ MediaCodec(H.264) ──UDP──► MediaReceiver ──► Fmp4VideoEncoder �
    优化版 release 在同一场景下可复现 SIGSEGV；debug 与非优化 release 均稳定。
    根因尚未定位，当前以 `-dontoptimize` 规避。
 
+**音视频合流（模拟器 + PC Edge，2026-12-01）**
+
+测试时真机 `192.168.31.60` 离线，于是改用 Android 模拟器
+（`sdk_gphone64_x86_64`，Android 16）+ `adb forward` + PC Edge headless：
+
+1. 门户 `/api/session` 返回
+   `video.mime = video/mp4; codecs="avc1.42c02a,mp4a.40.2"`，`sharing.hasAudio=true`；
+2. 页面只调用一次 `addSourceBuffer`，`before=[] after=1`，没有第二个 SourceBuffer；
+3. `<video>`：`readyState=4`、1920×1080、`currentTime` 前进、
+   `webkitAudioDecodedByteCount=141075`、`muted=false`；
+4. 服务端音频：`pcmFrames≈200`、`segments≈200`、`droppedOld=0`、
+   `streams=1`，说明 AAC 帧确实进入了合流段；
+5. 页面内没有 `<audio>` 元素。
+
 **尚未验证（不得当作已完成）**
 
+- 真机上的音视频合流播放（本轮真机离线，只复测到旧版无音频链路）；
 - 两台真实 Android 手机同时开房间、一个浏览器门户列出并加入双方；
 - 首帧延迟、持续延迟、丢包下的表现；
 - 真机开热点（AP）时的地址与跨设备访问；
@@ -193,7 +232,7 @@ release 开启 R8 裁剪（`isMinifyEnabled` + `isShrinkResources`）：
 |---|---|
 | 关闭 R8（旧） | 约 52.6MB |
 | R8 优化版 | 4,565,638 字节（约 4.4MB） |
-| R8 裁剪 + `-dontoptimize`（当前发布） | 7,207,707 字节（约 6.9MB） |
+| R8 裁剪 + `-dontoptimize`（当前发布） | 7,240,475 字节（约 6.9MB） |
 
 当前版本为规避 B8 的原生崩溃关闭了优化，但仍保留裁剪与资源压缩；
 体积约为旧包的 1/7。签名证书 SHA-256 指纹不变。

@@ -13,6 +13,7 @@ import android.media.AudioRecord
 import android.media.AudioTimestamp
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.UserFacingException
@@ -157,8 +158,12 @@ class InternalAudioCapture(
      * 采集循环（阻塞）。应在专用线程运行。
      *
      * 时间戳策略：
-     * - 优先 `getTimestamp(TIMEBASE_MONOTONIC)` → 与 `System.nanoTime()` 同时基；
-     * - 失败时退化为"读到的时刻减去缓冲时长"，并标记 -1 让上层知道不可信。
+     * - 优先 `getTimestamp(TIMEBASE_MONOTONIC)`；它用的是 CLOCK_MONOTONIC，
+     *   **不含深度休眠**，而视频帧的 `AndroidMonotonicClock` / MediaCodec
+     *   使用 `elapsedRealtimeNanos()`（CLOCK_BOOTTIME，含休眠）。两者直接混用
+     *   会相差整段休眠时间（实测可达 27 小时），所以这里统一换算到
+     *   elapsedRealtime 时基；
+     * - 失败时退化为"读到的时刻减去缓冲时长"。
      */
     fun readLoop(listener: Listener) {
         val recorder = record ?: return
@@ -189,10 +194,12 @@ class InternalAudioCapture(
         return try {
             val ok = recorder.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
             if (ok == AudioRecord.SUCCESS && timestamp.nanoTime > 0) {
-                timestamp.nanoTime
+                // CLOCK_MONOTONIC → CLOCK_BOOTTIME：加上设备累计深度休眠时长。
+                timestamp.nanoTime + (SystemClock.elapsedRealtimeNanos() - System.nanoTime())
             } else {
                 // 退化：当前时刻 - 缓冲时长
-                System.nanoTime() - (fallbackFrames.toLong() * 1_000_000_000L / sampleRate)
+                SystemClock.elapsedRealtimeNanos() -
+                    (fallbackFrames.toLong() * 1_000_000_000L / sampleRate)
             }
         } catch (t: Throwable) {
             -1

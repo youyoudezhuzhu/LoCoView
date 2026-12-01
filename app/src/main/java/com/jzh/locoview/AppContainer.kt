@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
  * 这样一次会话里的异常不会影响下一次会话。
  */
 class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+    internal val appContext = context.applicationContext
     val clock: MonotonicClock = AndroidMonotonicClock
     val userStore = UserStore(appContext)
     val diagnostics = DiagnosticsCollector(clock)

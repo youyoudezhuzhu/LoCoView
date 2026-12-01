@@ -387,7 +387,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     /** 开关应用级浏览器门户；开启后共享会自动使用 H.264。 */
     fun setWebPortalEnabled(enabled: Boolean) {
-        if (enabled) container.webPortal.start() else container.webPortal.stop()
+        if (enabled) container.webPortal.start(selfId.orEmpty()) else container.webPortal.stop()
         if (enabled) container.scanner.start()
     }
 
