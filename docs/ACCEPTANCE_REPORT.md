@@ -11,9 +11,9 @@
 > 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
 > 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
 >
-> **alpha.5 变更摘要见 §19**；§18 为 alpha.4，§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
+> **alpha.6 变更摘要见 §20**；§19 为 alpha.5，§18 为 alpha.4，§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
 
-- 版本：`0.1.0-alpha.5`（§1–§16 记录的是 alpha.2 构建）
+- 版本：`0.1.0-alpha.6`（§1–§16 记录的是 alpha.2 构建）
 - 日期：2026-12-01
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
@@ -199,7 +199,7 @@
 
 ## 12. 单元测试
 
-当前工作副本本地执行 `./gradlew testDebugUnitTest`，**134 项唯一测试方法全部通过**。
+当前工作副本本地执行 `./gradlew testDebugUnitTest`，**138 项唯一测试方法全部通过**。
 alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下表为当时清单；
 旧的 `BrowserStreamServerTest`（2 项）已随房间级浏览器模式删除：
 
@@ -221,7 +221,8 @@ alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下�
 | `media:transport` | `FrameOrdererTest` | 9 |
 | `core:network` | `LlmnrAnswerTest` | 8 |
 | `media:source` | `TestPatternTest` | 6 |
-| **合计（按 134 项复跑的工作副本）** | **16 个测试类** | **134** |
+| `core:diagnostics` | `DiagnosticsCollectorTest` | 4 |
+| **合计（按 138 项复跑的工作副本）** | **17 个测试类** | **138** |
 
 覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
 fMP4（含音视频合流）初始化段与时序；Annex-B 起始码；音频时钟锚定；视频调度四决策；
@@ -229,7 +230,8 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值；乱序帧排序
 （顺序零延迟、空洞等待与跳过、迟到关键帧、缓冲上界）；LLMNR 查询/应答报文
 （ID 回显、类型过滤、带后缀名字不应答、畸形包）；测试图样合成音
-（跨块相位连续、整秒滴声、幅度不削顶、440Hz 周期数）。
+（跨块相位连续、整秒滴声、幅度不削顶、440Hz 周期数）；诊断采集器
+（分位数、计数器/瞬时值进导出报告、`reset()` 清空、窗口丢弃最旧样本）。
 
 另有 **1 项 instrumented 测试**（`media:source` 的
 `TestPatternPipelineTest`）：在模拟器上真实启动编码器，把合成图样画进
@@ -519,3 +521,56 @@ InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴�
 - 第二台 Android 设备接收测试图样；
 - 真机上 1080p60 时 Canvas 绘制的开销（模拟器协商为 49fps）；
 - 真实采集与测试图样的同机对照结论——需要在用户的设备上各跑一次。
+
+## 20. 分段诊断指标（alpha.6，诊断）
+
+### 20.1 为什么改
+
+用户在 OPPO PKJ110 上用 alpha.5 的测试图样复现了卡顿（"用测试片段也一样会卡顿"），
+这排除了屏幕采集，把范围收窄到编码 / 传输 / 解码 / 渲染调度。但 alpha.5 导出的
+报告不足以定位：`render.fps` 是每解码一帧写死的 `1.0`（min=p50=max=1），
+`count.droppedFrames=91` 与 `count.videoFramesSent=1545` 又因为计数器从不重置而
+跨会话累积（报告里角色是"观众"，却带着发送端计数）。仅凭这份数据无法判断
+91 帧是在解码侧被打断还是在渲染调度里被丢弃。
+
+### 20.2 改了什么
+
+- **每秒采样代替逐帧写常量**（观看端）：`render.fps`（每秒解码输出帧数）、
+  `recv.fps`（每秒收齐的完整视频帧）、`recv.bitrateBps`、`sched.dropFps`
+  （调度器每秒判定丢弃）、`audio.bufferMs`。
+- **补上此前只存在内存里的指标**：`sync.e2eLatencyMs`（采集时刻 → 本机收到，
+  误差约时钟 RTT/2）、`sync.avSkewMs`（每帧带符号的音画偏差）、
+  `sched.waitMs`（视频提前时要求等待的毫秒）。
+- **新增计数器**：`count.videoFramesDecoded`、`count.recvIncomplete`
+  （重组器因分片缺失丢弃的整帧）、`count.resyncs`。
+- **共享端每秒采样**：`encode.fps`、`send.queue`（各观看者发送队列最大深度）、
+  `send.bitrateBps`、`count.sendDropped`。
+- **计数器按会话重置**：开始观看（`MediaSession.start`）与开始共享
+  （`RoomController.startSharingInternal`）时调用 `DiagnosticsCollector.reset()`。
+- 判读表写进 `docs/SYNC_ENGINE.md` §6；新增 `DiagnosticsCollectorTest`（4 项）
+  覆盖分位数、导出文本内容、`reset()` 与窗口淘汰。
+
+### 20.3 本地验证
+
+- `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug` 通过：
+  **138 项单测 / 0 失败（17 个测试类）**，Lint **0 error / 35 warning**，
+  debug 包构建成功。
+- 新增 `DiagnosticsCollectorTest` 4 项（分位数、导出内容含计数器与瞬时值、
+  `reset()` 清空、窗口丢弃最旧样本）。
+- **未做**：真实设备上的一轮采样——本版本就是为此交给用户复测。
+
+### 20.4 构建与发布（alpha.6）
+
+| 项 | 结果 |
+|---|---|
+| release 产物 | `app-release.apk`，**7,273,243 字节**，`versionCode=6` / `versionName=0.1.0-alpha.6` |
+| SHA-256 | `bbd8462b5a8d2f7033e1d0806531d0af2b15c71609f81c8bf7351843ffb8c3b3` |
+| 签名 | 与 alpha.5 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify --print-certs` 通过 |
+| 备注 | 体积与 alpha.5 恰好相同属实（本轮只改诊断采样，未增删资源）；SHA-256 不同，可覆盖安装 |
+
+### 20.5 未验证
+
+- **真实设备上的分段数据**——这正是 alpha.6 的目的，需要用户在共享端与观看端
+  各导出一份报告；
+- 判读表里的阈值（`send.queue` > 6、`render.fps` 明显低于 `recv.fps` 等）
+  是先验经验，尚未用一次真实卡顿报告校准。

@@ -7,7 +7,7 @@
 局域网多人同步观影 · 无需服务器 · 无需账号 · 无需公网
 
 [![Build](https://github.com/youyoudezhuzhu/LoCoView/actions/workflows/build.yml/badge.svg)](https://github.com/youyoudezhuzhu/LoCoView/actions)
-[![Release](https://img.shields.io/badge/version-0.1.0--alpha.5-orange)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/version-0.1.0--alpha.6-orange)](CHANGELOG.md)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84)](https://developer.android.com/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -26,7 +26,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 
 ## 当前状态
 
-> **v0.1.0-alpha.5 · 可运行原型**
+> **v0.1.0-alpha.6 · 可运行原型**
 
 代码、界面和媒体链路已经整合为一个可安装的 APK。当前验证程度：
 
@@ -37,7 +37,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 | 真机 + 真实 Wi-Fi + PC Edge：浏览器门户找房间、加入、MSE 出画面（1920×1080）；模拟器 + PC Edge：单条 SourceBuffer 同时出画面与声音 | 真机上的音视频合流、端到端延迟、音画偏差、观众间偏差 |
 | 模拟器 ↔ 真机互相加入、成员列表一致（2/8）、聊天与共享状态同步 | 扫码加入、双机发现稳定性、动态画质实际降档 |
 | 诊断页真实指标展示、报告导出到系统分享面板 | 浏览器延迟、长时间稳定性与兼容矩阵 |
-| 134 项 JVM 单元测试 | 弱网、长稳、8 人与兼容性矩阵 |
+| 138 项 JVM 单元测试 | 弱网、长稳、8 人与兼容性矩阵 |
 
 **仍没有第二台 Android 设备上的应用内播放证据，也没有端到端性能数据。**
 真机 ↔ 模拟器的媒体订阅被 Windows 模拟器 NAT 挡住（K-MEDIA-13），

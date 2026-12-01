@@ -66,6 +66,7 @@ class MediaReceiver(
 
     private val packetsReceived = AtomicLong(0)
     private val packetsLost = AtomicLong(0)
+    private val bytesReceived = AtomicLong(0)
     private var lastSeq = -1
     private var lastKeyFrameAtMs = 0L
     @Volatile private var running = false
@@ -106,6 +107,7 @@ class MediaReceiver(
     private fun onPacket(pkt: DatagramPacket, buf: ByteArray) {
         val parsed = MediaEnvelope.parse(buf, pkt.length) ?: return
         packetsReceived.incrementAndGet()
+        bytesReceived.addAndGet(pkt.length.toLong())
         val now = clock.nanos()
         if (parsed.header.track == MediaEnvelope.TRACK_VIDEO) {
             detectLoss(parsed.header.seq)
@@ -160,6 +162,7 @@ class MediaReceiver(
             videoFrames = videoReassembler.stats().deliveredFrames,
             videoDroppedIncomplete = videoReassembler.stats().droppedIncomplete,
             audioFrames = audioReassembler.stats().deliveredFrames,
+            bytesReceived = bytesReceived.get(),
         )
     }
 
@@ -170,6 +173,7 @@ class MediaReceiver(
         val videoFrames: Long,
         val videoDroppedIncomplete: Long,
         val audioFrames: Long,
+        val bytesReceived: Long = 0,
     )
 
     fun stop() {

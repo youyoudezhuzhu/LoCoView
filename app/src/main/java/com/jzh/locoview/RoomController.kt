@@ -71,6 +71,8 @@ class RoomController(
     /** 动态画质调节器（只在共享期间运行）。 */
     private val adaptive = com.jzh.locoview.media.encoder.AdaptiveQuality()
     private var qualityJob: Job? = null
+    /** 共享端每秒指标采样（只在共享期间运行）。 */
+    private var statsJob: Job? = null
     private var mediaPort: Int = 0
     private var initialWidth = 0
     private var initialHeight = 0
@@ -203,6 +205,8 @@ class RoomController(
         start: (ScreenSharePipeline) -> SourceInfo,
     ) {
         val ctx = container.let { com.jzh.locoview.LoCoViewApp.instance }
+        // 诊断计数器按「本次共享」计，避免上一次观看留下的计数混进共享端报告。
+        container.diagnostics.reset()
         val pipeline = ScreenSharePipeline(
             context = ctx,
             clock = container.clock,
@@ -274,6 +278,7 @@ class RoomController(
             resolutionChangeUnavailable = false
             notifyShareStarted(info, hubPort)
             startAdaptiveQuality()
+            startSenderStats()
         } catch (t: Throwable) {
             L.w(TAG, "启动共享失败: ${t.message}", t)
             _shareError.value = t.message ?: "无法开始共享"
@@ -350,6 +355,58 @@ class RoomController(
         }
     }
 
+    /**
+     * 共享端每秒采样：编码帧率、发送队列深度、实际发送码率、发送丢弃数。
+     *
+     * 观看端报告里的卡顿必须能和这里对上：编码器仍在出帧、队列没堆积、
+     * 码率正常 → 卡顿在接收/解码/调度；否则问题在编码或发送队列。
+     */
+    private fun startSenderStats() {
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            var prevAtMs = 0L
+            var prevEncoded = 0L
+            var prevBytes = 0L
+            var prevDropped = 0L
+            while (isActive) {
+                delay(STATS_INTERVAL_MS)
+                val pipeline = sharePipeline ?: continue
+                val hub = mediaHub ?: continue
+                val nowMs = container.clock.millis()
+                val encoded = pipeline.stats().video?.encodedFrames ?: 0L
+                val viewers = hub.stats()
+                val bytes = viewers.sumOf { it.bytesSent }
+                val dropped = viewers.sumOf { it.dropped }
+                val queue = viewers.maxOfOrNull { it.queued } ?: 0
+                val diagnostics = container.diagnostics
+                diagnostics.record(DiagnosticsCollector.Names.SEND_QUEUE, queue.toDouble())
+                val dtMs = nowMs - prevAtMs
+                if (prevAtMs > 0 && dtMs > 0) {
+                    val dtSec = dtMs / 1000.0
+                    // 换档重建编码器/观看者进出会让累计值回退，按 0 处理。
+                    diagnostics.record(
+                        DiagnosticsCollector.Names.ENCODE_FPS,
+                        (encoded - prevEncoded).coerceAtLeast(0) / dtSec,
+                    )
+                    diagnostics.record(
+                        DiagnosticsCollector.Names.SEND_BITRATE,
+                        (bytes - prevBytes).coerceAtLeast(0) * 8.0 / dtSec,
+                    )
+                    if (dropped > prevDropped) {
+                        diagnostics.inc(
+                            DiagnosticsCollector.Names.SEND_DROPPED,
+                            dropped - prevDropped,
+                        )
+                    }
+                }
+                prevAtMs = nowMs
+                prevEncoded = encoded
+                prevBytes = bytes
+                prevDropped = dropped
+            }
+        }
+    }
+
     private suspend fun adaptQualityTick() {
         val pipeline = sharePipeline ?: return
         val hub = mediaHub ?: return
@@ -402,6 +459,8 @@ class RoomController(
     fun stopSharing() {
         qualityJob?.cancel()
         qualityJob = null
+        statsJob?.cancel()
+        statsJob = null
         adaptive.reset()
         blackScreenJob?.cancel()
         blackScreenJob = null
@@ -509,6 +568,7 @@ class RoomController(
     private companion object {
         const val TAG = "RoomController"
         const val QUALITY_SAMPLE_INTERVAL_MS = 2_000L
+        const val STATS_INTERVAL_MS = 1_000L
         const val MIN_BITRATE_BPS = 1_500_000
     }
 }

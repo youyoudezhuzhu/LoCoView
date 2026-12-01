@@ -170,8 +170,28 @@ captureNanos ──► RoomClock.toLocal(captureNanos) ──► 目标本地时
 | `audioBufferMs` | 实际测量值 | `AudioClock.bufferDepthMs()` |
 | `avSkewMs` | 软件估算值 | `frameMedia - audioMedia` |
 | `framesDropped` | 实际计数 | `VideoScheduler.stats()` |
-| `e2eLatencyMs` | **估算值**（需外部设备验证） | captureNanos → 呈现时刻 |
+| `e2eLatencyMs` | **估算值**（需外部设备验证） | captureNanos → 收到时刻，误差约时钟 RTT/2 |
 | `targetLatencyMs` | **配置目标值** | `SyncProfile` |
+
+诊断报告（alpha.6 起）按**每秒一次**采样，发送端与接收端都要看：
+
+| 指标 | 端 | 含义 |
+|---|---|---|
+| `encode.fps` | 共享端 | 编码器每秒输出帧数（累计值差分 / 实际间隔） |
+| `send.queue` | 共享端 | 各观看者发送队列的最大深度（帧） |
+| `send.bitrateBps` | 共享端 | 实际发出的字节折算码率 |
+| `recv.fps` | 观看端 | 每秒收齐的完整视频帧 |
+| `render.fps` | 观看端 | 每秒被调度上屏（解码输出）的帧 |
+| `sched.dropFps` | 观看端 | 调度器每秒判定丢弃的帧（落后音频超过阈值） |
+| `recv.bitrateBps` | 观看端 | 实际收到的字节折算码率 |
+| `sync.e2eLatencyMs` | 观看端 | 采集时刻 → 本机收到的估算延迟 |
+| `sync.avSkewMs` | 观看端 | 每帧带符号的音画偏差（正=视频提前） |
+| `sched.waitMs` | 观看端 | 视频提前时调度器要求等待的毫秒 |
+
+**判读**：`encode.fps` 达标且 `send.queue` 接近 0 → 发送端正常；`recv.fps` ≈ `encode.fps`
+但 `render.fps` 低且 `sched.dropFps` > 0 → 解码/调度跟不上；`recv.fps` 低且
+`count.recvIncomplete` 增长 → 丢包/乱序导致整帧缺失。计数器在开始观看/共享时重置，
+报告只对应本次会话。
 
 界面上必须用不同标识区分（例如实测带 `≈` 或不带）。**不得把配置值显示为实测值。**
 

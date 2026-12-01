@@ -77,6 +77,8 @@ class MediaSession(
     @Volatile private var lastDecodedPtsNanos = -1L
     /** 最近一次送进解码器的 PTS；用于把时钟估计抖动造成的回退抹平。 */
     private var lastSubmittedPtsNanos = 0L
+    /** 最近一帧从"共享者采集时刻"到"本机收到并送入解码"的估算延迟（ms）。 */
+    @Volatile private var lastE2eMs = 0.0
     /** 调度器判定严重失步，等下一帧到来时重置解码器。 */
     @Volatile private var pendingResync = false
 
@@ -108,6 +110,9 @@ class MediaSession(
         userId: String?,
     ) {
         stop()
+        // 计数器按「本次观看会话」计：上一次共享/观看留下的 count.* 混进报告会误导判断
+        // （例如观众的报告里出现 count.videoFramesSent）。
+        diagnostics.reset()
         audioSampleRate = if (sharing.audioSampleRate > 0) sharing.audioSampleRate else 48_000
         audioChannels = if (sharing.audioChannels > 0) sharing.audioChannels else 2
         videoMime = sharing.codecMime.ifBlank { "video/avc" }
@@ -185,6 +190,53 @@ class MediaSession(
                 diagnostics.record(DiagnosticsCollector.Names.LOSS_PCT, st.lossRate * 100)
             }
         }
+        // 每秒采样：报告里必须能同时看到「收到多少帧 / 解码多少帧 / 调度丢多少帧」，
+        // 否则没法判断卡顿发生在网络、解码还是同步调度。
+        scope.launch {
+            var lastDecoded = 0L
+            var lastReceived = 0L
+            var lastBytes = 0L
+            var lastSchedDropped = 0L
+            var lastResyncs = 0L
+            var lastIncomplete = 0L
+            while (isActive) {
+                delay(1_000)
+                val st = runCatching { recv.stats() }.getOrNull() ?: continue
+                val decoded = metrics.framesRendered
+                val sc = runCatching { sched.stats() }.getOrDefault(VideoScheduler.Stats())
+                diagnostics.record(DiagnosticsCollector.Names.RENDER_FPS, (decoded - lastDecoded).toDouble())
+                diagnostics.record(DiagnosticsCollector.Names.RECV_FPS, (st.videoFrames - lastReceived).toDouble())
+                diagnostics.record(
+                    DiagnosticsCollector.Names.RECV_BITRATE,
+                    (st.bytesReceived - lastBytes) * 8.0,
+                )
+                metrics.measuredBitrateBps = (st.bytesReceived - lastBytes) * 8
+                metrics.resyncCount = sc.resyncs
+                val bufMs = audio?.bufferDepthMs() ?: 0.0
+                metrics.audioBufferMs = bufMs
+                diagnostics.record(DiagnosticsCollector.Names.AUDIO_BUFFER_MS, bufMs)
+                diagnostics.record(DiagnosticsCollector.Names.E2E_LATENCY_MS, lastE2eMs)
+                diagnostics.record(
+                    DiagnosticsCollector.Names.SCHED_DROP_FPS,
+                    (sc.dropped - lastSchedDropped).coerceAtLeast(0).toDouble(),
+                )
+                if (st.videoDroppedIncomplete > lastIncomplete) {
+                    diagnostics.inc(
+                        DiagnosticsCollector.Names.RECV_INCOMPLETE,
+                        st.videoDroppedIncomplete - lastIncomplete,
+                    )
+                }
+                if (sc.resyncs > lastResyncs) {
+                    diagnostics.inc(DiagnosticsCollector.Names.RESYNCS, sc.resyncs - lastResyncs)
+                }
+                lastDecoded = decoded
+                lastReceived = st.videoFrames
+                lastBytes = st.bytesReceived
+                lastSchedDropped = sc.dropped
+                lastResyncs = sc.resyncs
+                lastIncomplete = st.videoDroppedIncomplete
+            }
+        }
         // 订阅是异步启动的：Surface 可能先于 start() 就绪，那时尺寸未知会被跳过，
         // 这里补一次初始化，避免画面一直黑屏。
         if (VideoDecoder.SurfaceProvider.current() != null) initDecoder()
@@ -209,7 +261,7 @@ class MediaSession(
         val dec = VideoDecoder(
             onOutputAvailable = { ptsUs ->
                 lastDecodedPtsNanos = ptsUs * 1_000
-                diagnostics.record(DiagnosticsCollector.Names.RENDER_FPS, 1.0)
+                diagnostics.inc(DiagnosticsCollector.Names.VIDEO_FRAMES_DECODED)
                 metrics.framesRendered = metrics.framesRendered + 1
             },
             onFrameDropped = {
@@ -257,6 +309,12 @@ class MediaSession(
     private fun handleVideoFrame(frame: Reassembler.Frame) {
         val rc = roomClock
         val targetLocal = rc?.toLocalPresentationNanos(frame.captureNanos) ?: clock.nanos()
+        if (rc != null) {
+            // 共享者采集时刻 → 本机收到时刻：含编码、网络与缓冲排队。
+            // 误差量级 = 时钟映射误差（约 RTT/2），与百毫秒级的卡顿相比可忽略。
+            lastE2eMs = (clock.nanos() - targetLocal) / 1e6
+            metrics.e2eLatencyMs = lastE2eMs
+        }
 
         var dec = decoder
         if (dec == null && videoWidth > 0 && videoHeight > 0 &&
@@ -332,8 +390,16 @@ class MediaSession(
         val sched = scheduler ?: return System.nanoTime()
         val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
         metrics.onAvSkew((targetLocalNs - audioLocalNs) / 1000)
+        diagnostics.record(
+            DiagnosticsCollector.Names.AV_SKEW_MS,
+            (targetLocalNs - audioLocalNs) / 1e6,
+        )
         return when (decision.decision) {
             VideoScheduler.Decision.WAIT -> {
+                diagnostics.record(
+                    DiagnosticsCollector.Names.SCHED_WAIT_MS,
+                    decision.waitMs.toDouble(),
+                )
                 val aheadNs = targetLocalNs - audioLocalNs
                 // 映射异常（例如首次校准）时不要冻结画面。
                 if (aheadNs > 1_500_000_000L) System.nanoTime()
@@ -378,6 +444,11 @@ class MediaSession(
             }
             append(" · 时钟 RTT ${"%.1f".format(metrics.clockRttNanos / 1e6)}ms")
             append(" · 音画偏差 P95 ${"%.1f".format(metrics.avSkewP95Ms())}ms")
+            append(" · 重锚 ${metrics.resyncCount}")
+            // 估算值：时钟映射误差约 RTT/2，界面上用 ≈ 标明，不能当成实测。
+            if (metrics.e2eLatencyMs > 0) {
+                append(" · 端到端≈${"%.0f".format(metrics.e2eLatencyMs)}ms")
+            }
         }
     }
 
