@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jzh.locoview.ui.components.CircleIconButton
+import com.jzh.locoview.ui.components.Eyebrow
 import com.jzh.locoview.ui.components.PrimaryAction
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,6 +75,8 @@ fun CreateRoomSheet(
                 .padding(horizontal = 22.dp)
                 .padding(bottom = 30.dp),
         ) {
+            Eyebrow("新放映室")
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = "开一场放映室",
                 style = MaterialTheme.typography.headlineSmall,

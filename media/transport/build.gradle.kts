@@ -21,6 +21,11 @@ android {
         compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
     }
     buildFeatures { compose = false }
+    testOptions {
+        // BrowserStreamServer 是纯 JVM socket 服务，但会调用 L → android.util.Log。
+        // 单元测试里让未实现的 Android 方法返回默认值即可。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

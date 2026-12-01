@@ -1,5 +1,6 @@
 package com.jzh.locoview.room.discovery
 
+import android.content.Context
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.model.RoomSummary
 import kotlinx.coroutines.CoroutineScope
@@ -13,7 +14,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 
 /**
  * 房主侧：周期性 UDP 广播房间摘要。
@@ -32,17 +32,23 @@ import java.net.NetworkInterface
  */
 class RoomAdvertiser(
     private val scope: CoroutineScope,
+    context: Context? = null,
     private val announceIntervalMs: Long = 1_500L,
     private val port: Int = RoomBeacon.DISCOVERY_PORT,
+    private val portV6: Int = RoomBeacon.DISCOVERY_PORT_V6,
 ) {
     private val mutex = Mutex()
     private var job: Job? = null
     private var current: RoomSummary? = null
     private var socket: DatagramSocket? = null
 
+    /** mDNS 发布器；没有 Context（纯 JVM 测试）时为 null。 */
+    private val mdns: NsdRoomPublisher? = context?.let { NsdRoomPublisher(it) }
+
     /** 开始/更新广播内容。重复调用等价于"内容更新 + 立即补发"。 */
     suspend fun publish(summary: RoomSummary) = mutex.withLock {
         current = summary
+        runCatching { mdns?.publish(summary) }
         if (job == null) {
             job = scope.launch { broadcastLoop() }
         } else {
@@ -56,6 +62,7 @@ class RoomAdvertiser(
         job?.cancel()
         job = null
         current = null
+        runCatching { mdns?.stop() }
         if (last != null) {
             runCatching { sendOnce(RoomBeacon.TYPE_BYE, last) }
         }
@@ -80,6 +87,17 @@ class RoomAdvertiser(
             val pkt = DatagramPacket(packetBytes, packetBytes.size, InetSocketAddress(target, port))
             sock.send(pkt)
         }
+        sendIpv6(packetBytes)
+    }
+
+    /**
+     * IPv6 链路本地多播。
+     *
+     * 只发到 `ff02::1`（all-nodes），每个局域网接口一次，scope id 绑定到该接口。
+     * 不支持 IPv6 的网络会被跳过——IPv4 广播仍在工作。
+     */
+    private fun sendIpv6(packetBytes: ByteArray) {
+        LanInterfaces.sendAllNodes(packetBytes, portV6)
     }
 
     private fun socketFor(): DatagramSocket {
@@ -102,12 +120,7 @@ class RoomAdvertiser(
      */
     private fun broadcastTargets(): List<InetAddress> {
         val out = LinkedHashSet<InetAddress>()
-        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
-            .getOrDefault(emptyList())
-        for (nif in ifaces) {
-            if (runCatching { !nif.isUp || nif.isLoopback }.getOrDefault(true)) continue
-            val name = nif.name.orEmpty()
-            if (LAN_PREFIXES.none { name.startsWith(it) }) continue
+        for (nif in LanInterfaces.all()) {
             for (addr in nif.interfaceAddresses) {
                 val b = addr.broadcast ?: continue
                 out += b
@@ -119,8 +132,5 @@ class RoomAdvertiser(
         return out.toList()
     }
 
-    private companion object {
-        const val TAG = "RoomAdvertiser"
-        val LAN_PREFIXES = listOf("wlan", "ap", "eth", "rndis", "p2p")
-    }
+    private companion object { const val TAG = "RoomAdvertiser" }
 }

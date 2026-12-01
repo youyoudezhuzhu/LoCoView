@@ -273,15 +273,15 @@ fun PlayerScreen(
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = room?.summary?.name ?: "放映中",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = metricsLine(metrics, members.size),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Color.White.copy(alpha = 0.6f),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = Color.White.copy(alpha = 0.62f),
                         maxLines = 1,
                     )
                 }
@@ -348,6 +348,11 @@ fun PlayerScreen(
                             onSetVolume(it)
                         },
                         modifier = Modifier.width(132.dp).padding(horizontal = 6.dp),
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = LcPalette.Amber,
+                            activeTrackColor = LcPalette.Amber,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+                        ),
                     )
                     Spacer(Modifier.weight(1f))
                     CircleIconButton(
@@ -429,9 +434,9 @@ private fun DisplayModePicker(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (selected) Color.White.copy(alpha = 0.2f) else Color.Transparent)
+                    .background(if (selected) LcPalette.Amber.copy(alpha = 0.22f) else Color.Transparent)
                     .clickable { onChange(mode) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
                     text = when (mode) {
@@ -440,7 +445,7 @@ private fun DisplayModePicker(
                         MessageDisplayMode.OFF -> "纯净"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) Color.White else Color.White.copy(alpha = 0.55f),
+                    color = if (selected) LcPalette.Amber else Color.White.copy(alpha = 0.6f),
                 )
             }
         }

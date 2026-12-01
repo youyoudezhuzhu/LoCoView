@@ -88,6 +88,17 @@ class RoomClient(
     private var socket: Socket? = null
     private val outLock = Any()
     private var out: java.io.OutputStream? = null
+
+    /**
+     * 加入阶段和读循环必须共用同一个缓冲输入流。
+     *
+     * 曾经每次 `getInputStream().buffered()` 都新建一个缓冲区：加入时
+     * BufferedInputStream 可能一次读进 join_result 之后的若干字节（甚至是
+     * 半个下一帧），这些字节随旧缓冲区丢弃；读循环从 socket 剩余位置继续，
+     * 就落在帧中间，把 "avatar" 之类的字符串当成帧长度（1635017074）——
+     * 客户端报"帧过大"并重连，成员列表/状态随之错乱。
+     */
+    private var input: java.io.BufferedInputStream? = null
     private var readerJob: Job? = null
     private var heartbeatJob: Job? = null
     private var clockJob: Job? = null
@@ -127,7 +138,8 @@ class RoomClient(
             s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             socket = s
             out = s.getOutputStream()
-            val input = s.getInputStream().buffered()
+            val buffered = s.getInputStream().buffered()
+            input = buffered
             // 先发 join，再同步等第一个响应（不等 reader 协程，避免竞态）
             sendText(Msg.JOIN_REQUEST, buildJsonObject {
                 put("user", buildJsonObject {
@@ -139,7 +151,7 @@ class RoomClient(
             })
             // 读直到 join_result（期间可能先收到别的广播，忽略）
             while (true) {
-                val frame = FrameCodec.read(input) ?: return@withContext JoinOutcome.Failed("连接被关闭")
+                val frame = FrameCodec.read(buffered) ?: return@withContext JoinOutcome.Failed("连接被关闭")
                 if (frame.type != WireProtocol.TYPE_TEXT) continue
                 val (type, payload) = parseEnvelope(frame.payloadAsString()) ?: continue
                 if (type != Msg.JOIN_RESULT) continue
@@ -207,8 +219,8 @@ class RoomClient(
     }
 
     private suspend fun readLoop() {
-        val s = socket ?: return
-        val input = s.getInputStream().buffered()
+        // 必须复用 join 阶段建立的同一个缓冲流（见 input 字段注释）。
+        val input = input ?: return
         try {
             while (scope.isActive) {
                 val frame = FrameCodec.read(input) ?: break
@@ -377,6 +389,7 @@ class RoomClient(
         closing.set(true)
         runCatching { FrameCodec.write(out ?: return, WireProtocol.TYPE_BYE, ByteArray(0)) }
         runCatching { socket?.close() }
+        input = null
         readerJob?.cancel(); heartbeatJob?.cancel(); clockJob?.cancel()
         _connection.value = ConnectionState.DISCONNECTED
         _room.value = null

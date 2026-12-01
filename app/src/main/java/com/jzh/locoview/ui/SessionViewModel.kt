@@ -80,6 +80,10 @@ data class RoomUiState(
     val reconnecting: Boolean = false,
     val createdRoom: RoomSummary? = null,
     val shareInfo: SourceInfo? = null,
+    /** 共享画面非致命提示（DRM 黑屏检测）。 */
+    val shareWarning: String? = null,
+    /** 本机共享时的浏览器观看状态。 */
+    val browser: RoomController.BrowserModeState = RoomController.BrowserModeState(),
     val watching: Boolean = false,
     val shareStartedAtMs: Long = 0L,
     val busy: Boolean = false,
@@ -332,6 +336,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 }
             },
             viewModelScope.launch {
+                c.shareWarning.collect { warning ->
+                    _room.value = _room.value.copy(shareWarning = warning)
+                }
+            },
+            viewModelScope.launch {
+                c.browserMode.collect { mode ->
+                    _room.value = _room.value.copy(browser = mode)
+                }
+            },
+            viewModelScope.launch {
                 c.error.collect { err ->
                     if (!err.isNullOrBlank()) {
                         _events.tryEmit(UiEvent.Message(err))
@@ -374,6 +388,11 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** 共享进行中开关"浏览器观看"（仅共享者本机有效）。 */
+    fun setBrowserMode(enabled: Boolean) {
+        controller?.setBrowserModeEnabled(enabled)
+    }
+
     fun stopSharing() {
         controller?.stopSharing()
         _room.value = _room.value.copy(shareInfo = null)
@@ -397,16 +416,20 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             onNeedKeyFrame = { c.requestKeyFrame() },
         )
         session.onError = { msg -> _events.tryEmit(UiEvent.Message(msg)) }
-        session.start(
-            port = sharing.mediaPort,
-            sharing = sharing,
-            clockSync = c.clockSyncForViewer(),
-            host = sharing.sharerAddress.ifBlank { room.summary.hostAddress },
-            ticket = c.currentTicket(),
-            userId = selfId,
-        )
         mediaSession = session
         _room.value = _room.value.copy(watching = true, shareInfo = null)
+        // 订阅媒体流要发 UDP：在 Android 上不能在主线程做网络 IO
+        // （否则 NetworkOnMainThreadException，观看必然失败）。
+        viewModelScope.launch(Dispatchers.IO) {
+            session.start(
+                port = sharing.mediaPort,
+                sharing = sharing,
+                clockSync = c.clockSyncForViewer(),
+                host = sharing.sharerAddress.ifBlank { room.summary.hostAddress },
+                ticket = c.currentTicket(),
+                userId = selfId,
+            )
+        }
     }
 
     fun stopWatching() {

@@ -26,9 +26,9 @@
 
 | 层 | 运行环境 | 覆盖对象 | 当前状态 | 触发频率 |
 |---|---|---|---|---|
-| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 75 项**（9 个测试类） | 每次提交（CI） |
+| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`、`core:model`、`core:network`、二维码编解码 | **已实现 90 项**（13 个测试类） | 每次提交（CI） |
 | L2 集成测试（loopback socket） | 本机 / CI，真实 `Socket` + `DatagramSocket` | `room:server` + `room:client` 握手、`room:discovery` 收发、`core:network` 分帧 | 未测（无测试文件） | 每次提交（CI） |
-| L3 真机端到端 | 2–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | **仅单台模拟器验证编码启动与 UI**；接收端未测（见 §10） | 每个版本 |
+| L3 真机端到端 | 2–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | **真机（OnePlus GM1911）验证采集/编码/浏览器播放与房间链路**；第二台 Android 接收端未测（见 §10） | 每个版本 |
 | L4 压力与长稳 | 真机，≥2h / ≥4h | 连续运行、内存泄漏、发热降频、编码器重建 | 未测 | 每个里程碑版本 |
 | L5 弱网 | 真机 + 可控损伤（丢包/延迟/限速） | 抖动缓冲、RESYNC 频率、公平性 | 未测 | 每个里程碑版本 |
 | L6 兼容性矩阵 | 多档真机 | OEM/API/编解码器差异 | 未测 | 版本候选期 |
@@ -44,7 +44,7 @@
 
 ### 2.1 已实现（已读代码确认，非推测）
 
-本地复跑 `./gradlew test` 通过，**75 项 / 0 失败**。
+本地复跑 `./gradlew test` 通过，**90 项 / 0 失败**（debug/release 两变体各一遍，共 180 次执行）。
 测试文件：
 
 | 测试文件 | 项数 | 覆盖点 |
@@ -58,6 +58,9 @@
 | `media/transport/src/test/.../FragmentedMp4MuxerTest.kt` | 13 | fMP4 初始化段 box 结构、`trun.dataOffset`、分片序号与解码时间 |
 | `media/transport/src/test/.../AnnexBTest.kt` | 6 | 3 字节 / 4 字节起始码切分与 AVCC 长度前缀 |
 | `app/src/test/.../QrPayloadTest.kt` | 6 | 二维码编解码往返、密码不入码、IPv6、拒绝外部 scheme / 非法端口 |
+| `media/encoder/src/test/.../AdaptiveQualityTest.kt` | 8 | 降档/升档阈值、4s 窗口、5s 冷却、多观看者取最差、下限 1.5Mbps |
+| `media/encoder/src/test/.../BlackScreenHeuristicTest.kt` | 5 | 4s 窗口、≥24 帧门槛、均值阈值、正常画面不误报 |
+| `media/transport/src/test/.../BrowserStreamServerTest.kt` | 2 | chunked 推送与非法令牌拒绝 |
 
 ### 2.2 待补（按模块，读代码确认「有类无测试」）
 
@@ -361,7 +364,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 补充要求：
 - 新增业务类**必须**带单测，否则 PR 不合入（`CONTRIBUTING.md`「提交前」）；
-- 单测总时长控制在 5 分钟内（当前 75 项约 1–2 分钟，见本地复跑）；
+- 单测总时长控制在 5 分钟内（当前 90 项约 1–2 分钟，见本地复跑）；
 - L2 loopback 集成测试落地后进 CI，但必须绑定动态端口，避免并发冲突。
 
 ### 9.2 真机（每次版本）
@@ -387,7 +390,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 | # | 盲区 | 说明 |
 |---|---|---|
-| B1 | **端到端链路只有单机证据** | 采集 → 编码 → 分发 → 解码 → 渲染已全部接线；编码启动与诊断导出已在单台模拟器验证，但接收端解码、音频输出与同步必须在第二台设备上测。§3–§7 仍待双机执行 |
+| B1 | **端到端链路仍缺第二台 Android 设备** | 采集 → 编码 → 分发 → 解码 → 渲染已全部接线；真机已验证采集/编码与浏览器 MSE 播放，但应用内接收端解码、音频输出与同步必须在第二台 Android 设备上测。真机 ↔ 模拟器受模拟器 NAT 限制（K-MEDIA-13）。§3–§7 仍待双机执行 |
 | B2 | 音画同步方法参数未定标 | 34.3cm≈1ms、1–3ms、1–5ms、±1 帧等均为 MiPlay 经验值，**需本次实测确认**；不同手机扬声器/麦克风频响差异会改变包络检测阈值 |
 | B3 | 蓝牙/HDMI 输出延迟无法软件测 | 只能在真机上用外部录音测（SYNC_ENGINE 盲区 S2）；每款耳机延迟不同，不能给通用结论 |
 | B4 | `AudioTrack.getTimestamp` 机型差异 | 部分低端机返回 `ERROR_INVALID_OPERATION`（SYNC_ENGINE 盲区 S1），此时音频时钟退化，音画偏差可能超验收 |
@@ -401,4 +404,4 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 | B12 | 测量工具本身未定标 | §4–§6 的脚本只做过**合成信号自检**（生成→解析一致），没有对真实设备做过已知偏差注入的校准实验 |
 | B13 | 旧版本兼容 | 房间协议目前无版本协商字段，多版本混连行为未定义、未测 |
 
-**结论**：当前能给出的可信结论只有 L1 单测层（9 个测试类、75 项，本地复跑通过）与单台模拟器上的 UI / 编码启动 / 诊断导出，其余全部「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
+**结论**：当前能给出的可信结论只有 L1 单测层（13 个测试类、90 项，本地复跑通过），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、浏览器 MSE 播放与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。

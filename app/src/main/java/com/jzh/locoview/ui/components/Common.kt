@@ -3,6 +3,7 @@ package com.jzh.locoview.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -10,6 +11,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,17 +28,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -130,11 +139,11 @@ fun Avatar(
                     .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "★",
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontSize = (size.value * 0.20f).sp,
-                    lineHeight = (size.value * 0.22f).sp,
+                Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = "房主",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(size * 0.21f),
                 )
             }
         }
@@ -210,21 +219,44 @@ fun LiveBadge(
     }
 }
 
-/** 页面里的轻量卡片：无阴影，只有一档面色与极淡描边。 */
+/** 按下时轻微收缩：给所有主操作一致、克制的触觉反馈。 */
+@Composable
+private fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, label = "pressScale")
+    return graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+/** 页面里的轻量卡片：无阴影，只有一档面色、极淡描边与顶部一线高光。 */
 @Composable
 fun LcCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     color: Color = MaterialTheme.colorScheme.surfaceContainer,
-    shape: RoundedCornerShape = RoundedCornerShape(22.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
 ) {
-    val base = modifier.clip(shape)
-    val clickable = if (onClick != null) base.clickable(onClick = onClick) else base
+    val interaction = remember { MutableInteractionSource() }
+    val highlightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
+    val highlight = Brush.verticalGradient(
+        listOf(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f), Color.Transparent),
+        endY = highlightPx,
+    )
     Box(
-        modifier = clickable
+        modifier = modifier
+            .clip(shape)
+            .then(if (onClick != null) Modifier.pressScale(interaction) else Modifier)
             .background(color)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape),
+            // 顶部一线高光，把卡片从纯色块里"抬"起来
+            .drawBehind { drawRect(highlight) }
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                } else {
+                    Modifier
+                }
+            ),
         content = content,
     )
 }
@@ -237,16 +269,27 @@ fun PrimaryAction(
     icon: ImageVector? = null,
     enabled: Boolean = true,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, label = "primaryPress")
     androidx.compose.material3.Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.defaultMinSize(minHeight = 52.dp),
+        interactionSource = interaction,
+        modifier = modifier
+            .defaultMinSize(minHeight = 52.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale },
         shape = CircleShape,
         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+        elevation = androidx.compose.material3.ButtonDefaults.buttonElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            disabledElevation = 0.dp,
         ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 13.dp),
     ) {
@@ -266,14 +309,18 @@ fun SecondaryAction(
     icon: ImageVector? = null,
     enabled: Boolean = true,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        interactionSource = interaction,
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .pressScale(interaction),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -289,7 +336,7 @@ fun SecondaryAction(
     }
 }
 
-/** 圆形图标按钮，统一 42dp 触控尺寸。 */
+/** 圆形图标按钮：视觉尺寸可变，但触控区域始终不少于 48dp。 */
 @Composable
 fun CircleIconButton(
     icon: ImageVector,
@@ -298,10 +345,11 @@ fun CircleIconButton(
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     background: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    size: Dp = 42.dp,
+    size: Dp = 44.dp,
 ) {
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(size)
             .clip(CircleShape)
             .background(background)
@@ -395,6 +443,45 @@ fun EmptyState(
     }
 }
 
+/** 小号全大写眉题：给标题区一点"放映手册"的排版层次。 */
+@Composable
+fun Eyebrow(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    Text(
+        text = text.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp,
+            letterSpacing = 1.6.sp,
+            fontWeight = FontWeight.SemiBold,
+        ),
+        color = color,
+        maxLines = 1,
+        modifier = modifier,
+    )
+}
+
+/** 数字胶囊：用于"3 人在座""12 条"。 */
+@Composable
+fun CountBadge(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
 /** 带一行说明的设置项。 */
 @Composable
 fun SettingRow(
@@ -407,6 +494,7 @@ fun SettingRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,

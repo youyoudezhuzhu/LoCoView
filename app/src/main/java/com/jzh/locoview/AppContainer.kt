@@ -33,7 +33,7 @@ class AppContainer(context: Context) {
 
     /** 发现相关：应用级常驻（首页需要一直扫）。 */
     val discoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val scanner = RoomScanner(discoveryScope)
+    val scanner = RoomScanner(discoveryScope, appContext)
 
     /** 当前房间会话；null 表示不在房间。 */
     @Volatile
@@ -112,7 +112,7 @@ class RoomSession(
         val port = srv.start()
         // 回填实际控制端口（RoomServer.start 已更新到 summary）
         val summary = srv.summary()
-        val adv = RoomAdvertiser(container.discoveryScope)
+        val adv = RoomAdvertiser(container.discoveryScope, context)
         advertiser = adv
         adv.publish(summary.copy(controlPort = port))
         return summary.copy(controlPort = port)

@@ -6,15 +6,18 @@
 > - ⬜ **未实现**：本阶段未做
 > - ⚪ **已知限制**：设计上不解决，已在文档中说明
 >
-> **本报告不包含任何双机联调或真机性能数据。** 所有"目标值"来自
-> `docs/PRODUCT_REQUIREMENTS.md` §15，全部标记为待验证。
-> 模拟器只能证明"代码能运行、界面能操作"，不能证明"多人观影真的同步"。
+> **本报告仍不包含第二台 Android 设备的端到端播放数据。** 真机部分见 §16：
+> 已在 OnePlus GM1911（Android 16）上验证采集、编码、房间链路与浏览器观看，
+> 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
+> 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
 
 - 版本：`0.1.0-alpha.1`
-- 日期：2026-11-30
-- 验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机、无第二台设备）
-- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 75 项
-- 本轮验证方式：模拟器 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
+- 日期：2026-12-01
+- 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
+- 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
+  Wi-Fi `192.168.31.60`；另用 Windows PC 的 Edge 作为浏览器观看端
+- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 90 项
+- 本轮验证方式：模拟器与真机 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
 
 ## 1. 项目与工程
 
@@ -46,13 +49,14 @@
 
 | 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| UDP 广播发现 | `RoomBeacon` + `RoomAdvertiser` + `RoomScanner` | 代码审阅；模拟器网络下扫描器提示不可用 | 🔵 |
+| UDP 广播发现 | `RoomBeacon` + `RoomAdvertiser` + `RoomScanner`（IPv4 广播 + 定向广播） | 模拟器扫描器已启动并持续工作；修复了 `DatagramSocket` 内 `port` 被遮蔽导致绑定端口 -1 的 bug | 🔵 未双机 |
 | 状态变化及时更新 | `RoomAdvertiser.publish()` 变化即补发 | 代码审阅 | 🔵 |
 | 手动 IP 兜底 | `JoinSheet` 解析 `host[:port]`、IPv6、裸地址；`LanAddress.formatHostPort` | 单测 5 项 | ✅ |
 | 二维码加入 | `QrPayload` 生成 + `QrScannerScreen` CameraX/ZXing 扫描 | 生成与分享已在模拟器验证；**扫描未验证** | 🔵 |
 | 二维码不含密码 | 只写 `lock=1`，密码不进二维码 | 单测 | ✅ |
-| mDNS/NSD | **未实现** | — | ⬜ |
-| IPv6 | 直连与二维码支持；UDP 广播仅 IPv4 | 地址格式化单测 | 🔵（部分） |
+| mDNS/NSD | `NsdRoomPublisher`（`_locoview._tcp`，TXT 按 220 字符分片 Base64） + `NsdRoomScanner`（解析后覆盖 host/port） | 模拟器日志 `mDNS 发现已启动`；首页状态条显示 `UDP · mDNS · IPv6` | 🔵 单机 |
+| IPv6 | 直连与二维码支持；新增 `LanInterfaces` 向 `ff02::1` 发链路本地多播（端口 47811）并加入该组 | 模拟器上 IPv6 网卡枚举与发送无异常 | 🔵 未双机 |
+| 发现报文不含密码 | TXT/UDP 都只有 `hasPassword` 布尔值 | 单测 + 代码审阅 | ✅ |
 | 不依赖公网 DNS/服务器 | 纯 UDP 广播 + 直连 | 代码审阅 | ✅ |
 | AP 隔离 | 无法解决，靠二维码/手动地址兜底 | — | ⚪ |
 
@@ -93,20 +97,21 @@
 
 | 需求 | 实现 | 验证 | 状态 |
 |---|---|---|---|
-| MediaProjection 授权 | `ScreenCaptureController.createCaptureIntent()` | 模拟器授权成功 | ✅ |
-| API 34+ 每次重新授权 | 每次新建 Intent，不复用 | 代码审阅 | ✅ |
-| 前台服务时序 | `ScreenShareService` 先 `startForeground`，再取 MediaProjection | 模拟器未出现 `SecurityException` | ✅ |
-| VirtualDisplay | `createVirtualDisplay()` | 编码器收到画面 | ✅ |
-| MediaCodec InputSurface | `COLOR_FormatSurface` + `createInputSurface()` | 模拟器实际编码 | ✅ |
+| MediaProjection 授权 | `ScreenCaptureController.createCaptureIntent()` | 模拟器与 OnePlus 真机均授权成功 | ✅ |
+| API 34+ 每次重新授权 | 每次新建 Intent，不复用 | 代码审阅；真机（API 36）每次共享都重新弹授权 | ✅ |
+| 前台服务时序 | `ScreenShareService` 先 `startForeground`，再取 MediaProjection | 模拟器与真机均未出现 `SecurityException`；真机 `dumpsys` 可见前台服务类型 `mediaProjection` | ✅ |
+| VirtualDisplay | `createVirtualDisplay()` | 模拟器与真机编码器都收到真实画面 | ✅ |
+| MediaCodec InputSurface | `COLOR_FormatSurface` + `createInputSurface()` | 模拟器与真机实际编码（真机计数到 75,465 帧） | ✅ |
 | 禁止 ImageReader / Bitmap 中转 | 无相关代码 | 全仓 grep 无 | ✅ |
 | 内部音频采集 | `AudioPlaybackCaptureConfiguration` | 模拟器启动两个音频源 | ✅（启动） |
 | 默认不采集麦克风 | 只匹配 USAGE_MEDIA/GAME/UNKNOWN | 代码审阅 | ✅ |
 | 48kHz 优先 | `pickSampleRate()` | 模拟器协商 48kHz | ✅ |
 | 编码器配置回退 | `configureWithFallback()`：完整参数失败时退最小参数 | **修复了模拟器上的 IllegalArgumentException** | ✅ |
-| H.264 / H.265 | `VideoCodecPreference` + 能力查询 | H.264 已在模拟器跑通 | ✅ |
-| 真实参数回读 | `SharingState` 上报宽度/高度/帧率/码率 | 房间页显示 `1920×1080`、`49 FPS`、`12 Mbps` | ✅ |
-| 动态分辨率/码率 | 未实现 | — | ⬜ |
-| FLAG_SECURE / DRM 黑屏检测 | 未实现；**不绕过内容保护** | — | ⬜ |
+| H.264 / H.265 | `VideoCodecPreference` + 能力查询 | 模拟器 H.264；真机 H.265（1920×1080@60）与 H.264（1920×1080@44）均跑通 | ✅ |
+| 真实参数回读 | `SharingState` 上报宽度/高度/帧率/码率 | 模拟器显示 `1920×1080`、`49 FPS`、`12 Mbps`；真机显示协商后的实际值 | ✅ |
+| 动态分辨率/码率 | `AdaptiveQuality`（5% 丢弃降档 / 1% 恢复升档，4s 窗口、5s 冷却、下限 1.5Mbps）+ `ScreenSharePipeline.changeQuality()`（重建编码器与 VirtualDisplay，保留授权与音频） | 单测 8 项；模拟器共享无观看者，未触发实际升降档 | 🔵 单机 |
+| FLAG_SECURE / DRM 黑屏提示 | `BlackScreenHeuristic` 只看编码帧大小（4s 窗口、≥24 帧）；房间页显示黄色提示 | 单测 5 项；模拟器正常画面未误报 | ✅ 启发式，**不绕过内容保护** |
+| 动态画质失败回退 | 切换失败 → 回退启动参数；回退也失败 → 停止共享并提示 | 代码审阅 | 🔵 |
 
 > 模拟器上的 `49 FPS` 是编码器协商后的实际上报值，不是配置值；真机上的数值会不同。
 
@@ -125,6 +130,7 @@
 | 音频输出 | `AudioTrack` + `AudioTimestamp` | **未验证** | 🔵 |
 | CSD（SPS/PPS）传递 | 编码配置帧随流下发，解码器重建 | 代码审阅 | 🔵 |
 | 加密 | 控制与媒体均明文（票据只做授权） | — | ⚪ |
+| 浏览器观看（实验性） | `BrowserStreamServer`（fMP4 + MSE，令牌 `?t=`） + 邀请页开关；共享前请求浏览器模式会强制 H.264 | 真机 Wi-Fi 实测：`init.mp4` 200 / 649B（含 `avcC`）、`live.mp4` 6 秒约 2.53MB，PC Edge 解码 1920×1080、`readyState=4`、播放时间前进；非法令牌 403；无音频。模拟器 Chrome 经 `adb forward` 亦出画面；单测 2 项 | 🔵 延迟/兼容矩阵未测 |
 
 ## 8. 同步引擎
 
@@ -146,7 +152,7 @@
 
 | 页面 | 实现 | 模拟器验证 | 状态 |
 |---|---|---|---|
-| 首页 | 品牌、资料、网络状态、附近房间、快捷入口 | ✅ 截图 | ✅ |
+| 首页 | 品牌、资料、网络状态、附近房间、快捷入口；顶部暖光、眉题、投影仪插画 | ✅ 截图 | ✅ |
 | 创建房间 | 名称、密码、人数上限 | ✅ | ✅ |
 | 加入房间 | 地址解析、密码弹窗、扫码入口 | ✅ 界面 | ✅ |
 | 房间页 | 幕布状态、共享申请、成员、聊天、邀请、离开/关房 | ✅ | ✅ |
@@ -154,8 +160,9 @@
 | 设置 | 资料、同步模式、画质、编码、音频、留言、主题、局域网、诊断 | ✅ | ✅ |
 | 诊断 | 真实指标、来源标签、原始报告、导出/复制 | ✅ 导出到系统分享面板 | ✅ |
 | 扫码 | CameraX + ZXing，只接受 `locoview://` | 模拟器无相机 | 🔵 |
-| 主题 | 暗色「墨色影厅」+ 浅色「纸张」+ 跟随系统 | ✅ 深浅色截图 | ✅ |
-| 无障碍 | 图标按钮有 `contentDescription`，触控目标 ≥ 48dp | 代码审阅 | 🔵 未跑 TalkBack |
+| 主题 | 暗色「墨色影厅」（更深底色、卡片顶部高光）+ 浅色「纸张」+ 跟随系统 | ✅ 深浅色截图 | ✅ |
+| 视觉打磨 | 统一 15sp 正文、4px 间距节奏；卡片/按钮按压微缩放；状态胶囊；邀请/创建/加入弹层加眉题 | ✅ 模拟器截图 | ✅ |
+| 无障碍 | 图标按钮有 `contentDescription`，`CircleIconButton` 保证 ≥48dp 触控区域；正文对比度 ≥4.5:1 | 代码审阅 + 对比度计算 | 🔵 未跑 TalkBack |
 | 平板 / 长屏 | 响应式布局，未做专门双栏 | — | 🔵 |
 | i18n | 默认简体中文；文案目前直接写在 Compose 中 | — | ⚪ 英文未接 |
 
@@ -190,7 +197,7 @@
 
 ## 12. 单元测试
 
-本地执行 `./gradlew test`，**75 项唯一测试方法全部通过**（debug 与 release 两个变体各跑一遍）：
+本地执行 `./gradlew test`，**90 项唯一测试方法全部通过**（debug 与 release 两个变体各跑一遍）：
 
 | 模块 | 测试类 | 项数 |
 |---|---|---|
@@ -203,13 +210,17 @@
 | `sync:audio` | `AudioClockTest` | 7 |
 | `sync:video` | `VideoSchedulerTest` | 8 |
 | `app` | `QrPayloadTest` | 6 |
-| **合计** | | **75** |
+| `media:encoder` | `AdaptiveQualityTest` | 8 |
+| `media:encoder` | `BlackScreenHeuristicTest` | 5 |
+| `media:transport` | `BrowserStreamServerTest` | 2 |
+| **合计** | | **90** |
 
 覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
 fMP4 初始化段与分片偏移；Annex-B 起始码；音频时钟锚定；视频调度四决策；
-IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）。
+IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）；
+自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值；浏览器流服务的 chunked 推送与令牌拒绝。
 
-**未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、`media:encoder`、
+**未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、
 `media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
 
 ## 13. 构建结果
@@ -218,15 +229,21 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 |---|---|
 | 命令 | `./gradlew :app:assembleDebug test`、`lintDebug`、`:app:assembleRelease`（**本地**执行） |
 | 结果 | **BUILD SUCCESSFUL**；Lint **0 error / 33 warning** |
-| 产物 | `app/build/outputs/apk/debug/app-debug.apk`（70,320,130 字节）<br>`app/build/outputs/apk/release/app-release-unsigned.apk`（52,521,691 字节，未签名） |
-| 大小 | debug 约 67 MB，含 CameraX / ZXing / 图标库 |
-| SHA-256 前缀 | `2ff410fe3febecaf…`（debug） |
+| 产物 | `app/build/outputs/apk/debug/app-debug.apk`（72,326,802 字节）<br>`app/build/outputs/apk/release/app-release-unsigned.apk`（52,605,235 字节，未签名） |
+| 大小 | debug 约 69 MB，含 CameraX / ZXing / 图标库；release 约 50 MB（未压缩资源） |
+| SHA-256 前缀 | `50723f70140379aa…`（debug）<br>`b135c4a4f2267db0…`（release） |
 | 包名 | `com.jzh.locoview` |
 | versionName | `0.1.0-alpha.1`（versionCode 1） |
 | minSdk / targetSdk | 29 / 36 |
 | 签名 | debug 签名（release 需自备 keystore，不提交密钥） |
 
 **云端 CI 未在本轮重做后执行**；工作流文件保留，推送后需重新确认。
+
+**真机接入（2026-12-01）**：先接入一台 Samsung SM-G9500，系统为 **Android 9（API 28）**，
+低于 `minSdk 29`，安装返回 `INSTALL_FAILED_OLDER_SDK`；不为它下调 minSdk
+（内部音频采集 `AudioPlaybackCapture` 从 API 29 起可用）。
+随后换用 **OnePlus GM1911（Android 16 / API 36）**，`adb install` 成功，
+验证结果见 §16。
 
 ## 14. 本轮重做修复的关键问题
 
@@ -240,18 +257,94 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | 编码器配置在模拟器崩溃 | 移除 `KEY_MAX_INPUT_SIZE=0`，CBR 仅在支持时设置，增加最小参数回退 |
 | 诊断导出 `Permission Denial` | 分享 Intent 增加 `ClipData` URI 授权 |
 | 整体 UI 推翻重做 | 新主题、组件与六个页面；深浅色、状态栏、安全区、空状态全部重做 |
+| IPv4 发现实际不可用 | `DatagramSocket(null).apply { bind(InetSocketAddress(port)) }` 里 `port` 被解析成 socket 自身端口（-1），改为局部变量后正常绑定 47810 |
+| DRM 检测导致投屏被杀 | 试图为检测建第二个 VirtualDisplay，Android 14 直接停止 MediaProjection；改为编码帧大小启发式，不再多建显示 |
+| 浏览器播放黑屏 | 页面硬编码 `avc1.42E01F`，实际 `avcC` 为 `42C02A`；改为从 init 段读取 profile/compat/level 生成 codec 字符串 |
+| 浏览器流 0 字节 | `acceptLoop` 的 `finally` 无条件关闭已登记的流 socket；改为仅关闭未登记连接 |
+| 浏览器模式入口缺失 | 邀请页新增开关、地址与复制；仅在共享时可用，关闭即停服务 |
 
 ## 15. 结论
 
-**第一阶段的可运行原型已经完成**：应用能安装、能创建房间、能启动屏幕与内部音频采集、
-能把真实编码参数显示出来、能导出诊断报告。UI 已按新设计重做。
+**第一阶段的可运行原型已经完成**：应用能在模拟器与 OnePlus 真机上安装运行、
+创建/加入房间、启动屏幕与内部音频采集、显示真实编码参数、导出诊断报告；
+浏览器观看在真机 + 真实 Wi-Fi + PC 浏览器上跑通。UI 已按新设计重做。
 
 **仍未完成、且不得声称已完成的**：
 
-1. **没有双机联调**：接收端解码、音频输出、音画同步、观众间同步都没有在第二台设备上看过。
-2. **没有真机性能数据**：所有延迟与同步数字仍是设计目标。
-3. **扫码加入未验证**（模拟器无相机）；mDNS、IPv6 发现未实现。
-4. **浏览器模式无 UI 入口**，属于实验性后端。
-5. **i18n 未接线**：界面文案直接写在 Compose 中，默认只有简体中文。
+1. **第二台 Android 设备上的观看链路未跑通**：接收端解码、音频输出、音画同步、
+   观众间同步都没有在第二台手机上看到画面。真机 ↔ 模拟器的媒体订阅被模拟器 NAT
+   挡住（见 §16.5 与 KNOWN_ISSUES K-MEDIA-13），不是应用内已验证的失败，也不是成功。
+2. **没有端到端性能数据**：所有延迟与同步数字仍是设计目标；真机只测到编码侧。
+   动态画质也只在单测里验证过决策，未触发真实升降档。
+3. **扫码加入未验证**（模拟器无相机，真机未走到扫码）；mDNS / IPv6 发现只在
+   模拟器 ↔ 真机之间成功发现过一次，稳定性未测。
+4. **浏览器模式是实验性**：真机 + PC Edge 能出画面，但没有音频，
+   延迟、长时间稳定性与浏览器兼容矩阵未测。
+5. **DRM 黑屏只是启发式提示**：依据编码帧大小，可能误报或漏报；绝不绕过内容保护。
+6. **i18n 未接线**：界面文案直接写在 Compose 中，默认只有简体中文。
 
-下一步是准备两台真机（最好再有一台低端机），按 `docs/TEST_PLAN.md` 跑端到端链路与性能矩阵。
+下一步仍是准备**两台同网段真机**（最好再有一台低端机），按 `docs/TEST_PLAN.md`
+跑端到端链路与性能矩阵。
+
+## 16. 真机验证记录（2026-12-01）
+
+### 16.1 设备与环境
+
+| 项 | 值 |
+|---|---|
+| 设备 | OnePlus GM1911（OnePlus 7 Pro） |
+| 系统 | Android 16，API 36 |
+| 屏幕 | 1440×3120，dpi 560 |
+| 网络 | Wi-Fi `192.168.31.60`（与 PC 同网段） |
+| 安装 | `adb install app-debug.apk` 成功，包名 `com.jzh.locoview` |
+| 观看端 | Windows PC，Microsoft Edge（headless + CDP 检查 `<video>` 状态） |
+| 对端 | Android 模拟器 Pixel 6 API 34（另有 PC 浏览器） |
+
+### 16.2 已验证
+
+- 浅色主题首页、房间页、邀请面板、设置页在 1440×3120 / 560dpi 下正常渲染，
+  状态栏与安全区无重叠；截图见 `docs/images/real-device-home.png`、
+  `real-device-room.png`、`real-device-invite-browser.png`。
+- 通知权限、麦克风权限、MediaProjection「整个屏幕」授权流程正常；
+  Android 16 的屏幕共享隐私指示器出现，证明是真实采集。
+- `ScreenShareService` 以前台服务运行，`dumpsys activity services` 中
+  `foregroundId=1001`、`types=0x20`（`mediaProjection`）。
+- 真实编码：
+  - `AUTO` 偏好下协商为 **H.265 / 1920×1080 / 60 FPS**；
+  - 浏览器模式（强制 H.264）下为 **H.264 / 1920×1080 / 44 FPS**；
+  - 编码器计数到 75,465 帧，`MediaCodec` 输出真实 `video/avc` / `video/hevc` 数据。
+- 浏览器观看（同网段 PC Edge）：
+  - `GET /stream/init.mp4` → 200，649 字节，含 `avcC`；
+  - `GET /stream/live.mp4?t=<token>` → 持续输出，6 秒约 2.53MB；
+  - `<video>`：`readyState=4`、`videoWidth×videoHeight=1920×1080`、
+    `currentTime` 持续前进、`error=null`；页面显示房间名与共享者信息；
+  - 错误令牌 → 403；
+  - `GET /api/room` 返回真实房间数据。
+- 房间控制链路：模拟器与真机互相加入，双方成员列表一致（2/8），
+  聊天与共享状态可下发；重启后按 IP:端口手动加入稳定。
+
+### 16.3 本轮真机测试发现并修复的问题
+
+| 问题 | 根因 | 修复 |
+|---|---|---|
+| 打开浏览器模式后初始化返回 503 | 共享已是 H.265，而 fMP4/MSE 只打包 H.264 | 共享前请求浏览器模式 → 自动改用 H.264；共享中再开 → 明确提示需重新开始共享；桥接层对 HEVC 配置帧只记一次警告 |
+| 加入房间后成员列表只有自己、日志报「帧过大: 1635017074」 | 加入阶段与读循环各自 `buffered()`，加入阶段的读前缓冲被丢弃，读循环从帧中间开始 | 两个阶段共用同一个 `BufferedInputStream`（`RoomClient.input`） |
+| 点「观看」必定失败/崩溃 | `MediaSubscriber.subscribe()` 在主线程做 UDP 收发，抛 `NetworkOnMainThreadException` | `SessionViewModel.startWatching()` 把 `MediaSession.start()` 放到 `Dispatchers.IO` |
+| 订阅异步启动时 Surface 已就绪，解码器没初始化 | `MediaSession.start()` 末尾没有补初始化 | Surface 已存在时在 `start()` 末尾调用 `initDecoder()` |
+
+### 16.4 未验证 / 受限
+
+- **第二台 Android 设备的解码与音频输出**：没有第二台 Android 手机，
+  模拟器作为观看端时媒体订阅超时（原因见 16.5），因此不能声称端到端播放通过。
+- 音画同步、观众间同步、动态画质实际升降档、扫码加入、DRM 黑屏提示的真机表现均未验证。
+- 浏览器模式**无音频**；延迟与长时间稳定性未测。
+- H.265 浏览器模式不支持，这是设计限制而非缺陷。
+
+### 16.5 测试环境限制：模拟器收不到局域网 UDP 回包
+
+真机作为共享者时，模拟器发出的 LCVS 订阅包能到达真机（真机日志可见订阅，
+并向订阅源地址发送了约 390KB / 349 个媒体包），但模拟器始终收不到 ACK 与媒体包。
+用 Windows 上的 UDP 中继与 `iptables` DNAT 均未打通（模拟器 slirp 不回送入站 UDP）。
+这是 **Windows 上 Android 模拟器的 NAT 限制**，不是应用逻辑的验证结论：
+应用侧已在真机上确认订阅包格式、源端口与发送行为正确。
+`KNOWN_ISSUES.md` 中记为 K-MEDIA-13。

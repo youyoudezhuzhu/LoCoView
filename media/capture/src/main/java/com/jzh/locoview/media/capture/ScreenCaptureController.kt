@@ -144,6 +144,14 @@ class ScreenCaptureController(private val context: Context) {
         createVirtualDisplay(surface, width, height, densityDpi)
     }
 
+    /**
+     * 只释放 VirtualDisplay，保留 MediaProjection 授权。
+     *
+     * 动态降分辨率时用：编码器换了 InputSurface，旧显示必须先拆掉，
+     * 否则一个 projection 上会同时存在两个显示（平台不允许）。
+     */
+    fun releaseDisplay() = releaseDisplayOnly()
+
     private var currentSurface: android.view.Surface? = null
 
     /** 记录当前编码器 Surface，供 [resize] 复用。 */

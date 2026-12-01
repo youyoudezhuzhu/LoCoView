@@ -2,6 +2,7 @@ package com.jzh.locoview.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +55,9 @@ import com.jzh.locoview.room.discovery.RoomScanner
 import com.jzh.locoview.ui.components.Avatar
 import com.jzh.locoview.ui.components.BrandWordmark
 import com.jzh.locoview.ui.components.CircleIconButton
+import com.jzh.locoview.ui.components.CountBadge
 import com.jzh.locoview.ui.components.EmptyState
+import com.jzh.locoview.ui.components.Eyebrow
 import com.jzh.locoview.ui.components.LcCard
 import com.jzh.locoview.ui.components.LiveBadge
 import com.jzh.locoview.ui.components.PrimaryAction
@@ -78,8 +81,23 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // 顶部一抹极淡的暖光，让暗场不是一整块死黑
+        Canvas(Modifier.fillMaxWidth().height(300.dp)) {
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(
+                        LcPalette.Amber.copy(alpha = 0.065f),
+                        LcPalette.Amber.copy(alpha = 0.018f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(size.width * 0.9f, size.height * 0.02f),
+                    radius = size.width * 0.62f,
+                )
+            )
+        }
     LazyColumn(
-        modifier = modifier.fillMaxSize().statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
@@ -131,11 +149,7 @@ fun HomeScreen(
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (nearbyRooms.isNotEmpty()) {
-                            Text(
-                                text = nearbyRooms.size.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            CountBadge("${nearbyRooms.size} 场")
                             Spacer(Modifier.width(8.dp))
                         }
                         CircleIconButton(
@@ -174,13 +188,14 @@ fun HomeScreen(
         }
         item("footer") {
             Text(
-                text = "局域网直连 · 无需账号 · by jzh",
+                text = "局域网直连 · 无需账号 · 不经过云端",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
+    }
     }
 }
 
@@ -196,6 +211,11 @@ private fun HomeHeader(
             modifier = Modifier
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    CircleShape,
+                )
                 .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -255,6 +275,16 @@ private fun NetworkLine(scan: RoomScanner.ScanStatus) {
             modifier = Modifier.weight(1f),
         )
         if (scan.running) {
+            Text(
+                text = buildString {
+                    append("UDP")
+                    if (scan.mdnsRunning) append(" · mDNS")
+                    if (scan.ipv6Running) append(" · IPv6")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
+            Spacer(Modifier.width(8.dp))
             CircularProgressIndicator(
                 modifier = Modifier.size(13.dp),
                 strokeWidth = 1.5.dp,
@@ -270,7 +300,7 @@ private fun HeroPanel(onCreateRoom: () -> Unit, onJoin: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(196.dp)
+            .height(234.dp)
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -282,22 +312,37 @@ private fun HeroPanel(onCreateRoom: () -> Unit, onJoin: () -> Unit) {
             ),
     ) {
         ProjectorArtwork(Modifier.fillMaxSize())
+        // 底部压暗，保证按钮和文字在插画上也清晰
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.5f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.16f),
+                    )
+                )
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(horizontal = 24.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(Modifier.fillMaxWidth(0.72f)) {
+            Column(Modifier.fillMaxWidth(0.74f)) {
+                Eyebrow("局域网同屏放映")
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = "今晚，一起\n看点什么？",
                     fontFamily = FontFamily.Serif,
-                    fontSize = 30.sp,
-                    lineHeight = 38.sp,
+                    fontSize = 31.sp,
+                    lineHeight = 39.sp,
                     fontWeight = FontWeight.Medium,
+                    letterSpacing = (-0.4).sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(7.dp))
                 Text(
                     text = "同一个 Wi-Fi，就能同屏。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -348,9 +393,19 @@ private fun ProjectorArtwork(modifier: Modifier = Modifier) {
                 end = Offset(screenLeft + screenW, screenTop + screenH / 2),
             ),
         )
+        // 幕布外的一圈柔光
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(amber.copy(alpha = 0.14f), Color.Transparent),
+                center = Offset(screenLeft + screenW / 2, screenTop + screenH / 2),
+                radius = screenW * 1.1f,
+            ),
+            radius = screenW * 1.1f,
+            center = Offset(screenLeft + screenW / 2, screenTop + screenH / 2),
+        )
         // 幕布
         drawRoundRect(
-            color = amber.copy(alpha = 0.07f),
+            color = amber.copy(alpha = 0.08f),
             topLeft = Offset(screenLeft, screenTop),
             size = Size(screenW, screenH),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),
@@ -370,11 +425,17 @@ private fun ProjectorArtwork(modifier: Modifier = Modifier) {
             center = lens,
             style = Stroke(width = 1.dp.toPx()),
         )
-        // 幕布上的一行"字幕"
+        // 幕布上的两行"字幕"
         drawRoundRect(
-            color = amber.copy(alpha = 0.35f),
-            topLeft = Offset(screenLeft + screenW * 0.18f, screenTop + screenH * 0.68f),
+            color = amber.copy(alpha = 0.38f),
+            topLeft = Offset(screenLeft + screenW * 0.18f, screenTop + screenH * 0.66f),
             size = Size(screenW * 0.5f, 2.dp.toPx()),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+        )
+        drawRoundRect(
+            color = amber.copy(alpha = 0.2f),
+            topLeft = Offset(screenLeft + screenW * 0.26f, screenTop + screenH * 0.74f),
+            size = Size(screenW * 0.36f, 2.dp.toPx()),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
         )
     }

@@ -9,24 +9,25 @@ import androidx.compose.ui.graphics.Color
  * 强调色只用于主操作、实时状态和少量图标，不铺大面积渐变。
  */
 object LcPalette {
-    // 深色
-    val Ink = Color(0xFF0C0E12)
-    val InkRaised = Color(0xFF15181E)
-    val InkCard = Color(0xFF1B1F27)
-    val InkHigh = Color(0xFF242A34)
-    val InkHighest = Color(0xFF2E3540)
-    val OnInk = Color(0xFFF3F0E9)
-    val OnInkMuted = Color(0xFFA8AFBA)
-    val OnInkFaint = Color(0xFF737C89)
-    val OutlineDark = Color(0xFF343B47)
-    val HairlineDark = Color(0xFF252B35)
+    // 深色：接近 OLED 黑的"放映厅暗场"，抬升面靠"亮度差"而不是阴影分层
+    val Ink = Color(0xFF0B0D11)
+    val InkRaised = Color(0xFF12161D)
+    val InkCard = Color(0xFF171C24)
+    val InkHigh = Color(0xFF1F2530)
+    val InkHighest = Color(0xFF2A313D)
+    val OnInk = Color(0xFFF4F1EA)
+    val OnInkMuted = Color(0xFFAAB2BE)
+    val OnInkFaint = Color(0xFF828B98)
+    val OutlineDark = Color(0xFF3A424F)
+    val HairlineDark = Color(0xFF252C36)
 
-    // 暖光强调
+    // 暖光强调：琥珀放映机
     val Amber = Color(0xFFFFB45C)
     val AmberPressed = Color(0xFFE89A3E)
     val AmberContainer = Color(0xFF3B2912)
     val OnAmberContainer = Color(0xFFFFE2BB)
     val OnAmber = Color(0xFF2B1802)
+    val AmberGlow = Color(0xFFFFC57E)
 
     // 同步 / 在线
     val Mint = Color(0xFF79D7C6)
@@ -35,24 +36,24 @@ object LcPalette {
     val OnMintContainer = Color(0xFFB6F2E7)
 
     // 直播 / 危险
-    val Coral = Color(0xFFFF7D73)
+    val Coral = Color(0xFFFF8A80)
     val CoralContainer = Color(0xFF3D1514)
     val OnCoral = Color(0xFF3A0603)
     val OnCoralContainer = Color(0xFFFFD9D5)
 
-    // 浅色
+    // 浅色：放映厅午后的纸感
     val Paper = Color(0xFFF7F3EA)
     val PaperSurface = Color(0xFFFFFDF8)
-    val PaperCard = Color(0xFFF0EBE0)
-    val PaperHigh = Color(0xFFE7E0D3)
-    val OnPaper = Color(0xFF1A1C20)
-    val OnPaperMuted = Color(0xFF5A606A)
-    val OutlineLight = Color(0xFFD8D0C1)
+    val PaperCard = Color(0xFFF1ECE1)
+    val PaperHigh = Color(0xFFE6DFD2)
+    val OnPaper = Color(0xFF191B1F)
+    val OnPaperMuted = Color(0xFF565D68)
+    val OutlineLight = Color(0xFFD5CCBC)
     val HairlineLight = Color(0xFFE7E0D4)
-    val AmberDeep = Color(0xFF9A5B00)
+    val AmberDeep = Color(0xFF8F5400)
     val AmberDeepContainer = Color(0xFFFFE7C7)
     val OnAmberDeepContainer = Color(0xFF2E1A00)
-    val MintDeep = Color(0xFF0E6A60)
+    val MintDeep = Color(0xFF0B6359)
     val MintDeepContainer = Color(0xFFC8F4EC)
     val OnMintDeepContainer = Color(0xFF00201B)
     val CoralDeep = Color(0xFFB3261E)

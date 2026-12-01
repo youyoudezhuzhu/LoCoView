@@ -12,14 +12,18 @@ import com.jzh.locoview.core.model.SourceConfig
 import com.jzh.locoview.core.model.SourceInfo
 import com.jzh.locoview.core.model.UserId
 import com.jzh.locoview.core.model.UserProfile
+import com.jzh.locoview.core.model.VideoCodecPreference
 import com.jzh.locoview.media.source.ScreenSharePipeline
 import com.jzh.locoview.service.ScreenShareService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,6 +73,24 @@ class RoomController(
     private var browserServer: com.jzh.locoview.media.transport.web.BrowserStreamServer? = null
     private var browserPort: Int = 0
 
+    /**
+     * 用户是否希望在**下一次开始共享时**开启浏览器观看。
+     *
+     * 浏览器 MSE 只能放 H.264，而默认「自动」在 1080p 高码率下会选 H.265；
+     * 共享一旦开始就无法在 Android 14+ 复用授权改编码。所以这个开关要在
+     * 共享开始前就决定编码格式，并在开始共享时强制 H.264。
+     */
+    private var browserModeRequested = false
+
+    /** 动态画质调节器（只在共享期间运行）。 */
+    private val adaptive = com.jzh.locoview.media.encoder.AdaptiveQuality()
+    private var qualityJob: Job? = null
+    private var mediaPort: Int = 0
+    private var initialWidth = 0
+    private var initialHeight = 0
+    private var initialBitrate = 0
+    private var resolutionChangeUnavailable = false
+
     private val _browserMode = MutableStateFlow(BrowserModeState())
     /** 浏览器模式状态：是否开启、端口、观看人数、URL 提示。 */
     val browserMode: StateFlow<BrowserModeState> = _browserMode.asStateFlow()
@@ -80,6 +102,11 @@ class RoomController(
 
     private val _shareError = MutableStateFlow<String?>(null)
     val shareError: StateFlow<String?> = _shareError.asStateFlow()
+
+    /** 共享画面相关的非致命提示（目前用于 DRM 黑屏检测）。 */
+    private val _shareWarning = MutableStateFlow<String?>(null)
+    val shareWarning: StateFlow<String?> = _shareWarning.asStateFlow()
+    private var blackScreenJob: Job? = null
 
     val isHost: Boolean get() = session?.isHost == true
     val selfId: UserId get() = profile.id
@@ -191,10 +218,21 @@ class RoomController(
             },
         )
         sharePipeline = pipeline
+        // 浏览器观看（MSE）只支持 H.264：用户在开始共享前打开了开关时，
+        // 这里把编码固定为 H.264。共享开始后无法再改（Android 14+ 不能复用
+        // MediaProjection 授权），所以必须在进管线之前决定。
+        val wantsBrowser = enableBrowserMode || browserModeRequested
+        val effectiveConfig = if (wantsBrowser && config.codec != VideoCodecPreference.H264) {
+            config.copy(codec = VideoCodecPreference.H264)
+        } else {
+            config
+        }
         try {
-            val info = pipeline.start(resultCode, data, config)
+            val info = pipeline.start(resultCode, data, effectiveConfig)
             _shareInfo.value = info
             _shareError.value = null
+            _shareWarning.value = null
+            observeBlackScreen(pipeline)
 
             // 启动媒体枢纽：观看者凭票据向这里订阅
             val hub = com.jzh.locoview.media.transport.MediaHub(
@@ -231,17 +269,39 @@ class RoomController(
                     // 音画同步，复杂度高一个量级，留到后续版本（见 docs/KNOWN_ISSUES.md）
                 },
             )
-            // 浏览器模式：如果用户在开始共享时勾选了，就一起开
-            if (enableBrowserMode) startBrowserMode(info)
+            // 浏览器模式：如果用户在开始共享前勾选了，就一起开
+            if (wantsBrowser) startBrowserMode(info)
 
             // 通知房间：我开始共享了（上报**真实参数 + 枢纽端口**）
+            mediaPort = hubPort
+            initialWidth = info.width
+            initialHeight = info.height
+            initialBitrate = info.videoBitrateBps
+            resolutionChangeUnavailable = false
             notifyShareStarted(info, hubPort)
+            startAdaptiveQuality()
         } catch (t: Throwable) {
             L.w(TAG, "启动共享失败: ${t.message}", t)
             _shareError.value = t.message ?: "无法开始共享"
+            runCatching { pipeline.stop() }
             runCatching { mediaHub?.stop() }
             mediaHub = null
             sharePipeline = null
+        }
+    }
+
+    /**
+     * 黑屏检测只做提示：受 DRM 保护的内容被系统从采集结果中剔除，
+     * 我们既不能也不应绕过。检测器连续数秒看不到亮像素时才提示用户。
+     */
+    private fun observeBlackScreen(pipeline: ScreenSharePipeline) {
+        blackScreenJob?.cancel()
+        blackScreenJob = scope.launch {
+            pipeline.blackScreen.collect { black ->
+                _shareWarning.value = if (black) {
+                    "共享画面可能是黑屏。受版权保护的内容不会被系统录屏，这是 Android 的限制，无法绕过。"
+                } else null
+            }
         }
     }
 
@@ -279,7 +339,86 @@ class RoomController(
         }
     }
 
+    /**
+     * 每 2 秒采样一次每个观看者的发送/丢弃计数，交给 [AdaptiveQuality] 决策。
+     *
+     * 只基于**发送端自己的队列丢弃**，不假设网络状况；没有观看者时不做任何事。
+     */
+    private fun startAdaptiveQuality() {
+        qualityJob?.cancel()
+        adaptive.reset()
+        qualityJob = scope.launch {
+            while (isActive) {
+                delay(QUALITY_SAMPLE_INTERVAL_MS)
+                val viewers = browserServer?.connectedViewers() ?: 0
+                if (_browserMode.value.enabled && _browserMode.value.viewers != viewers) {
+                    _browserMode.value = _browserMode.value.copy(viewers = viewers)
+                }
+                runCatching { adaptQualityTick() }
+                    .onFailure { L.d(TAG, "动态画质采样失败: ${it.message}") }
+            }
+        }
+    }
+
+    private suspend fun adaptQualityTick() {
+        val pipeline = sharePipeline ?: return
+        val hub = mediaHub ?: return
+        val info = _shareInfo.value ?: return
+        if (initialWidth <= 0 || initialHeight <= 0) return
+        val stats = hub.stats()
+        if (stats.isEmpty()) return
+
+        // 分辨率降低后，码率上限也按像素数同比降低；否则 720P 会占着 1080P 的码率。
+        val pixelRatio = info.width.toDouble() * info.height /
+            (initialWidth.toDouble() * initialHeight)
+        val ceiling = (initialBitrate * pixelRatio).toInt()
+            .coerceIn(MIN_BITRATE_BPS, initialBitrate)
+        val settings = com.jzh.locoview.media.encoder.AdaptiveQuality.Settings(
+            width = info.width,
+            height = info.height,
+            fps = info.fps,
+            bitrateBps = info.videoBitrateBps,
+            maxBitrateBps = ceiling,
+        )
+        val samples = stats.associate {
+            it.id to com.jzh.locoview.media.encoder.AdaptiveQuality.Sample(it.sent, it.dropped)
+        }
+        when (val decision = adaptive.update(container.clock.millis(), settings, samples)) {
+            is com.jzh.locoview.media.encoder.AdaptiveQuality.Decision.Keep -> Unit
+            is com.jzh.locoview.media.encoder.AdaptiveQuality.Decision.Bitrate -> {
+                pipeline.setBitrate(decision.bitrateBps)
+                val updated = info.copy(videoBitrateBps = decision.bitrateBps)
+                _shareInfo.value = updated
+                notifyShareStarted(updated, mediaPort)
+                L.i(TAG, "动态码率 → ${decision.bitrateBps / 1000}kbps")
+            }
+            is com.jzh.locoview.media.encoder.AdaptiveQuality.Decision.Resolution -> {
+                if (resolutionChangeUnavailable) return
+                val s = decision.settings
+                val updated = pipeline.changeQuality(s.width, s.height, s.fps, s.bitrateBps)
+                if (updated == null) {
+                    // 设备不支持中途重建编码器时，后续不再尝试，避免每 5 秒抖动一次。
+                    resolutionChangeUnavailable = true
+                    L.w(TAG, "动态降分辨率不可用，保持当前分辨率")
+                    return
+                }
+                browserBridge?.updateVideoSize(updated.width, updated.height, updated.fps)
+                _shareInfo.value = updated
+                notifyShareStarted(updated, mediaPort)
+                L.i(TAG, "动态分辨率 → ${updated.width}x${updated.height}")
+            }
+        }
+    }
+
     fun stopSharing() {
+        qualityJob?.cancel()
+        qualityJob = null
+        adaptive.reset()
+        blackScreenJob?.cancel()
+        blackScreenJob = null
+        _shareWarning.value = null
+        mediaPort = 0
+        resolutionChangeUnavailable = false
         stopBrowserMode()
         runCatching { sharePipeline?.stop() }
         sharePipeline = null
@@ -309,12 +448,9 @@ class RoomController(
     private fun startBrowserMode(info: SourceInfo) {
         try {
             val srv = com.jzh.locoview.media.transport.web.BrowserStreamServer(
-                validateTicket = { token ->
-                    // 与 App 内的媒体票据同源；房主侧用 server 的校验，
-                    // 成员共享者侧用 client 的当前票据比对。
-                    session?.server?.validateMediaTicket(token) != null ||
-                        session?.client?.currentTicket()?.let { it == token } == true
-                },
+                // 与 App 内的媒体枢纽使用同一个房间级令牌；不能用 TicketRegistry，
+                // 那是"观看者向共享者订阅"的一次性票据，不是房间媒体令牌。
+                validateTicket = { token -> isValidBrowserTicket(token) },
                 roomInfo = { buildRoomInfoJson() },
                 onChatFromBrowser = { nick, text ->
                     // 浏览器观众发的消息进入房间聊天
@@ -336,10 +472,7 @@ class RoomController(
                 width = info.width,
                 height = info.height,
                 fps = info.fps,
-                validateTicket = { token ->
-                    session?.server?.validateMediaTicket(token) != null ||
-                        session?.client?.currentTicket()?.let { it == token } == true
-                },
+                validateTicket = { token -> isValidBrowserTicket(token) },
                 roomInfo = { buildRoomInfoJson() },
                 onChat = { nick, text -> sendChat("[$nick] $text") },
                 recentChat = { buildChatJson() },
@@ -347,19 +480,51 @@ class RoomController(
             )
 
             val ip = com.jzh.locoview.core.network.LanAddress.primaryHostAddress() ?: "127.0.0.1"
-            val ticket = session?.server?.let { "_" } ?: session?.client?.currentTicket() ?: ""
             _browserMode.value = BrowserModeState(
                 enabled = true,
                 port = port,
                 host = ip,
-                ticketHint = ticket,
-                viewers = 0,
+                ticketHint = _room.value?.mediaToken.orEmpty(),
+                viewers = srv.connectedViewers(),
             )
-            L.i(TAG, "浏览器模式已开启 http://$ip:$port")
+            L.i(TAG, "浏览器模式已开启 ${_browserMode.value.url}")
         } catch (t: Throwable) {
             L.w(TAG, "浏览器模式启动失败: ${t.message}", t)
             _browserMode.value = BrowserModeState(error = t.message ?: "浏览器模式启动失败")
         }
+    }
+
+    /**
+     * 邀请面板里的「浏览器观看」开关。
+     *
+     * 有两种时机：
+     * - **共享开始前**打开：记下选择，开始共享时强制 H.264 并自动开服务；
+     * - **共享中**打开：仅当当前编码是 H.264 才能立即开，否则给出可操作的
+     *   提示（H.265 无法在共享中途切换，Android 14+ 不能复用投屏授权）。
+     */
+    fun setBrowserModeEnabled(enabled: Boolean) {
+        if (!enabled) {
+            browserModeRequested = false
+            stopBrowserMode()
+            return
+        }
+        if (_browserMode.value.enabled && _browserMode.value.url.isNotEmpty()) return
+        val info = _shareInfo.value
+        if (info == null) {
+            browserModeRequested = true
+            val ip = com.jzh.locoview.core.network.LanAddress.primaryHostAddress() ?: "127.0.0.1"
+            _browserMode.value = BrowserModeState(enabled = true, host = ip, pending = true)
+            return
+        }
+        if (!info.videoMime.contains("avc", ignoreCase = true)) {
+            browserModeRequested = false
+            _browserMode.value = BrowserModeState(
+                error = "当前共享使用 H.265，浏览器无法播放。请先停止共享，重新打开这个开关，" +
+                    "再开始共享——那一次会自动改用 H.264。",
+            )
+            return
+        }
+        startBrowserMode(info)
     }
 
     /** 停止浏览器模式（共享结束时自动调用）。 */
@@ -369,7 +534,14 @@ class RoomController(
         runCatching { browserServer?.stop() }
         browserServer = null
         browserPort = 0
-        _browserMode.value = BrowserModeState()
+        // 如果用户已经选了"下次共享也开浏览器观看"，开关保持打开（等待中）。
+        val wasRequested = browserModeRequested
+        val ip = com.jzh.locoview.core.network.LanAddress.primaryHostAddress() ?: "127.0.0.1"
+        _browserMode.value = if (wasRequested) {
+            BrowserModeState(enabled = true, host = ip, pending = true)
+        } else {
+            BrowserModeState()
+        }
     }
 
     /** 浏览器模式状态快照（给 UI 用）。 */
@@ -380,9 +552,22 @@ class RoomController(
         val ticketHint: String = "",
         val viewers: Int = 0,
         val error: String? = null,
+        /** 已选择开启，但要等到下一次开始共享才真正生效。 */
+        val pending: Boolean = false,
     ) {
-        /** 给用户看的完整地址（浏览器里直接打开）。 */
-        val url: String get() = if (enabled && host.isNotEmpty()) "http://$host:$port" else ""
+        /** 给用户看的完整地址（浏览器里直接打开，必须带房间令牌）。 */
+        val url: String
+            get() = if (enabled && host.isNotEmpty() && ticketHint.isNotEmpty()) {
+                "http://${com.jzh.locoview.core.network.LanAddress.formatHostPort(host, port)}/?t=$ticketHint"
+            } else ""
+    }
+
+    /** 浏览器模式是否可用（媒体令牌存在且服务器已启动）。 */
+    fun browserTicket(): String = _room.value?.mediaToken.orEmpty()
+
+    private fun isValidBrowserTicket(token: String): Boolean {
+        val expected = _room.value?.mediaToken.orEmpty()
+        return token.isNotBlank() && expected.isNotBlank() && token == expected
     }
 
     private fun buildRoomInfoJson(): String {
@@ -454,6 +639,8 @@ class RoomController(
     }
 
     fun closeRoom() {
+        browserModeRequested = false
+        stopSharing()
         session?.server?.close("房主关闭了房间")
         session?.client?.closeRoom()
         container.endSession()
@@ -463,6 +650,7 @@ class RoomController(
     }
 
     fun leave() {
+        browserModeRequested = false
         stopSharing()
         stopBrowserMode()
         session?.client?.let { c -> scope.launch { c.leave() } }
@@ -498,5 +686,9 @@ class RoomController(
     fun clockSyncForViewer(): com.jzh.locoview.sync.clock.ClockSync =
         session?.client?.clockSync ?: com.jzh.locoview.sync.clock.ClockSync(container.clock)
 
-    private companion object { const val TAG = "RoomController" }
+    private companion object {
+        const val TAG = "RoomController"
+        const val QUALITY_SAMPLE_INTERVAL_MS = 2_000L
+        const val MIN_BITRATE_BPS = 1_500_000
+    }
 }

@@ -41,6 +41,19 @@ object RoomBeacon {
     const val TYPE_BYE: Byte = 3
 
     const val DISCOVERY_PORT = 47810
+
+    /**
+     * IPv6 发现端口。
+     *
+     * 单独端口而不是复用 [DISCOVERY_PORT]：多数 Android/Linux 实现里
+     * IPv4 0.0.0.0:port 与 IPv6 :::port 同时 bind 会冲突；分开端口最简单可靠，
+     * 也让 IPv4 广播与 IPv6 多播互不影响。
+     */
+    const val DISCOVERY_PORT_V6 = 47811
+
+    /** IPv6 链路本地"所有节点"多播地址。 */
+    const val IPV6_ALL_NODES = "ff02::1"
+
     const val HEADER_BYTES = 8
 
     /** 单包上限：避免 IP 分片，同时也限制恶意报文（需求 14）。 */

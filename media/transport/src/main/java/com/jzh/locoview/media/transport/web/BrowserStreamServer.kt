@@ -151,8 +151,13 @@ class BrowserStreamServer(
                 } catch (e: Throwable) {
                     L.d(TAG, "连接处理异常: ${e.message}")
                 } finally {
-                    if (!streamClients.any { it.socket === socket }) decrementIp(ip)
-                    runCatching { socket.close() }
+                    // 媒体流连接在 registerStreamClient 里交给 StreamClient 长期持有，
+                    // 这里不能关——否则浏览器刚连上就被关掉，live 流永远 0 字节。
+                    val streaming = streamClients.any { it.socket === socket }
+                    if (!streaming) {
+                        decrementIp(ip)
+                        runCatching { socket.close() }
+                    }
                 }
             }
         }
@@ -608,24 +613,43 @@ class BrowserStreamServer(
   }
 
   // ── 播放 ────────────────────────────────────────────
+  // 从 fMP4 初始化段里读 avcC，拼出真实的 codec 字符串。
+  // 写死 "avc1.42E01F"（Baseline 3.1）会在 1080p（Level 4.x）时
+  // 被 Chrome 的 MSE 拒绝或拒绝追加，表现为画面一直黑。
+  function codecString(buf){
+    var u = new Uint8Array(buf);
+    for (var i = 0; i + 8 < u.length; i++) {
+      if (u[i] === 0x61 && u[i+1] === 0x76 && u[i+2] === 0x63 && u[i+3] === 0x43) { // 'avcC'
+        var hex = function(n){ return ('0' + n.toString(16)).slice(-2); };
+        return 'avc1.' + hex(u[i+5]) + hex(u[i+6]) + hex(u[i+7]);
+      }
+    }
+    return 'avc1.42E01F';
+  }
+
   function startPlayback(){
     if (started) return;
     started = true;
-    ms = new MediaSource();
-    video.src = URL.createObjectURL(ms);
-    ms.addEventListener('sourceopen', function(){
-      try {
-        sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01F"');
-        sb.mode = 'segments';
-        sb.addEventListener('updateend', function(){
-          appending = false;
-          // 关键：只保留最后 ~2.5 秒，否则缓冲越积越多、延迟越来越大
-          trimBuffer();
+    fetchInitBuffer().then(function(init){
+      var codec = codecString(init);
+      ms = new MediaSource();
+      video.src = URL.createObjectURL(ms);
+      ms.addEventListener('sourceopen', function(){
+        try {
+          sb = ms.addSourceBuffer('video/mp4; codecs="' + codec + '"');
+          sb.mode = 'segments';
+          sb.addEventListener('updateend', function(){
+            appending = false;
+            // 关键：只保留最后 ~2.5 秒，否则缓冲越积越多、延迟越来越大
+            trimBuffer();
+            flush();
+          });
+          queue.push(new Uint8Array(init));
           flush();
-        });
-        fetchInit().then(fetchLive).catch(onFatal);
-      } catch(e){ onFatal(e); }
-    }, {once:true});
+          fetchLive();
+        } catch(e){ onFatal(e); }
+      }, {once:true});
+    }).catch(onFatal);
   }
 
   function trimBuffer(){
@@ -641,20 +665,11 @@ class BrowserStreamServer(
     }
   }
 
-  function fetchInit(){
+  function fetchInitBuffer(){
     return fetch('/stream/init.mp4?t=' + encodeURIComponent(TOKEN))
       .then(function(r){
         if (!r.ok) throw new Error('init ' + r.status);
         return r.arrayBuffer();
-      })
-      .then(function(buf){
-        return new Promise(function(res){
-          queue.push(new Uint8Array(buf));
-          flush();
-          var t = setInterval(function(){
-            if (!queue.length && !appending) { clearInterval(t); res(); }
-          }, 40);
-        });
       });
   }
 

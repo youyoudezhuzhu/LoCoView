@@ -9,10 +9,14 @@ import com.jzh.locoview.core.common.MonotonicClock
 import com.jzh.locoview.core.common.UserFacingException
 import com.jzh.locoview.media.capture.InternalAudioCapture
 import com.jzh.locoview.media.capture.ScreenCaptureController
+import com.jzh.locoview.media.encoder.BlackScreenHeuristic
 import com.jzh.locoview.media.encoder.ScreenVideoEncoder
 import com.jzh.locoview.core.model.SourceConfig
 import com.jzh.locoview.core.model.SourceInfo
 import com.jzh.locoview.media.encoder.VideoEncoderConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 屏幕共享完整管线：授权 → 采集 → 编码 → 音频 → 帧回调。
@@ -44,6 +48,19 @@ class ScreenSharePipeline(
     private var encoder: ScreenVideoEncoder? = null
     private var audio: InternalAudioCapture? = null
     private var audioThread: Thread? = null
+
+    /** 启动时的配置（动态调画质时作为基准，保证编码器/音频参数不变）。 */
+    @Volatile private var config: SourceConfig? = null
+
+    /**
+     * 黑屏启发式检测（DRM 内容通常被系统剔除成黑屏；只提示，不绕过）。
+     *
+     * Android 14 不允许同一个 MediaProjection 建第二个 VirtualDisplay
+     * （实测会直接让系统停止投屏），所以只能从编码输出的大小间接判断。
+     */
+    private var blackHeuristic: BlackScreenHeuristic? = null
+    private val _blackScreen = MutableStateFlow(false)
+    val blackScreen: StateFlow<Boolean> = _blackScreen.asStateFlow()
 
     /**
      * 帧出口。默认走构造参数；[bindSink] 可以在**运行中**把它重定向到
@@ -84,6 +101,8 @@ class ScreenSharePipeline(
     fun start(resultCode: Int, data: Intent, config: SourceConfig): SourceInfo {
         if (started) stop()
         val metrics = capture.screenMetrics()
+        blackHeuristic = BlackScreenHeuristic().apply { updateSize(metrics.width, metrics.height) }
+        _blackScreen.value = false
 
         // 1) 授权
         capture.startProjection(resultCode, data, object : ScreenCaptureController.Callback {
@@ -95,8 +114,9 @@ class ScreenSharePipeline(
         })
 
         // 2) 编码器
-        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> sinkVideo(data, ts, key, cfg) }
+        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
         val negotiated = enc.start(config, metrics.width, metrics.height)
+        blackHeuristic?.updateSize(negotiated.width, negotiated.height)
         encoder = enc
         val surface: Surface = enc.surface
             ?: throw UserFacingException("编码器初始化失败")
@@ -114,6 +134,7 @@ class ScreenSharePipeline(
         audioEnabled = config.captureAudio && tryStartAudio()
 
         started = true
+        this.config = config
         return SourceInfo(
             width = negotiated.width,
             height = negotiated.height,
@@ -167,6 +188,17 @@ class ScreenSharePipeline(
     private fun projectionForAudio(): android.media.projection.MediaProjection =
         capture.requireProjection()
 
+    /** 所有编码帧的统一出口：先做黑屏启发式统计，再交给真正的消费者。 */
+    private fun emitVideo(data: ByteArray, captureNanos: Long, keyFrame: Boolean, config: Boolean) {
+        if (!config) {
+            blackHeuristic?.onFrame(data.size, keyFrame, clock.millis())?.let { black ->
+                _blackScreen.value = black
+                L.i(TAG, if (black) "疑似黑屏（编码帧持续过小）" else "画面恢复正常")
+            }
+        }
+        sinkVideo(data, captureNanos, keyFrame, config)
+    }
+
     /** 请求关键帧（新观看者加入）。 */
     fun requestKeyFrame() {
         encoder?.requestKeyFrame()
@@ -175,6 +207,96 @@ class ScreenSharePipeline(
     /** 动态调码率（弱网降码率）。 */
     fun setBitrate(bps: Int) {
         encoder?.setBitrate(bps)
+        config = config?.copy(videoBitrateBps = bps)
+    }
+
+    /**
+     * 动态切换分辨率/帧率/码率。
+     *
+     * 与 [reconfigure] 的区别：**不重新申请授权**。MediaProjection 与音频采集
+     * 都保留，只重建编码器和 VirtualDisplay（一个 projection 同一时刻只能有一个显示，
+     * 所以必须先释放旧的）。
+     *
+     * @return 实际生效的参数；失败时已尽量回退到原参数并返回 null。
+     *         如果连回退都失败，会停止管线并回调 [onStopped]。
+     */
+    fun changeQuality(width: Int, height: Int, fps: Int, bitrateBps: Int): SourceInfo? {
+        if (!started) return null
+        val base = config ?: return null
+        val metrics = capture.screenMetrics()
+        val target = base.copy(
+            targetWidth = width,
+            targetHeight = height,
+            targetFps = fps,
+            videoBitrateBps = bitrateBps,
+        )
+
+        runCatching { capture.releaseDisplay() }
+        val old = encoder
+        encoder = null
+        runCatching { old?.stop() }
+
+        val result = runCatching {
+            val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+            val negotiated = enc.start(target, metrics.width, metrics.height)
+            val surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
+            blackHeuristic?.updateSize(negotiated.width, negotiated.height)
+            encoder = enc
+            config = target
+            capture.bindSurface(surface)
+            capture.createVirtualDisplay(
+                surface = surface,
+                width = negotiated.width,
+                height = negotiated.height,
+                densityDpi = metrics.densityDpi,
+            )
+            enc to negotiated
+        }
+
+        result.onFailure { t ->
+            L.w(TAG, "切换画质失败: ${t.message}", t)
+        }
+        result.getOrNull()?.let { (_, n) ->
+            L.i(TAG, "画质已切换 ${n.width}x${n.height}@${n.fps} ${n.bitrate / 1000}kbps")
+            return SourceInfo(
+                width = n.width,
+                height = n.height,
+                fps = n.fps,
+                videoMime = n.mime,
+                videoBitrateBps = n.bitrate,
+                audioEnabled = audioEnabled,
+                audioSampleRate = if (audioEnabled) target.audioSampleRate else 0,
+                audioChannels = if (audioEnabled) target.audioChannels else 0,
+                audioBytesPerSample = if (audioEnabled) 2 else 0,
+                encoderName = n.encoderName,
+            )
+        }
+
+        if (!rollback(base, metrics)) {
+            L.w(TAG, "画质切换与回退都失败，停止共享")
+            stop()
+            onStopped("画质切换失败，屏幕共享已停止")
+        }
+        return null
+    }
+
+    /** 恢复原配置；成功返回 true。 */
+    private fun rollback(base: SourceConfig, metrics: ScreenCaptureController.ScreenMetrics): Boolean {
+        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+        return runCatching {
+            val n = enc.start(base, metrics.width, metrics.height)
+            val surface = enc.surface ?: error("编码器初始化失败")
+            encoder = enc
+            config = base
+            capture.bindSurface(surface)
+            capture.createVirtualDisplay(surface, n.width, n.height, metrics.densityDpi)
+            L.i(TAG, "已回退到 ${n.width}x${n.height}")
+            true
+        }.getOrElse { t ->
+            L.w(TAG, "回退失败: ${t.message}", t)
+            runCatching { enc.stop() }
+            false
+        }
     }
 
     /** 切换画质：需要重建编码器与 VirtualDisplay（因为分辨率变了）。 */
@@ -189,7 +311,10 @@ class ScreenSharePipeline(
             return
         }
         started = false
+        config = null
         // 顺序：先停音频（它还依赖 projection），再释放显示，最后编码器
+        blackHeuristic = null
+        _blackScreen.value = false
         runCatching { audio?.stop() }
         audioThread?.interrupt()
         audioThread = null
@@ -201,11 +326,13 @@ class ScreenSharePipeline(
     }
 
     private fun releaseAll() {
+        blackHeuristic = null
         runCatching { capture.release() }
         runCatching { encoder?.stop() }
         encoder = null
         runCatching { audio?.stop() }
         audio = null
+        _blackScreen.value = false
     }
 
     fun stats(): PipelineStats = PipelineStats(

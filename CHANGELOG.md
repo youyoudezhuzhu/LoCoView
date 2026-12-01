@@ -15,6 +15,19 @@
 - 诊断页显示真实指标并标注「实测 / 估算 / 目标」，支持生成报告、复制与系统分享导出。
 - 新增二维码邀请生成与 CameraX + ZXing 扫描（只接受 `locoview://`，密码不入码）。
 - 添加 `docs/images/` 界面截图。
+- **UI 二次打磨**：深色底更接近 OLED 黑、卡片顶部高光、按钮/卡片按压微缩放、
+  眉题与数字胶囊、首页暖光、启动画面改为暗色（Android 12+）。
+
+### 新增
+- **mDNS 发现**：发布 `_locoview._tcp`，TXT 按 220 字符分片携带 Base64 房间摘要；
+  扫描端解析后覆盖 host/port，广播被屏蔽时仍可发现。
+- **IPv6 链路本地发现**：向 `ff02::1` 多播（端口 47811）并加入该组，与 IPv4 广播并行。
+- **动态画质**：按观看端 `sent/dropped` 自适应降码率与分辨率，重建编码器与
+  VirtualDisplay 但保留投屏授权与音频；失败自动回退。
+- **DRM 黑屏提示**：依据编码帧大小的启发式检测，只提示、不绕过内容保护。
+- **浏览器观看（实验性）**：邀请页开关 + 带令牌地址；fMP4 + MSE，
+  从 init 段读取真实 `avcC` 生成 codec 字符串；模拟器 Chrome 与
+  真机 + PC Edge（真实 Wi-Fi）均已验证出画面。
 
 ### 修复
 - 房主无法批准或发起共享；共享者地址与媒体端口改为由共享者上报。
@@ -26,9 +39,21 @@
 - 诊断报告导出报 `Permission Denial`：分享 Intent 增加 `ClipData` URI 授权，已在模拟器验证。
 - 房间广播与发现列表的过期状态、房主关闭房间后的页面残留。
 - 各页面状态栏内容重叠；房间页共享参数遮挡幕布插画。
+- IPv4 发现绑定端口被 `DatagramSocket` 自身的 `port` 遮蔽成 -1，导致扫描器实际不可用。
+- DRM 检测曾尝试第二个 VirtualDisplay，Android 14 会直接停止投屏；改为编码帧启发式。
+- 浏览器流被 `acceptLoop` 的 `finally` 立即关闭，始终 0 字节；只关闭未登记连接。
+- 浏览器播放黑屏：codec 字符串硬编码为 `avc1.42E01F`，实际为 `avc1.42C02A`。
+- 共享已是 H.265 时打开浏览器模式，`init.mp4` 返回 503：共享前请求浏览器模式会自动
+  改用 H.264；共享中打开则明确提示需停止后重新开始，不再静默失败。
+- 加入房间后成员列表只剩自己、日志报「帧过大: 1635017074」：加入阶段与读循环
+  各自 `buffered()` 导致读前缓冲丢失，改为共用同一个 `BufferedInputStream`。
+- 点「观看」必定失败：`MediaSubscriber.subscribe()` 在主线程做 UDP 收发，
+  抛 `NetworkOnMainThreadException`；`MediaSession.start()` 改到 `Dispatchers.IO`，
+  并在 Surface 已就绪时补一次解码器初始化。
 
 ### 测试
-- 新增 `LanAddressTest`（5 项）与 `QrPayloadTest`（6 项），当前共 **75 项 JVM 单测**。
+- 新增 `LanAddressTest`（5 项）、`QrPayloadTest`（6 项）、`AdaptiveQualityTest`（8 项）、
+  `BlackScreenHeuristicTest`（5 项）、`BrowserStreamServerTest`（2 项），共 **90 项 JVM 单测**。
 - 删除随旧 `feature/*` 模块移除的 UI 测试；新增测试不依赖 Android runtime。
 
 ### 工程
@@ -36,10 +61,25 @@
 - 增加 CameraX、ZXing、FileProvider 与相机权限。
 - debug 构建包含 `PlayerPreviewActivity`，用于无第二台设备时检查观看页布局。
 
+### 真机验证（2026-12-01）
+- 在 OnePlus GM1911（Android 16 / API 36）上完成：安装启动、浅色主题各页面、
+  权限与 MediaProjection 授权、前台 `ScreenShareService`、真实屏幕采集、
+  H.265 1920×1080@60 与 H.264 1920×1080@44 编码。
+- 浏览器观看在真机 + 真实 Wi-Fi + PC Edge 上跑通：init 649B 含 `avcC`，
+  live 6 秒约 2.53MB，`<video>` `readyState=4`、1920×1080、播放时间前进；错误令牌 403。
+- 模拟器与真机互相加入房间，成员列表一致（2/8），聊天与共享状态可同步。
+- 首台接入的 Samsung SM-G9500（Android 9 / API 28）低于 minSdk 29，
+  `INSTALL_FAILED_OLDER_SDK`；未下调 minSdk，换机后完成上述验证。
+
 ### 仍未验证
-- 双机端到端播放、接收端解码/音频输出、音画同步与观众间同步。
-- 扫码加入（模拟器无相机）、mDNS、IPv6 发现、浏览器观看入口。
-- 所有真机性能指标；本轮没有云端 CI 结果。
+- 第二台 **Android** 设备上的端到端播放：接收端解码、音频输出、音画同步、
+  观众间同步仍未跑通。真机 ↔ 模拟器受 Windows 模拟器 NAT 限制，媒体订阅超时
+  （见 `docs/KNOWN_ISSUES.md` K-MEDIA-13），不据此声称通过。
+- 扫码加入（模拟器无相机，真机未走到扫码）；mDNS / IPv6 发现只在
+  模拟器 ↔ 真机之间成功发现过一次，稳定性未测。
+- 动态画质只验证了决策单测，未触发真实升降档。
+- 浏览器观看无音频；延迟、长时间稳定性与兼容矩阵未测。
+- 端到端性能指标（真机只测到编码侧）；本轮没有云端 CI 结果。
 
 ## [0.1.0-alpha.1] - 2026-11-29
 

@@ -12,32 +12,37 @@
 | 语义色 | 琥珀 = 操作/连接；薄荷 = 同步已校准；珊瑚 = 正在共享/危险 | `primary` / `secondary` / `error` |
 | 字体 | 品牌与大标题用系统衬线（Noto Serif），正文用系统无衬线 | `ui/theme/Type.kt` |
 | 不内嵌字体 | 避免 APK 增加 5–10MB | 只使用系统 `FontFamily.Serif/SansSerif` |
-| 圆角 | 卡片 20–28dp，按钮胶囊形，图标按钮圆形 | `LcShapes` |
-| 动效 | 只用于页面切换与状态变化，180–240ms | `Crossfade`、`AnimatedVisibility` |
-| 背景 | 首页用极轻的径向暖光，不铺大面积渐变 | `HomeScreen` 的 `ProjectorArtwork` |
-| 禁止 | 伪玻璃、无意义装饰卡片、堆叠分割线、彩色渐变标题 | — |
+| 圆角 | 卡片 24–30dp，按钮胶囊形，图标按钮圆形 | `LcShapes` |
+| 动效 | 页面切换 180–240ms；按钮/卡片按下 `0.975` 微缩放 | `Crossfade`、`pressScale` |
+| 背景 | 首页顶部一抹径向暖光 + 幕布插画；卡片顶部 4% 高光；不铺大面积渐变 | `HomeScreen`、`LcCard` |
+| 排版层次 | 页面标题用 `Eyebrow` 小字眉题（琥珀、1.6sp 字距）引导；数字用 `CountBadge` 胶囊 | `Common.kt` |
+| 禁止 | 伪玻璃、无意义装饰卡片、堆叠分割线、彩色渐变标题、emoji 当功能图标 | — |
 
 ### 1.1 深色（默认）
 
 | Token | 值 | 用途 |
 |---|---|---|
-| `Ink` | `#0C0E12` | 背景 |
-| `InkRaised` / `InkCard` | `#15181E` / `#1B1F27` | 卡片与弹层 |
-| `OnInk` / `OnInkMuted` | `#F3F0E9` / `#A8AFBA` | 主文字 / 次文字 |
+| `Ink` | `#0B0D11` | 背景（接近 OLED 黑，低白光发射） |
+| `InkRaised` / `InkCard` | `#12161D` / `#171C24` | 卡片与弹层 |
+| `InkHigh` / `InkHighest` | `#1F2530` / `#2A313D` | 次级面、输入框 |
+| `OnInk` / `OnInkMuted` / `OnInkFaint` | `#F4F1EA` / `#AAB2BE` / `#828B98` | 主 / 次 / 弱文字 |
 | `Amber` / `OnAmber` | `#FFB45C` / `#2B1802` | 主操作 |
+| `AmberGlow` | `#FFC57E` | 插画与高光 |
 | `Mint` | `#79D7C6` | 同步已校准、在线 |
-| `Coral` | `#FF7D73` | 共享中、危险操作 |
+| `Coral` | `#FF8A80` | 共享中、危险操作 |
 
 ### 1.2 浅色
 
 | Token | 值 |
 |---|---|
 | `Paper` / `PaperSurface` | `#F7F3EA` / `#FFFDF8` |
-| `PaperCard` | `#F0EBE0` |
-| `OnPaper` / `OnPaperMuted` | `#1A1C20` / `#5A606A` |
-| `AmberDeep` | `#9A5B00` |
-| `MintDeep` | `#0E6A60` |
+| `PaperCard` / `PaperHigh` | `#F1ECE1` / `#E6DFD2` |
+| `OnPaper` / `OnPaperMuted` | `#191B1F` / `#565D68` |
+| `AmberDeep` | `#8F5400` |
+| `MintDeep` | `#0B6359` |
 | `CoralDeep` | `#B3261E` |
+
+深色 `OnInkMuted` 在卡片面上对比度约 7.6:1，浅色 `OnPaperMuted` 约 5.6:1，均高于 4.5:1。
 
 主题设置有三档：跟随系统 / 浅色 / 深色。不启用动态取色——观影界面需要稳定的暗场氛围。
 
@@ -54,15 +59,15 @@
 | 设置 | 资料、同步模式、画质、编码、共享声音、留言模式、弹幕样式、主题、局域网、诊断、版本 | `SettingsScreen.kt` |
 | 诊断 | 会话上下文、接收端指标（带"实测/估算/目标"标签）、原始报告、导出/复制 | `DiagnosticsScreen.kt` |
 | 扫码 | CameraX 预览、取景框、手电筒、只接受 `locoview://` | `QrScannerScreen.kt` |
-| 邀请 | 二维码（黑码白底）、房间地址、复制、系统分享、密码提示 | `InviteSheet.kt` |
+| 邀请 | 二维码（黑码白底）、房间地址、复制、系统分享、密码提示、浏览器观看开关（实验性，仅共享时可用） | `InviteSheet.kt` |
 
 ## 3. 首页
 
 ![首页](images/home.png)
 
-- 顶部：`LoCoView` 衬线字标 + "不同屏幕，同一幕" + 右侧资料胶囊与设置。
-- 网络状态条：薄荷点 + "正在寻找同 Wi-Fi 的房间"；扫描不可用时变琥珀并提示用二维码或地址加入。
-- 幕布插画：投影机 + 光束 + 幕布，纯 Canvas 绘制，不依赖图片资源。
+- 顶部：`LoCoView` 衬线字标 + "不同屏幕，同一幕" + 右侧资料胶囊与设置；页面顶部有一抹琥珀径向暖光。
+- 网络状态条：薄荷点 + "正在发现同一 Wi-Fi 下的放映室"，右侧显示当前通道 `UDP · mDNS · IPv6`；扫描不可用时提示用二维码或地址加入。
+- 幕布插画：投影机 + 光束 + 幕布 + 两行字幕，纯 Canvas 绘制，不依赖图片资源；标题上方有 `局域网同屏放映` 眉题。
 - 主操作：「开一场」实心琥珀；「加入房间」描边胶囊。
 - 快捷入口：扫码加入 / 输入地址。
 - 附近房间：显示房主头像、房间名、人数、锁、共享状态与画质；空状态给出三种引导。
@@ -116,8 +121,10 @@
 | 长屏 | LazyColumn 内容居中限宽，卡片随宽度伸缩 |
 | 平板 | 未做专门双栏布局（见 KNOWN_ISSUES） |
 | 字体缩放 | 文本全部使用 sp；卡片高度由内容决定 |
-| 图标按钮 | 均有 `contentDescription`，触控目标 ≥ 40dp（主要操作为 48dp） |
-| 对比度 | 深色正文 `#F3F0E9` on `#0C0E12`，浅色正文 `#1A1C20` on `#F7F3EA` |
+| 图标按钮 | 均有 `contentDescription`；`CircleIconButton` 通过 `minimumInteractiveComponentSize()` 保证 ≥48dp 触控区域（视觉尺寸可小于 48dp） |
+| 主按钮 | 最小高度 52dp；次按钮 48dp |
+| 对比度 | 深色正文 `#F4F1EA` on `#0B0D11`；浅色正文 `#191B1F` on `#F7F3EA` |
+| 加载反馈 | 扫描有转圈与文字；观看页首帧前有琥珀加载环；观看页在 12 秒后明确提示"还没收到画面" |
 | 减少动效 | 未读取系统"减少动画"设置（待补） |
 
 ## 8. 尚未完成（诚实说明）

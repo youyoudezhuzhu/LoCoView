@@ -383,6 +383,10 @@ class RoomServer(
     private fun handleShareStart(session: Session, payload: JsonObject) {
         val uid = session.userId ?: return
         if (_state.value.sharerId != uid) { sendError(session, WireError.NOT_SHARER); return }
+        // 动态调画质会重复上报 share_start；同一个人继续共享时保留原始开始时间，
+        // 否则观看者 UI 上的"已观看时长"每次都会被重置。
+        val previous = _state.value.summary.sharing
+        val startedAt = if (previous.active && previous.sharerId == uid) previous.startedAtMs else clock.millis()
         val sharing = SharingState(
             active = true,
             sharerId = uid,
@@ -396,7 +400,7 @@ class RoomServer(
             audioSampleRate = (payload["sampleRate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             audioChannels = (payload["channels"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             sharerAddress = (payload["sharerAddress"] as? JsonPrimitive)?.content.orEmpty(),
-            startedAtMs = clock.millis(),
+            startedAtMs = startedAt,
             mediaPort = (payload["mediaPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
         )
         updateState { it.copy(summary = it.summary.copy(sharing = sharing)) }
@@ -598,6 +602,8 @@ class RoomServer(
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
         sharerAddress: String = "",
     ) {
+        val previous = _state.value.summary.sharing
+        val startedAt = if (previous.active && previous.sharerId == profile.id) previous.startedAtMs else clock.millis()
         updateState { st ->
             st.copy(
                 sharerId = profile.id,
@@ -618,7 +624,7 @@ class RoomServer(
                         audioSampleRate = sampleRate,
                         audioChannels = channels,
                         sharerAddress = sharerAddress,
-                        startedAtMs = clock.millis(),
+                        startedAtMs = startedAt,
                         mediaPort = mediaPort,
                     )
                 ),

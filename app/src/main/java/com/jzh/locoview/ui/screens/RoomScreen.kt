@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -71,6 +74,7 @@ import com.jzh.locoview.core.model.RoomRole
 import com.jzh.locoview.ui.RoomUiState
 import com.jzh.locoview.ui.components.Avatar
 import com.jzh.locoview.ui.components.CircleIconButton
+import com.jzh.locoview.ui.components.CountBadge
 import com.jzh.locoview.ui.components.LcCard
 import com.jzh.locoview.ui.components.LcDivider
 import com.jzh.locoview.ui.components.LiveBadge
@@ -153,6 +157,30 @@ fun RoomScreen(
             }
         }
 
+        if (!state.shareWarning.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(top = 1.dp).size(17.dp),
+                )
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    state.shareWarning,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
@@ -217,7 +245,7 @@ fun RoomScreen(
                 ) {
                     Text(
                         "影厅留言",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f),
                     )
@@ -314,7 +342,7 @@ private fun RoomTopBar(
         Column(Modifier.weight(1f)) {
             Text(
                 text = roomName,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -643,18 +671,14 @@ private fun MembersSection(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "在座",
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                "${members.size} 人",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            CountBadge("${members.size} 人")
         }
         Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(members, key = { it.userId.value }) { member ->
                 MemberSeat(
                     member = member,
@@ -675,7 +699,11 @@ private fun MemberSeat(
     onClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.width(58.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        modifier = Modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Avatar(
@@ -801,11 +829,20 @@ private fun ChatMessageRow(message: ChatMessage, isSelf: Boolean) {
 private fun ChatComposer(onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var showReactions by remember { mutableStateOf(false) }
+    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .drawBehind {
+                drawLine(
+                    color = hairline,
+                    start = Offset(0f, 0.5.dp.toPx()),
+                    end = Offset(size.width, 0.5.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         if (showReactions) {
@@ -813,15 +850,16 @@ private fun ChatComposer(onSend: (String) -> Unit) {
                 items(ChatMessage.QUICK_REACTIONS) { emoji ->
                     Box(
                         modifier = Modifier
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable {
                                 onSend(emoji)
                                 showReactions = false
-                            }
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(emoji, fontSize = 18.sp)
+                        Text(emoji, fontSize = 19.sp)
                     }
                 }
             }
@@ -861,7 +899,7 @@ private fun ChatComposer(onSend: (String) -> Unit) {
             )
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(sendBg)
                     .clickable(enabled = canSend) {

@@ -169,6 +169,9 @@ class MediaSession(
                 diagnostics.record(DiagnosticsCollector.Names.LOSS_PCT, st.lossRate * 100)
             }
         }
+        // 订阅是异步启动的：Surface 可能先于 start() 就绪，那时尺寸未知会被跳过，
+        // 这里补一次初始化，避免画面一直黑屏。
+        if (VideoDecoder.SurfaceProvider.current() != null) initDecoder()
         L.i(TAG, "媒体接收已启动 :$port mime=$videoMime ${videoWidth}x$videoHeight audio=${audioSampleRate}Hz")
     }
 

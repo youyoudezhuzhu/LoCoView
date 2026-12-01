@@ -37,6 +37,7 @@ class MediaSubscriber(
         }
         socket = sock
         val target = InetAddress.getByName(host)
+        L.i(TAG, "订阅 → ${target.hostAddress}:$port（本地 ${sock.localPort}）")
         val packet = MediaHub.buildSubscribe(userId, ticket)
         val buf = ByteArray(64)
         repeat(attempts) { i ->

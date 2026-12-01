@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.jzh.locoview.ui.components.Eyebrow
 import com.jzh.locoview.ui.components.PrimaryAction
 import com.jzh.locoview.ui.components.SecondaryAction
 
@@ -71,6 +72,8 @@ fun JoinSheet(
                 .padding(horizontal = 22.dp)
                 .padding(bottom = 30.dp),
         ) {
+            Eyebrow("手动入场")
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = "加入放映室",
                 style = MaterialTheme.typography.headlineSmall,

@@ -99,6 +99,25 @@ class BrowserModeBridge(
     var keyFrameCallback: (() -> Unit)? = null
 
     /**
+     * 动态降分辨率后同步新的画面尺寸。
+     *
+     * 编码器重启会先发新的 SPS/PPS，[updateCodecConfig] 据此重建初始化段；
+     * 这里只是保证重建时用的是新尺寸而不是启动时的旧尺寸。
+     * 已经连上的浏览器收到带新 SPS 的媒体段后通常能继续播，
+     * 少数浏览器 MSE 实现会报错——刷新页面即可，不会影响 App 内观看者。
+     */
+    fun updateVideoSize(width: Int, height: Int, fps: Int) {
+        if (width <= 0 || height <= 0) return
+        videoWidth = width
+        videoHeight = height
+        if (fps in 1..240) this.fps = fps
+        // 强制下一次配置帧重建 muxer：SPS 内容可能相同（只改变尺寸时不会），
+        // 但尺寸变了必须用新尺寸。
+        muxer = null
+        pendingFrames.clear()
+    }
+
+    /**
      * 收到一帧编码数据（Annex-B）。
      *
      * @param isConfig 该帧是 SPS/PPS（编码器 BUFFER_FLAG_CODEC_CONFIG）
@@ -154,7 +173,18 @@ class BrowserModeBridge(
         val nals = splitAnnexB(config)
         val newSps = nals.firstOrNull { it.isNotEmpty() && (it[0].toInt() and 0x1F) == 7 } // SPS
         val newPps = nals.firstOrNull { it.isNotEmpty() && (it[0].toInt() and 0x1F) == 8 } // PPS
-        if (newSps == null || newPps == null) return
+        if (newSps == null || newPps == null) {
+            // H.265 的 NAL 头是 (type shl 1)：VPS=32 / SPS=33 / PPS=34。
+            // MSE 基本不支持 H.265，早一点把原因说清楚，别让浏览器一直转圈。
+            val looksHevc = nals.any {
+                it.isNotEmpty() && ((it[0].toInt() and 0x7E) ushr 1) in 32..34
+            }
+            if (looksHevc && !unsupportedCodecWarned) {
+                unsupportedCodecWarned = true
+                L.w(TAG, "浏览器模式收到 H.265 配置帧：MSE 无法播放，需改用 H.264")
+            }
+            return
+        }
 
         val spsChanged = sps?.contentEquals(newSps) != true
         val ppsChanged = pps?.contentEquals(newPps) != true

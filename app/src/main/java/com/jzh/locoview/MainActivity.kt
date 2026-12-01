@@ -453,6 +453,10 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
             } else null,
             hasPassword = summary?.hasPassword == true,
             onDismiss = { showInvite = false },
+            browser = ui.browser,
+            // 共享开始前也允许打开：它会决定开始共享时使用 H.264 并自动开服务。
+            canEnableBrowser = true,
+            onSetBrowser = viewModel::setBrowserMode,
         )
     }
 
