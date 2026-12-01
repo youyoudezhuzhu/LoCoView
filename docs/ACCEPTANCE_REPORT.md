@@ -11,9 +11,9 @@
 > 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
 > 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
 >
-> **alpha.4 变更摘要见 §18**；§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
+> **alpha.5 变更摘要见 §19**；§18 为 alpha.4，§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
 
-- 版本：`0.1.0-alpha.4`（§1–§16 记录的是 alpha.2 构建）
+- 版本：`0.1.0-alpha.5`（§1–§16 记录的是 alpha.2 构建）
 - 日期：2026-12-01
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
@@ -446,7 +446,7 @@ InputSurface，断言 6 秒内至少 20 帧视频、10 块音频并包含配置�
 Linux 用前者，Windows 用后者，Android 浏览器两者都不解析、只能用 IP。
 详见 `docs/BROWSER_MODE.md` §2 与本文 §18。
 
-## 18. 局域网域名简化与 LLMNR（未发布，2026-12-01）
+## 18. 局域网域名简化与 LLMNR（alpha.4，2026-12-01）
 
 ### 18.1 改动
 
@@ -478,7 +478,7 @@ Linux 用前者，Windows 用后者，Android 浏览器两者都不解析、只�
 - Windows Edge 实际用 `http://locoview:45763/` 打开门户的端到端流程；
 - 两台手机同时开门户时的撞名行为（mDNS 会退化；LLMNR 无协商，取先应答者）。
 
-## 19. 测试图样共享（诊断，未发布）
+## 19. 测试图样共享（alpha.5，诊断）
 
 ### 19.1 它做什么
 
@@ -505,7 +505,15 @@ InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴�
 - 测试期间模拟器被另一个项目的前台任务反复抢占（`monkey` 启动了别的 App），
   因此**没有**完成浏览器 MSE 播放测试图样的验证。
 
-### 19.3 未验证
+### 19.3 构建与发布（alpha.5）
+
+| 项 | 结果 |
+|---|---|
+| release 产物 | `app-release.apk`，**7,273,243 字节**，`versionCode=5` / `versionName=0.1.0-alpha.5` |
+| SHA-256 | `9385240d968fb349bae41bd7c90c0b26d2bb774095c46d33a078843824cc5046` |
+| 签名 | 与 alpha.4 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
+
+### 19.4 未验证
 
 - 浏览器门户播放测试图样（单条 SourceBuffer、帧号是否连续）；
 - 第二台 Android 设备接收测试图样；
