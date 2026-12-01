@@ -7,7 +7,7 @@
 局域网多人同步观影 · 无需服务器 · 无需账号 · 无需公网
 
 [![Build](https://github.com/youyoudezhuzhu/LoCoView/actions/workflows/build.yml/badge.svg)](https://github.com/youyoudezhuzhu/LoCoView/actions)
-[![Release](https://img.shields.io/badge/version-0.1.0--alpha.6-orange)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/version-0.1.0--alpha.7-orange)](CHANGELOG.md)
 [![minSdk](https://img.shields.io/badge/minSdk-29%20(Android%2010)-3DDC84)](https://developer.android.com/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -26,7 +26,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 
 ## 当前状态
 
-> **v0.1.0-alpha.6 · 可运行原型**
+> **v0.1.0-alpha.7 · 可运行原型**
 
 代码、界面和媒体链路已经整合为一个可安装的 APK。当前验证程度：
 

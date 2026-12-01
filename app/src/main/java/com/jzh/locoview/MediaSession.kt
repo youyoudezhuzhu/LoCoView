@@ -158,6 +158,9 @@ class MediaSession(
                 override fun onVideoStreamBroken() {
                     // 参考链断了：必须停解，继续喂 P 帧只会让花屏/拖影越过下一个 IDR。
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
+                    // 与"3 秒没关键帧"的超时请求分开计数：报告里两者比例能区分
+                    // 「丢包打断参考链」和「关键帧迟迟不到」。
+                    diagnostics.inc(DiagnosticsCollector.Names.STREAM_BROKEN)
                     waitingForKeyFrame = true
                     pendingResync = false
                     lastSubmittedPtsNanos = 0
@@ -199,6 +202,8 @@ class MediaSession(
             var lastSchedDropped = 0L
             var lastResyncs = 0L
             var lastIncomplete = 0L
+            var lastUnderruns = 0L
+            var lastAudioDropped = 0L
             while (isActive) {
                 delay(1_000)
                 val st = runCatching { recv.stats() }.getOrNull() ?: continue
@@ -215,6 +220,21 @@ class MediaSession(
                 val bufMs = audio?.bufferDepthMs() ?: 0.0
                 metrics.audioBufferMs = bufMs
                 diagnostics.record(DiagnosticsCollector.Names.AUDIO_BUFFER_MS, bufMs)
+                // 爆音只有两种来源：AudioTrack 欠载、或我们自己的队列溢出丢块。
+                // 分别计数，报告里能直接看出是哪一种。
+                audio?.stats()?.let { a ->
+                    if (a.underruns > lastUnderruns) {
+                        diagnostics.inc(DiagnosticsCollector.Names.UNDERRUNS, a.underruns - lastUnderruns)
+                    }
+                    if (a.droppedFrames > lastAudioDropped) {
+                        diagnostics.inc(
+                            DiagnosticsCollector.Names.AUDIO_DROPPED,
+                            a.droppedFrames - lastAudioDropped,
+                        )
+                    }
+                    lastUnderruns = a.underruns
+                    lastAudioDropped = a.droppedFrames
+                }
                 diagnostics.record(DiagnosticsCollector.Names.E2E_LATENCY_MS, lastE2eMs)
                 diagnostics.record(
                     DiagnosticsCollector.Names.SCHED_DROP_FPS,

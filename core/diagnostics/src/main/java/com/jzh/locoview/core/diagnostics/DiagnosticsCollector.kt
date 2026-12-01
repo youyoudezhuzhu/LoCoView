@@ -181,6 +181,8 @@ class DiagnosticsCollector(
         const val DROPPED_FRAMES = "count.droppedFrames"
         const val RESYNCS = "count.resyncs"
         const val UNDERRUNS = "count.underruns"
+        const val AUDIO_DROPPED = "count.audioDropped"
+        const val STREAM_BROKEN = "count.streamBroken"
         const val RECV_INCOMPLETE = "count.recvIncomplete"
         const val SEND_DROPPED = "count.sendDropped"
         const val VIDEO_FRAMES_DECODED = "count.videoFramesDecoded"

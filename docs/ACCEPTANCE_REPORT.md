@@ -11,9 +11,9 @@
 > 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
 > 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
 >
-> **alpha.6 变更摘要见 §20**；§19 为 alpha.5，§18 为 alpha.4，§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
+> **alpha.7 变更摘要见 §21**；§20 为 alpha.6，§19 为 alpha.5，§18 为 alpha.4，§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
 
-- 版本：`0.1.0-alpha.6`（§1–§16 记录的是 alpha.2 构建）
+- 版本：`0.1.0-alpha.7`（§1–§16 记录的是 alpha.2 构建）
 - 日期：2026-12-01
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
@@ -233,11 +233,14 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 （跨块相位连续、整秒滴声、幅度不削顶、440Hz 周期数）；诊断采集器
 （分位数、计数器/瞬时值进导出报告、`reset()` 清空、窗口丢弃最旧样本）。
 
-另有 **1 项 instrumented 测试**（`media:source` 的
-`TestPatternPipelineTest`）：在模拟器上真实启动编码器，把合成图样画进
-InputSurface，断言 6 秒内至少 20 帧视频、10 块音频并包含配置帧与关键帧。
-它在 Android 14 AVD 上通过（3.7 秒），本地执行
-`./gradlew :media:source:connectedDebugAndroidTest`。
+另有 **3 项 instrumented 测试**，均在 Android 14 AVD 上通过：
+- `media:source` 的 `TestPatternPipelineTest`：在模拟器上真实启动编码器，把合成
+  图样画进 InputSurface，断言 6 秒内至少 20 帧视频、10 块音频并包含配置帧与
+  关键帧（3.7 秒）；
+- `media:renderer` 的 `AudioPlayerTest`：音频写队列不阻塞调用方、不丢块，超限时
+  丢最旧块（2 项）。
+
+本地执行 `./gradlew :media:source:connectedDebugAndroidTest :media:renderer:connectedDebugAndroidTest`。
 
 **未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、
 `media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
@@ -574,3 +577,62 @@ InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴�
   各导出一份报告；
 - 判读表里的阈值（`send.queue` > 6、`render.fps` 明显低于 `recv.fps` 等）
   是先验经验，尚未用一次真实卡顿报告校准。
+
+## 21. 音频写线程解耦（alpha.7，修复）
+
+### 21.1 证据链
+
+用户 alpha.6 实测（OPPO PKJ110，1080p60）：**测试图样流畅**；**屏幕采集仍卡顿**
+（声音流畅，主观"像帧率低"），**声音偶尔爆音**。共享端诊断报告：
+
+| 指标 | 值 | 结论 |
+|---|---|---|
+| `encode.fps` | 58.94 / 60 / 60.94（min/p50/p95，23 个样本） | 编码器稳定 60fps |
+| `send.queue` | 24 个样本全为 0 | 发送队列无积压 |
+| `send.bitrateBps` | p50 9.07 Mbps，max 10.12 Mbps | 发送端持续出流 |
+| `count.keyframeRequests` | 7（约 23 秒内） | 观看端参考链反复断裂 / 关键帧反复请求 |
+
+发送端没有瓶颈，问题只能出在接收、解码或调度。代码审查发现接收侧有一个
+明确的阻塞点：`AudioPlayer.write()` 在 **UDP 接收线程**上直接调用阻塞的
+`AudioTrack.write`，而 `InternalAudioCapture` 每次最多读 4096 帧
+（48kHz ≈ 85ms）。屏幕采集的音频块大、到达不均匀，一次写入就把接收线程
+占住数十毫秒，期间到达的视频包滞留在 socket 缓冲里，处理时已晚于音频，
+被 `VideoScheduler` 当作过期帧丢弃。测试图样的合成音固定 20ms 一块，
+所以同一台设备上看图样不明显。
+
+### 21.2 改动
+
+- `AudioPlayer`：`write()` 改为**入队即返回**；独立线程 `locoview-audio-out`
+  做阻塞写入并更新 `AudioClock` 锚点。队列上限 0.5 秒，超出丢最旧的整块并计数；
+  写线程使用 `THREAD_PRIORITY_AUDIO`，降低被系统调度挤开造成的欠载。
+- `InternalAudioCapture`：单次读取从固定 4096 帧改为 `Config.bufferFrames`
+  （默认 1024 帧，约 21ms）。
+- 诊断：新增 `count.underruns`（AudioTrack 欠载，爆音的直接证据）、
+  `count.audioDropped`（音频队列溢出丢帧）、`count.streamBroken`
+  （参考链断裂，与关键帧请求分开计数）。
+- 新增 2 项 instrumented 测试 `AudioPlayerTest`。
+
+### 21.3 验证
+
+- `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug`：
+  **138 项单测 / 0 失败（17 个测试类）**，Lint **0 error / 35 warning**。
+- `./gradlew :media:renderer:connectedDebugAndroidTest`（Android 14 AVD）：
+  `AudioPlayerTest` **2 项通过**（57 秒，含重新编译与安装）——
+  1.2 秒墙钟内突发写入 1.6 秒音频，入队耗时不随音频时长增长且不丢块；
+  持续超量写入时丢最旧块并计数。
+- 真机未验证。
+
+### 21.4 构建（alpha.7）
+
+| 项 | 结果 |
+|---|---|
+| release 产物 | `app-release.apk`，7,273,243 字节，`versionCode=7` / `versionName=0.1.0-alpha.7` |
+| SHA-256 | `9a23e12d593c054cfbd96c8155b614123e7ef9151fe2d904c51b8fd318c7532f` |
+| 签名 | 与 alpha.6 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
+| 内容核对 | 解包 `classes.dex` 后能搜到 `locoview-audio-out`、`count.audioDropped`、`count.streamBroken`，确认打进去的是本版代码 |
+
+### 21.5 未验证
+
+- 真机上是否消除"采集卡顿、声音流畅"与爆音——需要用户在两台设备上复测；
+- 若仍卡顿，下一层怀疑对象是 Wi-Fi 丢包导致的 IDR 反复请求（`count.streamBroken`
+  与观看端 `count.recvIncomplete` 可区分），而不是接收线程阻塞。

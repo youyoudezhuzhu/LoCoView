@@ -21,9 +21,9 @@
 | K-MEDIA-10 | 接收端解码、Surface 渲染、音频输出从未在第二台设备跑过 | 🔵 | **端到端可用性未知** | 真机侧已确认共享者真实编码（H.264/H.265）与浏览器端 MSE 播放；第二台 Android 的接收链仍未跑通，见 K-MEDIA-13 |
 | K-MEDIA-13 | Windows 上 Android 模拟器的 NAT 不回送入站 UDP：模拟器作观看端时订阅超时 | ⚪ 测试环境限制 | 真机 ↔ 模拟器无法验证应用内接收；真机日志确认已收到订阅并发出 390KB 媒体包 | 用两台真机（或 Linux/真机热点）做双机联调 |
 | K-MEDIA-14 | 接收端代码未做"重新排序"以外的拥塞控制：发送队列只按丢帧降延迟 | 🟡 | 真拥塞时仍会花屏，只是不再累积延迟 | 二期 FEC / 自适应码率（已有动态画质） |
-| K-MEDIA-15 | `AudioTrack.write` 在接收线程上执行（阻塞式） | 🟡 | 写入期间 UDP 包压在 socket 缓冲里，增加抖动 | 拆独立音频写线程 + 有界队列 |
+| K-MEDIA-15 | ~~`AudioTrack.write` 在接收线程上执行（阻塞式）~~ **alpha.7 已修**：写入移到独立线程 `locoview-audio-out`，队列上限 0.5 秒、超出丢最旧整块；内部音频单次读取从 4096 帧降到 1024 帧 | ✅ 已修复（待真机验证效果） | — | 见 ACCEPTANCE §21 |
 | K-MEDIA-16 | 测试图样共享只替换「采集」一段，不能代替真实采集下的卡顿定位 | ⚪ 诊断工具 | 图样流畅说明问题在 MediaProjection/VirtualDisplay；图样仍卡则说明在编码/传输/解码/渲染 | 真机两种模式对照 |
-| K-MEDIA-17 | **观看端播放卡顿、声音正常；测试图样同样卡**（用户实测，OPPO PKJ110，1080p60，丢包 0、RTT 6ms）。已排除屏幕采集；alpha.5 报告里 `render.fps` 恒为 1（假数据）、计数器跨会话累积，无法判断帧丢在解码还是渲染调度 | 🟡 已补分段指标，待新报告 | 画面不流畅，原型不可用 | 用 alpha.6 的 `encode.fps` / `recv.fps` / `render.fps` / `sched.dropFps` / `sync.e2eLatencyMs` 对照定位 |
+| K-MEDIA-17 | **观看端播放卡顿、声音正常；测试图样同样卡**（用户实测，OPPO PKJ110，1080p60，丢包 0、RTT 6ms）。已排除屏幕采集；alpha.5 报告里 `render.fps` 恒为 1（假数据）、计数器跨会话累积，无法判断帧丢在解码还是渲染调度。alpha.6 分段数据显示：共享端 `encode.fps` 58.9–61、`send.queue` 恒 0、`send.bitrateBps` 中位 9.1Mbps（发送端健康），但共享端收到 **7 次关键帧请求**（约每 3 秒一次，参考链反复断裂）；alpha.7 修复了接收线程被音频写阻塞的问题（K-MEDIA-15） | 🟡 已修一个明确缺陷，待真机复测 | 画面不流畅，原型不可用 | 复测后看观看端 `recv.fps`/`render.fps`/`sched.dropFps`/`count.streamBroken`；若仍卡再查丢包与关键帧大小 |
 
 ## 2. 同步
 
@@ -74,7 +74,7 @@
 | K-ENG-2 | ~~UI 仅骨架~~ **已重做**：首页 / 房间 / 观看 / 设置 / 诊断 / 扫码 + 弹层 | ✅ 模拟器验证 | — | 观看页真实画面仍待双机 |
 | K-ENG-3 | 媒体链路已接线：采集 → 编码 → `MediaHub` → 接收 → 解码 → Surface | 🔵 | 真机侧编码与浏览器 MSE 播放已验；Android 接收端仍未验（K-MEDIA-13） | 双真机联调 |
 | K-ENG-4 | 前台投影服务：真机（Android 16）上 `dumpsys` 可见 `foregroundId=1001, types=0x20 (mediaProjection)`，Android 14+ 时序无异常 | ✅ 真机验证 | — | — |
-| K-ENG-5 | 138 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序 / LLMNR 报文 / 测试图样音源 / 诊断采集器；另有 1 项 instrumented 测试（仅覆盖测试图样出帧）；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答 | 补 loopback 集成测试与门户 HTTP 测试 |
+| K-ENG-5 | 138 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序 / LLMNR 报文 / 测试图样音源 / 诊断采集器；另有 3 项 instrumented 测试（测试图样出帧 1 项、音频写队列 2 项）；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答 | 补 loopback 集成测试与门户 HTTP 测试 |
 | K-ENG-6 | 无 Compose UI 测试 | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 未接线：文案硬编码在 Compose 中，只有简体中文 | 🟡 | 英文界面缺失 | 抽到 `strings.xml` |

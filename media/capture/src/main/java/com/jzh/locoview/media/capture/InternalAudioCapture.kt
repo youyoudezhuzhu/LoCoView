@@ -56,6 +56,16 @@ class InternalAudioCapture(
     private val timestamp = AudioTimestamp()
     @Volatile private var running = false
 
+    /**
+     * 单次读取的帧数上限（来自 [Config.bufferFrames]）。
+     *
+     * 为什么不能一次读很大：读得越大，发给观看端的音频包就越大，接收端一次
+     * `AudioTrack.write` 占用的时间也越长。曾经固定按 4096 帧（48kHz 下约 85ms）
+     * 读，接收线程会被一次写入占住近百毫秒，期间到达的视频帧全部迟到。
+     * 现在默认 1024 帧（约 21ms），读取频率提高但每块更小。
+     */
+    @Volatile private var readFrames = 1024
+
     /** 采集到的 PCM 数据回调（在采集线程）。 */
     fun interface Listener {
         /**
@@ -120,6 +130,7 @@ class InternalAudioCapture(
             throw UserFacingException("音频采集器初始化失败，请确认已授予录音权限")
         }
         record = recorder
+        readFrames = config.bufferFrames.coerceIn(256, 4096)
         val channels = if (channelMask == AudioFormat.CHANNEL_IN_STEREO) 2 else 1
         actual = Actual(sampleRate, channels, 2, bufferSizeBytes)
         L.i(TAG, "内部音频采集就绪 ${sampleRate}Hz x$channels")
@@ -172,7 +183,7 @@ class InternalAudioCapture(
         runCatching { recorder.startRecording() }
             .onFailure { L.w(TAG, "startRecording 失败: ${it.message}"); return }
         val bytesPerFrame = a.bytesPerSample * a.channelCount
-        val buf = ByteArray(bytesPerFrame * 4096)
+        val buf = ByteArray(bytesPerFrame * readFrames)
         while (running) {
             val n = recorder.read(buf, 0, buf.size)
             if (n <= 0) {

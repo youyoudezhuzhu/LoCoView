@@ -8,6 +8,9 @@ import android.media.AudioTrack
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.MonotonicClock
 import com.jzh.locoview.sync.audio.AudioClock
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 音频输出（AudioTrack）+ 主时钟锚定。
@@ -17,6 +20,14 @@ import com.jzh.locoview.sync.audio.AudioClock
  * - 主时钟必须锚定在**真实出声位置**，而不是"写进缓冲的位置"——
  *   `AudioTrack.getTimestamp()` 给出的 `framePosition` 才是已呈现帧数；
  * - 所以这里每个写入周期都要更新 AudioClock 的锚点。
+ *
+ * **写入必须与网络线程解耦**（alpha.7 修复）：
+ * MediaCodec/AudioTrack 的 `write()` 是阻塞的。以前它在 UDP 接收线程上直接写，
+ * 屏幕采集的音频块可能长达 80ms（AudioRecord 一次读 4096 帧），一次写入就会把
+ * 接收线程占住同样长的时间；这段时间里到达的视频包只能等在 socket 里，
+ * 处理时按"晚于音频"被调度器丢弃——表现就是**声音流畅、画面掉帧**。
+ * 现在 [write] 只入队，真正的写入在独立线程上做；队列有上限，超出时丢最旧的整块
+ * 并计入诊断，绝不无限积压。
  *
  * 关键实践：
  * - 用 `MODE_STREAM` + 合理缓冲（约 2–3 个 period），太小会 underrun，太大延迟高；
@@ -43,7 +54,19 @@ class AudioPlayer(
 
     @Volatile private var volume = 1f
     @Volatile private var muted = false
-    private var underruns = 0L
+
+    /** AudioTrack 自己统计的欠载次数（爆音的直接证据，API 24+）。 */
+    @Volatile private var underruns = 0L
+
+    private val bytesPerFrame = 2 * channelCount
+    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queuedFrames = AtomicLong(0)
+    private val droppedFrames = AtomicLong(0)
+    @Volatile private var writerRunning = false
+    @Volatile private var writer: Thread? = null
+
+    /** 队列上限：吸收网络抖动，但不让延迟无限增长。 */
+    private val maxQueuedFrames: Long = sampleRate.toLong() * MAX_QUEUE_MS / 1000
 
     val isReady: Boolean get() = track != null
 
@@ -81,29 +104,61 @@ class AudioPlayer(
         t.play()
         track = t
         audioClock.resetFrames()
+        writerRunning = true
+        writer = Thread({ writeLoop(t) }, "locoview-audio-out").apply {
+            isDaemon = true
+            start()
+        }
         L.i(TAG, "AudioTrack 就绪 ${sampleRate}Hz x$channelCount buf=${bufferBytes}B")
     }
 
     /**
-     * 写入 PCM。
+     * 入队 PCM（**不阻塞**）。真正的 AudioTrack 写在内部线程上。
      *
-     * @return 实际写入的帧数；<0 表示失败
+     * @return 入队的帧数；<0 表示输出尚未就绪
      */
     fun write(pcm: ByteArray, offset: Int, length: Int): Int {
-        val t = track ?: return -1
-        val bytesPerFrame = 2 * channelCount
-        val written = try {
+        if (track == null) return -1
+        val copy = if (offset == 0 && length == pcm.size) pcm else pcm.copyOfRange(offset, offset + length)
+        val frames = copy.size / bytesPerFrame
+        queue.offer(copy)
+        var total = queuedFrames.addAndGet(frames.toLong())
+        // 超出上限：丢最旧的整块。宁可有一次轻微断音，也不让延迟越积越大。
+        // 保留队尾刚入队的那块，避免单块超限时把新数据也丢掉。
+        while (total > maxQueuedFrames && queue.size > 1) {
+            val old = queue.poll() ?: break
+            val f = (old.size / bytesPerFrame).toLong()
+            total = queuedFrames.addAndGet(-f)
+            droppedFrames.addAndGet(f)
+        }
+        return frames
+    }
+
+    private fun writeLoop(t: AudioTrack) {
+        // 音频写入线程用音频优先级：被系统调度挤开就会欠载（爆音）。
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+        while (writerRunning) {
+            val chunk = try {
+                queue.poll(200, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+                break
+            } ?: continue
+            queuedFrames.addAndGet(-(chunk.size / bytesPerFrame).toLong())
+            val written = try {
+                @Suppress("DEPRECATION")
+                t.write(chunk, 0, chunk.size)
+            } catch (e: Throwable) {
+                L.w(TAG, "AudioTrack.write 失败: ${e.message}")
+                -1
+            }
+            if (written > 0) {
+                audioClock.onFramesWritten(written / bytesPerFrame)
+                updateTimestamp()
+            }
             @Suppress("DEPRECATION")
-            t.write(pcm, offset, length)
-        } catch (e: Throwable) {
-            L.w(TAG, "AudioTrack.write 失败: ${e.message}")
-            return -1
+            val u = runCatching { t.underrunCount }.getOrDefault(0).toLong()
+            if (u > underruns) underruns = u
         }
-        if (written > 0) {
-            audioClock.onFramesWritten(written / bytesPerFrame)
-            updateTimestamp()
-        }
-        return written
     }
 
     /** 从 AudioTrack 拉一次精确时间戳（每次写入后调，成本很低）。 */
@@ -115,12 +170,12 @@ class AudioPlayer(
         }
     }
 
-    /** 当前音频缓冲深度（毫秒）——诊断用。 */
+    /** 当前音频积压（队列中未写入 + AudioTrack 中未播放），毫秒——诊断用。 */
     fun bufferDepthMs(): Double {
-        val t = track ?: return 0.0
-        val played = if (timestamp.framePosition > 0) timestamp.framePosition else 0
-        val written = audioClock.diagnostics().framesWritten
-        return (written - played).toDouble() / sampleRate * 1000.0
+        val d = audioClock.diagnostics()
+        val played = if (d.playedFrames > 0) d.playedFrames else 0
+        val total = queuedFrames.get() + d.framesWritten - played
+        return total.coerceAtLeast(0).toDouble() / sampleRate * 1000.0
     }
 
     fun setVolume(v: Float) {
@@ -143,6 +198,22 @@ class AudioPlayer(
     fun resume() = runCatching { track?.play() }.let { }
 
     fun release() {
+        writerRunning = false
+        writer?.interrupt()
+        val w = writer
+        if (w != null) {
+            runCatching { w.join(500) }
+            if (w.isAlive) {
+                // 写线程可能正卡在阻塞的 AudioTrack.write 上：stop 让 write 返回，
+                // 再等它退出，避免在 write 进行中 release 掉 track。
+                runCatching { track?.stop() }
+                runCatching { w.join(500) }
+            }
+        }
+        writer = null
+        queue.clear()
+        queuedFrames.set(0)
+        runCatching { track?.flush() }
         runCatching { track?.stop() }
         runCatching { track?.release() }
         track = null
@@ -153,6 +224,7 @@ class AudioPlayer(
         bufferDepthMs = bufferDepthMs(),
         anchored = audioClock.isAnchored,
         driftPpm = audioClock.diagnostics().driftPpm,
+        droppedFrames = droppedFrames.get(),
     )
 
     data class Stats(
@@ -160,7 +232,13 @@ class AudioPlayer(
         val bufferDepthMs: Double,
         val anchored: Boolean,
         val driftPpm: Double,
+        /** 队列溢出时丢弃的音频帧数（诊断用；非零通常意味着链路长期跟不上）。 */
+        val droppedFrames: Long = 0,
     )
 
-    private companion object { const val TAG = "AudioPlayer" }
+    private companion object {
+        const val TAG = "AudioPlayer"
+        /** 队列上限：约 0.5 秒音频。 */
+        const val MAX_QUEUE_MS = 500L
+    }
 }
