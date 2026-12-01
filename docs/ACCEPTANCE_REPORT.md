@@ -18,7 +18,7 @@
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
   Wi-Fi `192.168.31.60`；另用 Windows PC 的 Edge 作为浏览器观看端
-- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 120 项
+- 代码规模：21 个 Gradle 模块，主源码约 1.54 万行 Kotlin，单测 128 项
 - 本轮验证方式：模拟器与真机 UI 操作 + adb 截图 + logcat + 本地构建 + JVM 单测
 
 ## 1. 项目与工程
@@ -199,7 +199,7 @@
 
 ## 12. 单元测试
 
-alpha.3 本地执行 `./gradlew testDebugUnitTest`，**120 项唯一测试方法全部通过**。
+当前工作副本本地执行 `./gradlew testDebugUnitTest`，**128 项唯一测试方法全部通过**。
 alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下表为当时清单；
 旧的 `BrowserStreamServerTest`（2 项）已随房间级浏览器模式删除：
 
@@ -219,13 +219,15 @@ alpha.2 时曾执行 `./gradlew test`（debug 与 release 两个变体），下�
 | `media:transport` | `FragmentedMp4AvMuxerTest` | 16 |
 | `media:transport` | `FragmentedMp4AudioMuxerTest` | 6 |
 | `media:transport` | `FrameOrdererTest` | 9 |
-| **合计（alpha.3 之后的工作副本）** | **14 个测试类** | **120** |
+| `core:network` | `LlmnrAnswerTest` | 8 |
+| **合计（按 128 项复跑的工作副本）** | **15 个测试类** | **128** |
 
 覆盖：四时间戳 offset/RTT、min-RTT 滤波、ppm 回归；分片/重组（乱序/丢片/重复/回绕/畸形包）；
 fMP4（含音视频合流）初始化段与时序；Annex-B 起始码；音频时钟锚定；视频调度四决策；
 IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入码、拒绝外部 scheme）；
 自适应画质升降档/冷却/多观看者；黑屏启发式窗口与阈值；乱序帧排序
-（顺序零延迟、空洞等待与跳过、迟到关键帧、缓冲上界）。
+（顺序零延迟、空洞等待与跳过、迟到关键帧、缓冲上界）；LLMNR 查询/应答报文
+（ID 回显、类型过滤、带后缀名字不应答、畸形包）。
 
 **未覆盖**：`room:server`、`room:client`、`room:discovery`、`media:capture`、
 `media:decoder`、`ui`（依赖 Android framework、socket、MediaCodec，需 instrumented test 或真机）。
@@ -254,6 +256,14 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | SHA-256 | `374731c034906857284a2da1ee4d9a1c5a91050254eeceaf5c6be3e349d84071` |
 | 签名证书 | SHA-256 `b370f5dd5025ed8ec4f0c9e75fbb3ee733631f2d04cde096be1d851fc2d73526` |
 | R8 | `isMinifyEnabled=true`、`isShrinkResources=true`；为规避原生崩溃加 `-dontoptimize` |
+
+**未发布工作副本**（域名简化 + LLMNR + 延迟修复之后，2026-12-01 本地）：
+
+| 项 | 结果 |
+|---|---|
+| 命令 | `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug` |
+| 结果 | **BUILD SUCCESSFUL**；128 项单测 0 失败；Lint 0 error / 34 warning |
+| 产物 | `app-debug.apk`（debug，未重新出 release） |
 
 **云端 CI 未在本轮重做后执行**；工作流文件保留，推送后需重新确认。
 
@@ -377,7 +387,7 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | 全网房间列表 | 门户持续运行 `RoomScanner`；`/api/rooms` 合并扫描结果与本机当前房间 | 真机房间 + PC 伪造 `LCVD` 房间同时出现 | ✅ 真机 + 伪造节点 |
 | 加入观看 | 每个浏览器会话建立独立 `RoomClient` + `MediaSubscriber` + 原始样本视频/音频编码器 + `FragmentedMp4AvMuxer` | PC Edge 加入后 App 成员列表出现观众；`readyState=4`、1920×1080、播放时间前进 | ✅ 真机画面 |
 | 浏览器声音 | 门户把共享者 PCM 转 AAC，与 H.264 合流进同一个 fMP4；页面只挂一条 SourceBuffer、只用 `<video>` | 模拟器 + PC Edge：`addSourceBuffer` 仅 1 次、`webkitAudioDecodedByteCount=141075`、`muted=false`、页面无 `<audio>`；服务端 `segments≈200`、`droppedOld=0` | 🟡 模拟器 + PC Edge（真机合流待复测） |
-| 局域网域名 | 门户发布 mDNS `A` 记录，主机名 `locoview-xxxxxx.local` | 真机日志发布成功；PC 查询到 `A 192.168.31.60`；Windows Edge 不解析 `.local` | 🟡 系统差异已记录 |
+| 局域网域名 | 门户发布 mDNS `A` 记录（当时主机名 `locoview-xxxxxx.local`；现已固定为 `locoview.local` 并增加 LLMNR，见 §18） | 真机日志发布成功；PC 查询到 `A 192.168.31.60` | 🟡 名字已简化，Windows 走 LLMNR |
 | 只读观众 | 页面与服务端均无共享入口 | 代码审阅 | ✅ |
 | 聊天 / 资料 / 弹幕 | `/api/chat`、`/api/profile`、页面弹幕模式与透明度 | 中文留言与「电脑观众」昵称在 App 侧同步 | ✅ 真机 |
 | 播放器 | 标准 `<video controls muted playsinline>`；全屏 + 横屏锁定；画中画 | `requestFullscreen` / `requestPictureInPicture` 接口存在；实际横竖屏/PiP 交互未逐项截图 | 🟡 部分验证 |
@@ -421,7 +431,39 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 浏览器门户不是中心服务器：每台 App 都可以独立开启门户，门户只代理
 **单个浏览器会话**的加入与订阅；房间列表来自各 App 原有的广播发现，
 因此在任意节点打开门户都能看到全网房间。浏览器除不能共享外，
-在房间内与 App 观众等价。浏览器入口可用 `IP:45763`，门户也会发布
-`locoview-xxxxxx.local` 的 mDNS `A` 记录；macOS / iOS / 多数 Linux 可直接
-打开，Windows 浏览器默认不解析 `.local`，需用 IP。详见
-`docs/BROWSER_MODE.md` §2。
+在房间内与 App 观众等价。浏览器入口可用 `IP:45763`，门户同时发布
+`locoview.local`（mDNS）与 `locoview`（LLMNR）两个名字；macOS / iOS / 多数
+Linux 用前者，Windows 用后者，Android 浏览器两者都不解析、只能用 IP。
+详见 `docs/BROWSER_MODE.md` §2 与本文 §18。
+
+## 18. 局域网域名简化与 LLMNR（未发布，2026-12-01）
+
+### 18.1 改动
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| mDNS 名 | `locoview-<短ID>.local`（每次安装不同） | `locoview.local`；启动时探测到重名才退化为 `locoview-<短ID>.local` |
+| Windows 入口 | 无（文档要求用 IP 或改 hosts） | `http://locoview:45763/`，App 内置 LLMNR 响应器（UDP 5355） |
+| Android 浏览器 | 文档曾写「通常可解析 `.local`」 | 明确不支持：Android 解析器既不做 mDNS 也不做 LLMNR，只能用 IP |
+| `locoview.com` | — | 2007 年已被第三方注册（现挂 Afternic 出售），`.com` 只能走 DNS，mDNS/LLMNR 都无法接管；App 不声称支持 |
+
+设置页同时显示「局域网域名」（`locoview.local`）与「Windows 地址」
+（`locoview`），IP 始终保留为兜底。
+
+### 18.2 验证
+
+**已做**：
+- `LlmnrAnswer`（`core:network`）报文级单测 8 项：ID 回显、大小写不敏感、
+  `ANY` 应答、`AAAA`/别的名字/带后缀名字不应答、响应报文不再应答、畸形包不崩；
+- 在本机 Windows 11 上跑一个 Node 版 LLMNR 响应器，观测到系统确实为单段名字
+  发出 LLMNR 查询（`A` 与 `AAAA`，源端口为临时端口），应答后
+  `ping locoview` 解析成功；`nslookup locoview` 返回 NXDOMAIN
+  （`nslookup` 只查单播 DNS，属预期，不代表 LLMNR 失败）；
+- 全量 JVM 单测与 `:app:lintDebug`、`:app:assembleDebug` 本地复跑通过
+  （数量见 §12、§13）。
+
+**未验证（不得当作已通过）**：
+- **App 自身**在真机上对 mDNS / LLMNR 查询的应答：测试机 `192.168.31.60`
+  本轮离线，模拟器的 NAT 不转发多播，无法在本地完成；
+- Windows Edge 实际用 `http://locoview:45763/` 打开门户的端到端流程；
+- 两台手机同时开门户时的撞名行为（mDNS 会退化；LLMNR 无协商，取先应答者）。

@@ -268,6 +268,14 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Language,
                             )
                         }
+                        if (webPortal.aliasUrl.isNotBlank()) {
+                            LcDivider(Modifier.padding(horizontal = 18.dp))
+                            SettingRow(
+                                title = "Windows 地址",
+                                subtitle = webPortal.aliasUrl,
+                                icon = Icons.Rounded.Language,
+                            )
+                        }
                         LcDivider(Modifier.padding(horizontal = 18.dp))
                         SettingRow(
                             title = "浏览器观众",
@@ -281,10 +289,11 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             )
-                            if (webPortal.domainUrl.isNotBlank()) {
+                            if (webPortal.domainUrl.isNotBlank() || webPortal.aliasUrl.isNotBlank()) {
                                 Text(
-                                    text = "域名基于 mDNS：macOS / iOS / 多数 Linux 可直接打开；" +
-                                        "Windows 的浏览器默认不解析 .local，请使用上面的 IP 地址。",
+                                    text = "macOS / iOS / Linux 用 .local 地址；Windows 用 locoview 地址" +
+                                        "（走 LLMNR，不需要后缀）。Android 浏览器不支持这两种解析，" +
+                                        "请用上面的 IP 地址。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 )

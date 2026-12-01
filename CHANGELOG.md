@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+### 改动（局域网域名）
+- 门户域名**去掉随机后缀**：mDNS 主机名从 `locoview-<短ID>.local` 改为
+  `locoview.local`；启动时探测到重名才退化为带短 ID 的名字。
+- **新增 LLMNR 响应器**（`LlmnrPortalResponder`，UDP 5355）：Windows 的
+  Edge / Chrome 不查 mDNS，但会为单段名字发 LLMNR，因此
+  `http://locoview:45763/` 在 Windows 上可直接打开，不再需要 hosts 或路由器配置。
+  本机以 Node 响应器验证了 Windows 11 确实会发该查询并接受应答。
+- 报文解析/构造抽到 `core:network` 的 `LlmnrAnswer`，新增 8 项单测。
+- 文档纠正：**Android 浏览器既不做 mDNS 也不做 LLMNR**，手机上只能用 IP；
+  之前文档写的"Android 通常可解析 `.local`"不成立。
+- 关于 `locoview.com`：该域名 2007 年已被第三方注册（现挂 Afternic 出售），
+  且 `.com` 只能由 DNS 解析、mDNS/LLMNR 都无法接管，App 不会声称支持它。
+
 ### 修复（视频延迟过大 / 解码拖影）
 - **关键帧被重组器提前丢弃**：`Reassembler` 只要看到更大的 `frameId`，就把前一帧
   的后续分片当成"迟到包"丢掉。关键帧分片最多、常常最后收齐，于是 IDR 永远
@@ -38,8 +51,8 @@
   并丢掉残帧，再向共享者请求 IDR。
 
 ### 测试
-- 新增 `FrameOrdererTest`（9 项）与 `Reassembler` 关键帧交错用例；单测总数
-  **120 项 / 14 个测试类**，全部通过。
+- 新增 `FrameOrdererTest`（9 项）与 `Reassembler` 关键帧交错用例；新增
+  `LlmnrAnswerTest`（8 项）。单测总数 **128 项 / 15 个测试类**，全部通过。
 
 ## [0.1.0-alpha.3] - 2026-12-01
 

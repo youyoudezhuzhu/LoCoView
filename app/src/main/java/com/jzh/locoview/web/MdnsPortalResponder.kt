@@ -18,20 +18,23 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 应用内置的 mDNS 响应器：给门户一个局域网域名，而不是只有 `IP:端口`。
  *
  * 发布内容：
- * - `locoview-<短ID>.local` 的 A 记录（当前 Wi-Fi / 热点 IPv4）；
+ * - `locoview.local` 的 A 记录（当前 Wi-Fi / 热点 IPv4）；
  * - `_http._tcp.local` 的服务实例（SRV 指向上面的域名，TXT 标记门户）；
  * - 启动时与每 60 秒的主动 announcement。
  *
+ * **重名处理**：name 固定为 `locoview.local`，若启动时探测到局域网里已有别的设备
+ * 应答这个名字（A 记录指向不同 IP），自动退化为 `locoview-<短ID>.local`，
+ * 避免两台手机的地址互相顶掉。
+ *
  * 为什么不用 Android `NsdManager` 注册了事：
  * - NsdManager 注册的是**服务实例**，SRV target 由系统 mdnsd 决定，
- *   名字通常是 `Android.local`，多台设备会撞名，也无法保证 A 记录；
- * - 这里需要一个稳定的、每台设备唯一的、能被浏览器直接访问的主机名。
+ *   名字通常是 `Android.local`，无法保证 A 记录。
  *
  * **诚实限制**：`.local` 依赖客户端支持 mDNS。macOS / iOS / 多数 Linux
  * （Avahi）可以直接打开；Windows 默认解析器与 Chrome/Edge 导航不支持
- * mDNS（实测 Windows 11 + Edge 返回 ERR_NAME_NOT_RESOLVED），
- * 这些平台仍应使用设置页同时显示的 `IP:端口`。这不是应用能绕过的
- * 浏览器/操作系统限制，不能假装 `.local` 在所有平台都可用。
+ * mDNS（实测 Windows 11 + Edge 返回 ERR_NAME_NOT_RESOLVED），Windows 请用
+ * [LlmnrPortalResponder] 发布的 `http://locoview:端口/`；
+ * Android 系统解析器两者都不做，浏览器只能用 `IP:端口`。
  */
 class MdnsPortalResponder(
     private val context: Context,
@@ -46,10 +49,14 @@ class MdnsPortalResponder(
 
     private val suffix = deviceId.lowercase().filter { it.isLetterOrDigit() }.takeLast(6)
         .ifBlank { java.util.UUID.randomUUID().toString().replace("-", "").take(6) }
-    val hostname: String = "locoview-$suffix.local"
-    private val instanceName = "$instanceLabel-$suffix"
+    /** 默认 `locoview.local`；探测到重名时改为 `locoview-<短ID>.local`。 */
+    @Volatile
+    var hostname: String = "locoview.local"
+        private set
+    @Volatile
+    private var instanceName: String = instanceLabel
     private val serviceType = "_http._tcp.local"
-    private val instanceFqdn = "$instanceName.$serviceType"
+    private val instanceFqdn: String get() = "$instanceName.$serviceType"
 
     @Volatile
     private var address: Inet4Address? = currentAddress()
@@ -71,6 +78,7 @@ class MdnsPortalResponder(
         }
         socket = sock
         joinGroups(sock)
+        resolveHostname(sock)
         thread = Thread({ loop(sock) }, "locoview-mdns").apply {
             isDaemon = true
             start()
@@ -86,6 +94,83 @@ class MdnsPortalResponder(
         thread = null
         releaseMulticastLock()
         L.i(TAG, "mDNS 门户已停止")
+    }
+
+    /**
+     * 探测 `locoview.local` 是否已被别的设备占用。
+     *
+     * 只做一次被动探测（发一条 A 查询、等 [PROBE_WINDOW_MS]）：有别的 IP 应答就
+     * 换成带短 ID 的名字。探测在响应线程启动之前，所以不会收到自己的应答。
+     */
+    private fun resolveHostname(sock: MulticastSocket) {
+        val ip = address ?: currentAddress() ?: return
+        address = ip
+        val query = buildQuery(hostname)
+        runCatching {
+            sock.send(DatagramPacket(query, query.size, InetAddress.getByName(GROUP), 5353))
+        }.onFailure {
+            L.d(TAG, "mDNS 重名探测发送失败: ${it.message}")
+            return
+        }
+        val buf = ByteArray(1500)
+        val deadline = System.currentTimeMillis() + PROBE_WINDOW_MS
+        while (System.currentTimeMillis() < deadline) {
+            sock.soTimeout = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(50)
+            val packet = DatagramPacket(buf, buf.size)
+            try {
+                sock.receive(packet)
+            } catch (t: java.net.SocketTimeoutException) {
+                return
+            } catch (t: Throwable) {
+                return
+            }
+            val other = firstConflictAddress(packet.data, packet.length, hostname)
+            if (other != null && !other.contentEquals(ip.address)) {
+                hostname = "locoview-$suffix.local"
+                instanceName = "$instanceLabel-$suffix"
+                L.i(TAG, "locoview.local 已被 $other 占用，改用 $hostname")
+                return
+            }
+        }
+    }
+
+    /** 响应里是否有针对 [name] 的 A 记录；返回第一个地址。 */
+    private fun firstConflictAddress(data: ByteArray, len: Int, name: String): ByteArray? {
+        val questions = ((data[4].toInt() and 0xFF) shl 8) or (data[5].toInt() and 0xFF)
+        val answers = ((data[6].toInt() and 0xFF) shl 8) or (data[7].toInt() and 0xFF)
+        var offset = 12
+        repeat(questions) {
+            val q = readName(data, len, offset) ?: return null
+            offset = q.second + 4
+            if (offset > len) return null
+        }
+        repeat(answers) {
+            val rr = readName(data, len, offset) ?: return null
+            val nameMatched = rr.first.trimEnd('.').equals(name, ignoreCase = true)
+            var i = rr.second
+            if (i + 10 > len) return null
+            val type = ((data[i].toInt() and 0xFF) shl 8) or (data[i + 1].toInt() and 0xFF)
+            val rdLen = ((data[i + 8].toInt() and 0xFF) shl 8) or (data[i + 9].toInt() and 0xFF)
+            i += 10
+            if (i + rdLen > len) return null
+            if (type == TYPE_A && rdLen == 4 && nameMatched) return data.copyOfRange(i, i + 4)
+            offset = i + rdLen
+        }
+        return null
+    }
+
+    private fun buildQuery(name: String): ByteArray {
+        val out = ByteArrayOutputStream(32)
+        writeShort(out, 0)
+        writeShort(out, 0)
+        writeShort(out, 1)
+        writeShort(out, 0)
+        writeShort(out, 0)
+        writeShort(out, 0)
+        writeName(out, name)
+        writeShort(out, TYPE_A)
+        writeShort(out, 1)
+        return out.toByteArray()
     }
 
     private fun loop(sock: MulticastSocket) {
@@ -331,6 +416,8 @@ class MdnsPortalResponder(
         const val TAG = "MdnsPortal"
         const val GROUP = "224.0.0.251"
         const val ANNOUNCE_INTERVAL_MS = 60_000L
+        /** 重名探测窗口。 */
+        const val PROBE_WINDOW_MS = 700L
         const val TYPE_A = 1
         const val TYPE_PTR = 12
         const val TYPE_TXT = 16

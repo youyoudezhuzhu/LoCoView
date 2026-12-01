@@ -58,20 +58,24 @@
 
 ### 关于「局域网域名」
 
-门户开启后会同时发布一条 mDNS 记录，主机名形如
-`locoview-964b5f.local`，设置页会直接显示完整地址
-（`http://locoview-964b5f.local:45763/`）。实现位于
-`MdnsPortalResponder`，不依赖 Android 的 NSD 服务，只发布 `A` 记录并响应
-`_http._tcp.local` 查询，因此不需要 root、额外 App 或修改系统。
+门户开启后发布两个名字，都由 App 自己应答，不依赖 root、额外 App 或修改系统：
 
-| 客户端 | 实际表现 |
-|---|---|
-| macOS / iOS / 多数 Linux | 系统自带 mDNS 解析，浏览器可直接打开 `.local` 地址 |
-| Android 浏览器 | 通常可解析 `.local` |
-| Windows + Edge/Chrome | **默认不解析 mDNS**（实测 `ERR_NAME_NOT_RESOLVED`），请使用设置页上的 IP 地址 |
+| 名字 | 协议 / 实现 | 谁能用 |
+|---|---|---|
+| `http://locoview.local:45763/` | mDNS `A` 记录，`MdnsPortalResponder` | macOS / iOS / 多数 Linux（系统自带 mDNS） |
+| `http://locoview:45763/` | LLMNR `A` 记录，`LlmnrPortalResponder` | **Windows**：Edge / Chrome 走系统解析器，会对单段名字发 LLMNR |
 
-IP 地址始终显示并作为兜底；域名只是更方便记忆的入口，不是唯一入口。
-如果路由器本身提供本地 DNS，也可以把手机固定 IP 解析成任意域名。
+- 名字固定为 `locoview`，不再带随机后缀；如果启动时探测到局域网里已有别的设备
+  应答 `locoview.local`，会自动退化为 `locoview-<短ID>.local` 并在设置页显示；
+- **Android 浏览器不行**：Android 的系统解析器既不查 mDNS 也不查 LLMNR（实测
+  手机上打不开 `.local`），只能用设置页上的 `IP:端口`。这不是应用能绕过的
+  客户端限制；
+- 企业网络若通过组策略关闭了 LLMNR，Windows 的这个入口也不可用；
+- 换网络 / 换设备后名字不变，但指向的 IP 会变，浏览器需要重新解析。
+
+IP 地址始终显示并作为兜底；两个名字都只是更方便记忆的入口，不是唯一入口。
+如果路由器本身提供本地 DNS，也可以把手机固定 IP 解析成任意域名
+（例如把 `locoview.com` 指向手机——注意它不是本项目持有的域名）。
 
 ## 3. 技术链路
 
@@ -177,7 +181,7 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 | B3 | 延迟**未实测** | 只验证了能播、有声音与时间前进，没有测首帧 / 持续延迟 | DevTools 测 `buffered` 与首帧时间 |
 | B4 | 浏览器兼容矩阵未测 | 只在 PC Edge（Chromium）验证 | 补 Safari / Firefox / 移动浏览器 |
 | B5 | 多个**真实** App 节点未联调 | 已用 PC 伪造第二个 `LCVD` 广播验证「一个门户列出多个节点的房间」；没有两台真机同时开房间 | 双真机 + 浏览器 |
-| B6 | **Windows 不解析 `.local` 域名** | mDNS 记录已发布，macOS / iOS / Linux 可用；Windows 浏览器需用 IP；见 §2 | 可选：门户页面显示可点击的 IP 备选 |
+| B6 | 浏览器域名依赖客户端解析能力 | macOS / iOS / Linux 用 `locoview.local`（mDNS）；Windows 用 `locoview`（LLMNR）；**Android 浏览器两者都不支持**，只能用 IP；见 §2 | 通讯录/收藏 IP，或路由器本地 DNS |
 | B7 | 真机热点下的接口识别未实测 | 已修复代码路径（热点接口不再回退到 127.0.0.1），但测试机当时连的是 Wi-Fi | 开热点复测设置页地址 |
 | B8 | release 关闭了 R8 优化 | 优化版在关闭浏览器页面时会在 `locoview-portal` 线程原生崩溃（SIGSEGV）；`-dontoptimize` 后连续 3 次稳定 | 定位具体优化规则后再恢复，当前优先稳定性 |
 | B9 | 长时间播放未测 | 未跑 >30 分钟 | 内存与缓冲观察 |

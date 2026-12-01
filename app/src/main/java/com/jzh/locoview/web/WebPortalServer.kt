@@ -52,8 +52,10 @@ class WebPortalServer(
         val sessions: Int = 0,
         val viewers: Int = 0,
         val error: String? = null,
-        /** mDNS 域名（如 `locoview-ab12cd.local`），不可用时为空。 */
+        /** mDNS 域名（`locoview.local`，重名时为 `locoview-<短ID>.local`），不可用时为空。 */
         val domain: String = "",
+        /** LLMNR 单段名字（`locoview`），供 Windows 浏览器使用；不可用时为空。 */
+        val alias: String = "",
     ) {
         val url: String
             get() = if (enabled && host.isNotBlank() && port > 0) {
@@ -64,6 +66,11 @@ class WebPortalServer(
             get() = if (enabled && domain.isNotBlank() && port > 0) {
                 "http://$domain:$port/"
             } else ""
+
+        val aliasUrl: String
+            get() = if (enabled && alias.isNotBlank() && port > 0) {
+                "http://$alias:$port/"
+            } else ""
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -71,6 +78,7 @@ class WebPortalServer(
     private var acceptThread: Thread? = null
     private var ticker: Job? = null
     private var mdns: MdnsPortalResponder? = null
+    private var llmnr: LlmnrPortalResponder? = null
     @Volatile private var running = false
 
     private val sessions = ConcurrentHashMap<String, WebRoomSession>()
@@ -104,6 +112,13 @@ class WebPortalServer(
             MdnsPortalResponder(container.appContext, deviceId, bound.localPort)
                 .also { if (it.start() != null) _state.value = _state.value.copy(domain = it.hostname) }
         }.onFailure { L.w(TAG, "mDNS 域名启动失败: ${it.message}") }.getOrNull()
+        // Windows 不查 mDNS，但会为单段名字发 LLMNR：http://locoview:端口/
+        llmnr = runCatching {
+            LlmnrPortalResponder(container.appContext).also { r ->
+                val name = r.start()
+                if (name != null) _state.value = _state.value.copy(alias = name)
+            }
+        }.onFailure { L.w(TAG, "LLMNR 启动失败: ${it.message}") }.getOrNull()
         acceptThread = thread(name = "locoview-portal-accept", isDaemon = true) {
             acceptLoop(bound)
         }
@@ -133,6 +148,8 @@ class WebPortalServer(
         running = false
         runCatching { mdns?.stop() }
         mdns = null
+        runCatching { llmnr?.stop() }
+        llmnr = null
         ticker?.cancel(); ticker = null
         sessions.values.forEach { it.closeNow() }
         sessions.clear()

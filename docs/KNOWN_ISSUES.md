@@ -46,7 +46,8 @@
 | K-ROOM-3 | ~~UDP 只做 IPv4~~ **已实现**：IPv4 广播 + IPv6 链路本地 `ff02::1:47811` | ✅ 代码与接口枚举，模拟器启动无异常 | 部分路由器禁用 IPv6 多播 | 双机验证 |
 | K-ROOM-8 | 发现报文含房间摘要（名称/人数/画质），不含密码 | ✅ 仅 `hasPassword` 布尔值 | — | 设计如此 |
 | K-ROOM-9 | 开热点时曾把本机地址识别成 `127.0.0.1` | 🟡 代码已修，Wi-Fi 下真机验证；**热点 AP 场景未实测** | 热点下设置页/邀请地址可能不可用 | 真机开热点复测 |
-| K-ROOM-10 | 浏览器没有局域网域名，入口是 `IP:45763` | ⚪ 设计限制 | 换网络后 IP 可能变化；浏览器无法发现门户节点 | 二维码/收藏；可选门户地址广播 |
+| K-ROOM-10 | 门户有 `locoview.local`（mDNS）与 `locoview`（LLMNR）两个名字，但 **Android 浏览器两个都解析不了** | ⚪ 客户端限制 | 手机上只能用 `IP:45763`；Windows 与 Apple/Linux 可用名字 | 可选：路由器本地 DNS |
+| K-ROOM-11 | 两个名字固定，局域网内两台手机都开门户时会撞名 | 🟡 | mDNS 会退化为 `locoview-<短ID>.local`；LLMNR 无冲突协商，Windows 取先应答者 | 多节点同时开门户时需要唯一名字 |
 | K-ROOM-4 | 房主断线 = 房间消失（无迁移） | ⚪ | 房主退出需所有人重进 | 第一阶段不做 |
 | K-ROOM-5 | 成员掉线宽限 30s | 🟡 | 长时间锁屏会被移除 | 可配置 |
 | K-ROOM-6 | 无 NAT 穿透（刻意） | ⚪ | 跨网不可用 | 定位就是局域网 |
@@ -71,7 +72,7 @@
 | K-ENG-2 | ~~UI 仅骨架~~ **已重做**：首页 / 房间 / 观看 / 设置 / 诊断 / 扫码 + 弹层 | ✅ 模拟器验证 | — | 观看页真实画面仍待双机 |
 | K-ENG-3 | 媒体链路已接线：采集 → 编码 → `MediaHub` → 接收 → 解码 → Surface | 🔵 | 真机侧编码与浏览器 MSE 播放已验；Android 接收端仍未验（K-MEDIA-13） | 双真机联调 |
 | K-ENG-4 | 前台投影服务：真机（Android 16）上 `dumpsys` 可见 `foregroundId=1001, types=0x20 (mediaProjection)`，Android 14+ 时序无异常 | ✅ 真机验证 | — | — |
-| K-ENG-5 | 120 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险 | 补 instrumented test 与门户 HTTP 测试 |
+| K-ENG-5 | 128 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序 / LLMNR 报文；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答 | 补 instrumented test 与门户 HTTP 测试 |
 | K-ENG-6 | 无 Compose UI 测试 | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 未接线：文案硬编码在 Compose 中，只有简体中文 | 🟡 | 英文界面缺失 | 抽到 `strings.xml` |
