@@ -11,9 +11,9 @@
 > 但接收端解码、音频输出、音画同步、观众间同步仍未在第二台手机上跑通。
 > 所有延迟与同步"目标值"来自 `docs/PRODUCT_REQUIREMENTS.md` §15，仍未实测。
 >
-> **alpha.3 变更摘要见 §17**；§1–§16 保留 alpha.2 的验收记录。
+> **alpha.4 变更摘要见 §18**；§17 为 alpha.3，§1–§16 保留 alpha.2 的验收记录。
 
-- 版本：`0.1.0-alpha.3`（§1–§16 记录的是 alpha.2 构建）
+- 版本：`0.1.0-alpha.4`（§1–§16 记录的是 alpha.2 构建）
 - 日期：2026-12-01
 - 主力验证设备：Android 模拟器，Pixel 6，API 34（`google_apis` x86_64，无相机）
 - 真机验证设备：OnePlus GM1911（OnePlus 7 Pro），Android 16（API 36），
@@ -257,13 +257,15 @@ IPv4/IPv6 地址格式化与网段粗判；二维码编解码（含密码不入�
 | 签名证书 | SHA-256 `b370f5dd5025ed8ec4f0c9e75fbb3ee733631f2d04cde096be1d851fc2d73526` |
 | R8 | `isMinifyEnabled=true`、`isShrinkResources=true`；为规避原生崩溃加 `-dontoptimize` |
 
-**未发布工作副本**（域名简化 + LLMNR + 延迟修复之后，2026-12-01 本地）：
+**alpha.4 构建结果**（域名简化 + LLMNR + 延迟修复之后，2026-12-01 本地）：
 
 | 项 | 结果 |
 |---|---|
-| 命令 | `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug` |
+| 命令 | `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug`、`:app:assembleRelease` |
 | 结果 | **BUILD SUCCESSFUL**；128 项单测 0 失败；Lint 0 error / 34 warning |
-| 产物 | `app-debug.apk`（debug，未重新出 release） |
+| release 产物 | `app-release.apk`，**7,256,859 字节**，`versionCode=4` / `versionName=0.1.0-alpha.4` |
+| SHA-256 | `bf0bccbc3478a1f18cf9d0ee872c91edcc6b7343d1a46c15ddea8a7de156de74` |
+| 签名 | 与 alpha.3 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
 
 **云端 CI 未在本轮重做后执行**；工作流文件保留，推送后需重新确认。
 
