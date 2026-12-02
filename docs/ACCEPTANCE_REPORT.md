@@ -732,6 +732,8 @@ issue #1（阻塞式推流写卡住 UDP 收包、无 ABR、MSE 追帧策略、fM
   `JsonExtTest` 等测试类，并扩充 fMP4 合流、`AudioClock`、`ClockSync`、
   `FrameOrderer`、`AdaptiveQuality` 用例。
 - release 构建与 APK 核对见 §23.4。
+- Android 14 模拟器（release 包）：`adb install -r` 成功，启动后首页正常渲染，
+  `logcat -b crash` 无输出。真机不在线，本版未做真机安装冒烟。
 
 ### 23.4 构建（alpha.9）
 
