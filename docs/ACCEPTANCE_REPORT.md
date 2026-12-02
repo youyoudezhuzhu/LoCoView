@@ -760,8 +760,9 @@ issue #1（阻塞式推流写卡住 UDP 收包、无 ABR、MSE 追帧策略、fM
 
 - Android 14 模拟器 `emulator-5554`（`sdk_gphone64_x86_64`，1080×2400，420dpi）；
   本轮无真机在线，所有结论仅代表模拟器 + PC Edge（headless，1280×900）。
-- debug 构建安装于模拟器，门户开启后通过 `adb forward tcp:45763 tcp:45763`
-  用 headless Edge 的 CDP 驱动验证。
+- 界面/门户/旋转的功能验证使用 debug 构建，门户开启后通过
+  `adb forward tcp:45763 tcp:45763` 用 headless Edge 的 CDP 驱动；
+  release 构建另做安装、启动与门户 HTTP 冒烟，见 §24.5。
 
 ### 24.2 已验证
 
@@ -800,3 +801,17 @@ issue #1（阻塞式推流写卡住 UDP 收包、无 ABR、MSE 追帧策略、fM
 - 浏览器声音延迟、音画同步与长时间稳定性；
 - headless 自动化里由脚本触发的「加入」不算用户手势，带声自动播放会被浏览器
   拦截；用真实鼠标事件点击后播放正常。真实用户点击加入本身即构成手势。
+
+### 24.5 release 构建（alpha.10）
+
+| 项 | 结果 |
+|---|---|
+| release 产物 | `app-release.apk`，7,322,519 字节，`versionCode=10` / `versionName=0.1.0-alpha.10` |
+| SHA-256 | `1f3860b88636c369155b89026c85794164459bdcaee03727a5df52ecda2af4dd` |
+| 签名 | 与 alpha.9 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
+| 内容核对 | 解包 `classes.dex` 后能搜到「VirtualDisplay 已重配」「共享时显示聊天悬浮窗」「聊天 · 浏览器观众」「屏幕旋转，采集已重配为」，确认打进去的是本版代码 |
+| debug 产物 | `app-debug.apk`，70,600,012 字节，SHA-256 `52c61661aac1ec654e810fb5ea80ea3c3e95b9ac7b2e19a1442ed36c7010bf62`；发布时重命名为 `LoCoView-v0.1.0-alpha.10-debug.apk` |
+| 安装冒烟 | Android 14 模拟器卸载 debug 后 `adb install` release 成功；启动首页正常渲染（身份区居中），设置页显示 `0.1.0-alpha.10`；开启门户后 `http://10.0.2.16:45763/` 返回 200、`/api/rooms` 返回合法 JSON；`logcat -b crash` 无输出 |
+
+release 包的门户/浏览器视频与旋转未单独复跑，相关功能验证基于同一代码的
+debug 构建（§24.2）。
