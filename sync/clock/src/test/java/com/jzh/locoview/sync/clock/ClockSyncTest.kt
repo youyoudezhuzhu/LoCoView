@@ -141,4 +141,48 @@ class ClockSyncTest {
         // 40ms 预算 / 30ppm => 1333 秒
         assertEquals(1333.33, DriftMath.secondsUntilBudgetMs(40.0, 30.0), 0.5)
     }
+
+    @Test
+    fun `丢弃负 RTT 异常样本`() {
+        val clock = FakeMonotonicClock()
+        val sync = ClockSync(clock)
+        clock.advanceMs(100)
+        val t1 = sync.beginPing()
+        // 模拟对端处理时间 (t3 - t2) 大于总往返 (t4 - t1)，导致负 RTT
+        clock.advanceMs(2)
+        sync.onPong(t1, t1 + 1_000_000L, t1 + 10_000_000L)
+        assertFalse(sync.estimate().valid, "负 RTT 样本不应参与同步估计")
+        assertEquals(0, sync.sampleCount())
+    }
+
+    @Test
+    fun `漂移外推以最优样本时刻为锚点而非已过期队首样本`() {
+        val clock = FakeMonotonicClock()
+        val sync = ClockSync(clock, windowSize = 8, sampleMaxAgeMs = 30_000)
+        // 早期样本（随后会过期）
+        clock.advanceMs(1_000)
+        val oldT1 = sync.beginPing()
+        clock.advanceMs(20)
+        sync.onPong(oldT1, oldT1 + 10_000_000L, oldT1 + 10_000_000L)
+
+        // 推进 40s，使早期样本过期；记录 3 个新样本，漂移 50ppm
+        clock.advanceMs(40_000)
+        val baseOffset = 5_000_000L
+        var tBest = 0L
+        repeat(3) { idx ->
+            clock.advanceMs(5_000)
+            val t1 = sync.beginPing()
+            val drift = (idx * 5_000L * 50.0).toLong()
+            val oneWay = if (idx == 2) 500_000L else 3_000_000L
+            clock.advanceNanos(oneWay * 2)
+            val s = sync.onPong(t1, t1 + oneWay + baseOffset + drift, t1 + oneWay + baseOffset + drift)
+            if (idx == 2) tBest = s.atMs
+        }
+        val est = sync.estimate()
+        assertTrue(est.valid)
+        assertEquals(tBest, est.anchorAtMs, "锚点应等于最优 min-RTT 样本的采集时刻")
+        // 在 tBest 同一时刻调用 toLocalNanos 不应叠加额外漂移
+        val remote = 100_000_000L
+        assertEquals(remote - est.offsetNanos, sync.toLocalNanos(remote, est))
+    }
 }

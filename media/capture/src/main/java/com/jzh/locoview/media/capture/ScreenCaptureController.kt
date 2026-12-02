@@ -42,6 +42,8 @@ class ScreenCaptureController(private val context: Context) {
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
     private var callback: Callback? = null
+    @Volatile
+    private var projectionCallback: MediaProjection.Callback? = null
 
     interface Callback {
         /** 用户撤销授权 / 系统停止。 */
@@ -101,12 +103,17 @@ class ScreenCaptureController(private val context: Context) {
         val thread = HandlerThread("locoview-projection").also { it.start() }
         handlerThread = thread
         handler = Handler(thread.looper)
-        p.registerCallback(object : MediaProjection.Callback() {
+        val mpCallback = object : MediaProjection.Callback() {
             override fun onStop() {
+                // 正常调用 release() 时会先清掉 projectionCallback 并注销；
+                // 防御已在消息队列中排队的旧 onStop 误杀新会话。
+                if (projectionCallback !== this) return
                 L.i(TAG, "MediaProjection 已被系统停止")
                 cb.onProjectionStopped()
             }
-        }, handler)
+        }
+        projectionCallback = mpCallback
+        p.registerCallback(mpCallback, handler)
     }
 
     /**
@@ -168,12 +175,14 @@ class ScreenCaptureController(private val context: Context) {
     fun release() {
         releaseDisplayOnly()
         currentSurface = null
-        runCatching {
-            projection?.unregisterCallback(object : MediaProjection.Callback() {})
+        val cb = projectionCallback
+        projectionCallback = null
+        callback = null
+        if (cb != null) {
+            runCatching { projection?.unregisterCallback(cb) }
         }
         runCatching { projection?.stop() }
         projection = null
-        callback = null
         handlerThread?.quitSafely()
         handlerThread = null
         handler = null

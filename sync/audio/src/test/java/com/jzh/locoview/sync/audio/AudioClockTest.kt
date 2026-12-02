@@ -81,4 +81,17 @@ class AudioClockTest {
         ac.onUnderrun(); ac.onUnderrun()
         assertEquals(2, ac.diagnostics().underruns)
     }
+
+    @Test
+    fun `首次硬件时间戳锚定不会把缓冲深度误算成时钟漂移`() {
+        val clock = FakeMonotonicClock()
+        val ac = AudioClock(clock, 48_000)
+        ac.onFramesWritten(4_800) // 100ms 写入
+        clock.advanceMs(80)       // 缓冲 80ms 后硬件刚播放到 0 帧
+        ac.onTimestamp(framePosition = 0, nanoTime = clock.nanos())
+        assertEquals(0.0, ac.diagnostics().driftPpm, 0.001, "首个硬件时间戳不应污染 driftPpm")
+        assertEquals(0L, ac.mediaTimeNanos())
+        clock.advanceMs(20)
+        assertEquals(20_000_000L, ac.mediaTimeNanos())
+    }
 }

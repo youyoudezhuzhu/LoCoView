@@ -73,13 +73,21 @@ class VideoDecoder(
         }
         val surfaceHolder = SurfaceProvider.current()
             ?: throw UserFacingException("视频显示还没有准备好")
+        if (!surfaceHolder.isValid) {
+            throw UserFacingException("视频显示表面已失效")
+        }
         val c = try {
             MediaCodec.createByCodecName(name)
         } catch (t: Throwable) {
             MediaCodec.createDecoderByType(mime)
         }
-        c.configure(fmt, surfaceHolder, null, 0)
-        c.start()
+        try {
+            c.configure(fmt, surfaceHolder, null, 0)
+            c.start()
+        } catch (t: Throwable) {
+            runCatching { c.release() }
+            throw t
+        }
         codec = c
         surface = surfaceHolder
         this.width = safeW
@@ -102,14 +110,26 @@ class VideoDecoder(
             return false
         }
         if (idx < 0) return false
-        val buf = c.getInputBuffer(idx) ?: return false
-        buf.clear()
-        buf.put(data)
+        val buf = c.getInputBuffer(idx)
+        if (buf == null) {
+            runCatching { c.queueInputBuffer(idx, 0, 0, 0L, 0) }
+            errorCount++
+            return false
+        }
         val ptsUs = presentationNanos / 1_000
+        if (data.size > buf.capacity()) {
+            L.w(TAG, "编码帧(${data.size}B)超出解码器输入缓冲(${buf.capacity()}B)，跳过该帧")
+            runCatching { c.queueInputBuffer(idx, 0, 0, ptsUs, 0) }
+            errorCount++
+            return false
+        }
+        buf.clear()
         try {
-            c.queueInputBuffer(idx, 0, data.size, ptsUs, if (keyFrame) 0 else 0)
+            buf.put(data)
+            c.queueInputBuffer(idx, 0, data.size, ptsUs, 0)
         } catch (t: Throwable) {
             L.w(TAG, "queueInputBuffer 失败: ${t.message}")
+            runCatching { c.queueInputBuffer(idx, 0, 0, ptsUs, 0) }
             errorCount++
             return false
         }
@@ -172,19 +192,14 @@ class VideoDecoder(
     /**
      * 清空解码器（严重失步 / 参考链断裂时）。
      *
-     * 两个要点：
-     * - `flush()` 之后编解码器回到 Flushed 子状态，**必须再 `start()`** 才能继续
-     *   `queueInputBuffer`（否则抛 IllegalStateException）；
-     * - flush 会丢掉所有排队中的输入与已解码未呈现的输出，这正是重锚需要的：
-     *   积压的旧帧一起清掉，延迟回到最低，等下一个 IDR 重新起步。
+     * 同步模式下 `flush()` 后编解码器自动保持 Running 状态，**不得再调 `start()`**
+     * （仅异步 Callback 模式才需要 `start()`；同步模式调 `start()` 会抛 IllegalStateException）。
      */
     @Synchronized
     fun reset() {
         val c = codec ?: return
-        runCatching {
-            c.flush()
-            c.start()
-        }
+        runCatching { c.flush() }
+            .onFailure { L.w(TAG, "flush 失败: ${it.message}") }
         errorCount++
     }
 
@@ -193,6 +208,7 @@ class VideoDecoder(
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         codec = null
+        surface = null
         L.d(TAG, "解码器已释放")
     }
 
@@ -215,6 +231,7 @@ class VideoDecoder(
      * 用可替换的持有者而不是构造函数注入，因为 Surface 在配置/旋转时会变。
      */
     object SurfaceProvider {
+        @Volatile
         private var current: Surface? = null
         fun set(surface: Surface?) { current = surface }
         fun current(): Surface? = current

@@ -62,15 +62,19 @@ class AudioClock(
     @Volatile
     private var driftPpm: Double = 0.0
     private var lastAnchorSampleAtMs: Long = 0
+    private var hasTimestampAnchor: Boolean = false
 
     val isAnchored: Boolean get() = anchored
+
+    /** 已写入 AudioTrack 的累计 PCM 帧数（线程安全读）。 */
+    @Synchronized
+    fun writtenFrames(): Long = framesWritten
 
     /**
      * 用 AudioTimestamp 锚定。`framePosition` 是"已呈现"的帧位置。
      *
-     * 注意 Android 的 `AudioTimestamp.nanoTime` 在 TIMEBASE_MONOTONIC 模式下
-     * 与 `System.nanoTime()` 同基准，可以直接用；若用 TIMEBASE_BOOTTIME
-     * 则必须转换成 elapsedRealtime。
+     * 注意 [nanoTime] 必须与构造传入的 [clock] 处于同一时基（例如都是 CLOCK_BOOTTIME）；
+     * `AudioTrack.getTimestamp()` 返回的是 `CLOCK_MONOTONIC`，调用方需先做时基换算。
      */
     @Synchronized
     fun onTimestamp(framePosition: Long, nanoTime: Long) {
@@ -78,12 +82,12 @@ class AudioClock(
         playedFrames = framePosition
         playedAtMonoNs = nanoTime
         val mediaNs = frameToNanos(framePosition)
-        // 计算漂移：旧锚点预测的 mediaNs vs 实测 mediaNs
-        if (anchored) {
+        // 仅在已有真实硬件时间戳锚点后才估算漂移，避免把首次写入→出声的缓冲深度当成时钟漂移
+        if (hasTimestampAnchor) {
             val predicted = anchorMediaNs + ((nanoTime - anchorMonoNs) * playbackRate).toLong()
             val errNs = mediaNs - predicted
             val elapsedMs = (clock.millis() - lastAnchorSampleAtMs).coerceAtLeast(1)
-            val ppm = errNs.toDouble() / (elapsedMs * 1_000.0) * 1_000_000.0 / 1000.0
+            val ppm = errNs.toDouble() / elapsedMs.toDouble()
             // 一阶低通，避免单次抖动污染
             driftPpm = driftPpm * 0.8 + ppm * 0.2
         }
@@ -91,6 +95,7 @@ class AudioClock(
         anchorMediaNs = mediaNs
         anchorMonoNs = nanoTime
         anchored = true
+        hasTimestampAnchor = true
         reanchors++
     }
 
@@ -114,7 +119,7 @@ class AudioClock(
     fun mediaTimeNanos(): Long {
         if (!anchored) return 0
         val now = clock.nanos()
-        val elapsed = ((now - anchorMonoNs) * playbackRate).toLong()
+        val elapsed = ((now - anchorMonoNs) * playbackRate).toLong().coerceAtLeast(0L)
         val predicted = anchorMediaNs + elapsed
         // 上限保护：不超过已写入的量（否则会"超前"，导致视频等音频永远等不到）
         val maxMedia = frameToNanos(framesWritten)
@@ -138,6 +143,7 @@ class AudioClock(
         anchorMediaNs = mediaTimeNanos
         anchorMonoNs = atNanos
         anchored = true
+        hasTimestampAnchor = false
         playedFrames = -1
     }
 
@@ -152,6 +158,8 @@ class AudioClock(
         framesWritten = 0
         playedFrames = -1
         anchored = false
+        hasTimestampAnchor = false
+        lastAnchorSampleAtMs = 0
         driftPpm = 0.0
     }
 

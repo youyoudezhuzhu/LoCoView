@@ -80,15 +80,32 @@ object VideoEncoderConfig {
             throw IllegalStateException("设备没有可用的 H.264 硬件编码器")
         }
 
-        // 按编码器能力裁剪
+        // 按编码器能力裁剪（包括竖屏/高分「原画」超出单个维度上限或像素面积上限的场景）
         val vc = info.getCapabilitiesForType(mime).videoCapabilities
+        val wAlign = runCatching { vc.widthAlignment }.getOrDefault(2).coerceAtLeast(2)
+        val hAlign = runCatching { vc.heightAlignment }.getOrDefault(2).coerceAtLeast(2)
         val maxW: Int = runCatching { vc.supportedWidths.upper.toInt() }.getOrNull() ?: 4096
         val maxH: Int = runCatching { vc.supportedHeights.upper.toInt() }.getOrNull() ?: 4096
-        if (width > maxW || height > maxH) {
-            val scale = minOf(maxW.toDouble() / width, maxH.toDouble() / height)
-            width = ((width * scale).toInt() / 2) * 2
-            height = ((height * scale).toInt() / 2) * 2
-            adjustments += "超出编码器上限，已降到 ${width}x$height"
+        val minW: Int = runCatching { vc.supportedWidths.lower.toInt() }.getOrNull() ?: 16
+        val minH: Int = runCatching { vc.supportedHeights.lower.toInt() }.getOrNull() ?: 16
+        val origW = width
+        val origH = height
+        if (width > maxW || height > maxH || !runCatching { vc.isSizeSupported(width, height) }.getOrDefault(true)) {
+            var scale = minOf(1.0, maxW.toDouble() / width, maxH.toDouble() / height)
+            // 先按宽高上限缩放，若因总宏块面积超限仍不支持，逐步缩小直到 isSizeSupported 通过
+            var candidateW = ((width * scale).toInt() / wAlign * wAlign).coerceIn(minW, maxW)
+            var candidateH = ((height * scale).toInt() / hAlign * hAlign).coerceIn(minH, maxH)
+            var guard = 0
+            while (guard++ < 8 && !runCatching { vc.isSizeSupported(candidateW, candidateH) }.getOrDefault(true)) {
+                scale *= 0.85
+                candidateW = ((width * scale).toInt() / wAlign * wAlign).coerceIn(minW, maxW)
+                candidateH = ((height * scale).toInt() / hAlign * hAlign).coerceIn(minH, maxH)
+            }
+            width = candidateW
+            height = candidateH
+            if (width != origW || height != origH) {
+                adjustments += "超出编码器上限，已降到 ${width}x$height"
+            }
         }
         // 公开 API 只有 getAchievableFrameRatesFor(w, h)，返回 Range<Integer>?；
         // 部分设备/尺寸上返回 null，拿不到就按 60 保守处理（编码器自己会裁剪）
@@ -159,22 +176,28 @@ object VideoEncoderConfig {
         }
     }
 
-    /** 找硬件编码器（跳过软编 `OMX.google`，除非没有别的）。 */
+    /**
+     * 找硬件编码器（跳过软编 `OMX.google`，除非没有别的）。
+     *
+     * 优先选原生支持 `(width, height)` 的编码器；若竖屏/高分原画超出所有编码器直接上限，
+     * 退回同 MIME 最佳硬件编码器，交给 [negotiate] 等比缩放到其上限而不是直接崩溃。
+     */
     fun findEncoder(mime: String, width: Int, height: Int, fps: Int): MediaCodecInfo? {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        val candidates = list.codecInfos.filter { info ->
-            !info.isEncoder && false || info.isEncoder
-        }.filter { info ->
-            info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
-        }.filter { info ->
+        val allForMime = list.codecInfos.filter { info ->
+            info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+        }
+        if (allForMime.isEmpty()) return null
+        val exactMatch = allForMime.filter { info ->
             runCatching {
                 val vc = info.getCapabilitiesForType(mime).videoCapabilities
                 vc.isSizeSupported(width, height)
             }.getOrDefault(false)
         }
-        // 硬件优先
-        return candidates.firstOrNull { !it.name.startsWith("OMX.google") && !it.name.startsWith("c2.android") }
-            ?: candidates.firstOrNull()
+        fun pickBest(pool: List<MediaCodecInfo>): MediaCodecInfo? =
+            pool.firstOrNull { !it.name.startsWith("OMX.google") && !it.name.startsWith("c2.android") }
+                ?: pool.firstOrNull()
+        return pickBest(exactMatch) ?: pickBest(allForMime)
     }
 
     /** 供诊断显示：设备能力摘要。 */

@@ -69,9 +69,11 @@ class ClockSync(
         val sampleCount: Int,
         /** 本次估计相对于上次的变化量，用于诊断"时钟被调整"的告警。 */
         val jumped: Boolean,
+        /** min-RTT 样本采集时的本地单调毫秒，用于漂移线性外推基准。 */
+        val anchorAtMs: Long = 0L,
     ) {
         companion object {
-            val INVALID = Estimate(false, 0, 0, Long.MAX_VALUE, 0.0, 0, false)
+            val INVALID = Estimate(false, 0, 0, Long.MAX_VALUE, 0.0, 0, false, 0L)
         }
     }
 
@@ -88,8 +90,11 @@ class ClockSync(
     fun onPong(t1: Long, t2: Long, t3: Long): Sample {
         val t4 = clock.nanos()
         val sample = Sample(t1 = t1, t2 = t2, t3 = t3, t4 = t4, atMs = clock.millis())
-        samples.addLast(sample)
-        while (samples.size > windowSize) samples.removeFirst()
+        // 丢弃异常的负 RTT 样本（例如对端时间戳错乱或乱序回包）
+        if (sample.rttNanos >= 0L) {
+            samples.addLast(sample)
+            while (samples.size > windowSize) samples.removeFirst()
+        }
         return sample
     }
 
@@ -97,7 +102,7 @@ class ClockSync(
     @Synchronized
     fun estimate(): Estimate {
         val now = clock.millis()
-        val valid = samples.filter { now - it.atMs <= sampleMaxAgeMs }
+        val valid = samples.filter { it.rttNanos >= 0L && now - it.atMs <= sampleMaxAgeMs }
         if (valid.isEmpty()) return Estimate.INVALID
 
         // min-RTT 滤波：排队只会让 RTT 变大
@@ -113,6 +118,7 @@ class ClockSync(
             driftPpm = drift,
             sampleCount = valid.size,
             jumped = false,
+            anchorAtMs = best.atMs,
         )
     }
 
@@ -129,7 +135,7 @@ class ClockSync(
         val meanO = valid.map { it.offsetNanos.toDouble() }.average()
         var num = 0.0
         var den = 0.0
-        valid.forEachIndexed { i, s ->
+        valid.forEach { s ->
             val x = (s.atMs - valid.first().atMs).toDouble() - meanT
             val y = s.offsetNanos.toDouble() - meanO
             num += x * y
@@ -149,9 +155,9 @@ class ClockSync(
     @Synchronized
     fun toRemoteNanos(localNanos: Long, est: Estimate = estimate()): Long {
         if (!est.valid || est.driftPpm == 0.0) return localNanos + est.offsetNanos
-        // 漂移补偿：按"相对首个样本的时间"线性外推
-        val anchor = samples.firstOrNull()?.atMs ?: clock.millis()
-        val elapsedMs = (clock.millis() - anchor).toDouble()
+        // 漂移补偿：相对最优样本采集时刻线性外推，而非可能已过期的队首样本
+        val anchor = if (est.anchorAtMs > 0L) est.anchorAtMs else clock.millis()
+        val elapsedMs = (clock.millis() - anchor).coerceAtLeast(0L).toDouble()
         // ppm 的定义就是"每毫秒偏移多少纳秒"，所以直接乘 elapsedMs
         val extraNanos = elapsedMs * est.driftPpm
         return localNanos + est.offsetNanos + extraNanos.toLong()
@@ -161,8 +167,8 @@ class ClockSync(
     @Synchronized
     fun toLocalNanos(remoteNanos: Long, est: Estimate = estimate()): Long {
         if (!est.valid || est.driftPpm == 0.0) return remoteNanos - est.offsetNanos
-        val anchor = samples.firstOrNull()?.atMs ?: clock.millis()
-        val elapsedMs = (clock.millis() - anchor).toDouble()
+        val anchor = if (est.anchorAtMs > 0L) est.anchorAtMs else clock.millis()
+        val elapsedMs = (clock.millis() - anchor).coerceAtLeast(0L).toDouble()
         val extraNanos = elapsedMs * est.driftPpm
         return remoteNanos - est.offsetNanos - extraNanos.toLong()
     }

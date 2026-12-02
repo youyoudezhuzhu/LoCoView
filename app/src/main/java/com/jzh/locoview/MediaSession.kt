@@ -58,13 +58,19 @@ class MediaSession(
     @Volatile private var recordReceivedAudio = recordReceivedAudio
     @Volatile private var recorder: PcmWavRecorder? = null
 
-    private var subscriber: com.jzh.locoview.media.transport.MediaSubscriber? = null
-    private var receiver: MediaReceiver? = null
-    private var decoder: VideoDecoder? = null
-    private var audio: AudioPlayer? = null
-    private var scheduler: VideoScheduler? = null
-    private var roomClock: RoomClock? = null
+    private val decoderLock = Any()
+    private val generation = AtomicLong(0)
+
+    @Volatile private var subscriber: com.jzh.locoview.media.transport.MediaSubscriber? = null
+    @Volatile private var receiver: MediaReceiver? = null
+    @Volatile private var decoder: VideoDecoder? = null
+    @Volatile private var audio: AudioPlayer? = null
+    @Volatile private var scheduler: VideoScheduler? = null
+    @Volatile private var roomClock: RoomClock? = null
     private val metrics = SyncMetrics()
+
+    @Volatile private var volume: Float = 1f
+    @Volatile private var muted: Boolean = false
 
     @Volatile private var audioSampleRate = 48_000
     @Volatile private var audioChannels = 2
@@ -74,12 +80,23 @@ class MediaSession(
     @Volatile private var waitingForKeyFrame = true
     /** 编码器下发的 SPS/PPS/VPS（Annex-B），用于正确配置解码器。 */
     @Volatile private var csd: List<ByteArray> = emptyList()
-    /** 第一帧音频的本地到达时刻；音频媒体时间 0 对应这里。 */
+    /**
+     * 音频锚点：把某帧音频的「共享者采集时刻（映射到本机时钟）」与它进入
+     * AudioTrack 时的流位置（纳秒）绑定。
+     *
+     * 这样当 AudioTrack 真实播放到 mediaTimeNanos 时，当前听到的声音对应的
+     * 本地采集时刻 = audioAnchorLocalNs + (mediaTimeNanos - audioAnchorMediaNs)，
+     * 与视频的 targetLocal 完全处于同一个语义域，消除固定偏移与每 3 秒 RESYNC 循环。
+     */
     @Volatile private var audioAnchorLocalNs = 0L
     @Volatile private var audioAnchorMediaNs = 0L
+    @Volatile private var audioAnchorTrusted = false
+    @Volatile private var lastAudioDroppedForAnchor = 0L
 
     private val audioFramesWritten = AtomicLong(0)
     private var renderLoopJob: Job? = null
+    private var clockRefreshJob: Job? = null
+    private var statsSampleJob: Job? = null
 
     /** 最近一次解码输出的 PTS（纳秒），供调度循环读取。 */
     @Volatile private var lastDecodedPtsNanos = -1L
@@ -118,6 +135,7 @@ class MediaSession(
         userId: String?,
     ) {
         stop()
+        val myGen = generation.incrementAndGet()
         // 计数器按「本次观看会话」计：上一次共享/观看留下的 count.* 混进报告会误导判断
         // （例如观众的报告里出现 count.videoFramesSent）。
         diagnostics.reset()
@@ -139,17 +157,26 @@ class MediaSession(
 
         // 1) 订阅（拿到本地接收端口）
         var localPort = port
+        var createdSub: com.jzh.locoview.media.transport.MediaSubscriber? = null
         if (host != null && ticket != null && userId != null) {
             val sub = com.jzh.locoview.media.transport.MediaSubscriber(host, port, ticket)
             try {
                 localPort = sub.subscribe(userId)
-                subscriber = sub
+                createdSub = sub
             } catch (t: Throwable) {
+                runCatching { sub.close() }
+                if (generation.get() != myGen) return
                 L.e(TAG, "订阅媒体流失败: ${t.message}", t)
                 onError(t.message ?: "订阅媒体流失败")
                 return
             }
         }
+        // subscribe() 最多阻塞 1.5s，若期间 stop() 已调用则立即释放，避免产生僵尸会话。
+        if (generation.get() != myGen) {
+            runCatching { createdSub?.close() }
+            return
+        }
+        subscriber = createdSub
 
         val recv = MediaReceiver(
             scope = scope,
@@ -160,7 +187,7 @@ class MediaSession(
                     handleAudioFrame(frame)
                 override fun onNeedKeyFrame() {
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
-                    onNeedKeyFrame()
+                    requestKeyFrameInternal()
                 }
 
                 override fun onVideoStreamBroken() {
@@ -169,42 +196,48 @@ class MediaSession(
                     // 与"3 秒没关键帧"的超时请求分开计数：报告里两者比例能区分
                     // 「丢包打断参考链」和「关键帧迟迟不到」。
                     diagnostics.inc(DiagnosticsCollector.Names.STREAM_BROKEN)
-                    waitingForKeyFrame = true
-                    pendingResync = false
-                    lastSubmittedPtsNanos = 0
-                    decoder?.reset()
-                    onNeedKeyFrame()
+                    synchronized(decoderLock) {
+                        waitingForKeyFrame = true
+                        pendingResync = false
+                        lastSubmittedPtsNanos = 0
+                        decoder?.reset()
+                    }
+                    requestKeyFrameInternal()
                 }
             },
             port = localPort,
             // 与订阅共用同一个 socket：媒体回包发往订阅包的源端口。
-            sharedSocket = subscriber?.receiveSocket,
+            sharedSocket = createdSub?.receiveSocket,
         )
         receiver = recv
         if (recordReceivedAudio) startRecorder()
         recv.start()
 
         // 每 2 秒刷新一次房间时钟（时钟本身在控制通道里持续采样）
-        scope.launch {
-            while (isActive) {
+        clockRefreshJob?.cancel()
+        clockRefreshJob = scope.launch {
+            while (isActive && generation.get() == myGen) {
                 delay(2_000)
+                if (generation.get() != myGen) break
                 rc.refresh()
-                metrics.clockRttNanos = rc.mapping().rttNanos
-                metrics.clockOffsetNanos = rc.mapping().offsetNanos
-                metrics.driftPpm = rc.mapping().driftPpm
-                metrics.clockTrusted = rc.mapping().trusted
+                val m = rc.mapping()
+                metrics.clockRttNanos = m.rttNanos
+                metrics.clockOffsetNanos = m.offsetNanos
+                metrics.driftPpm = m.driftPpm
+                metrics.clockTrusted = m.trusted
                 metrics.profile = profile
                 val st = recv.stats()
                 metrics.packetLossRate = st.lossRate
-                diagnostics.record(DiagnosticsCollector.Names.CLOCK_RTT_MS, rc.mapping().rttNanos / 1e6)
-                diagnostics.record(DiagnosticsCollector.Names.CLOCK_OFFSET_MS, rc.mapping().offsetNanos / 1e6)
-                diagnostics.record(DiagnosticsCollector.Names.DRIFT_PPM, rc.mapping().driftPpm)
+                diagnostics.record(DiagnosticsCollector.Names.CLOCK_RTT_MS, m.rttNanos / 1e6)
+                diagnostics.record(DiagnosticsCollector.Names.CLOCK_OFFSET_MS, m.offsetNanos / 1e6)
+                diagnostics.record(DiagnosticsCollector.Names.DRIFT_PPM, m.driftPpm)
                 diagnostics.record(DiagnosticsCollector.Names.LOSS_PCT, st.lossRate * 100)
             }
         }
         // 每秒采样：报告里必须能同时看到「收到多少帧 / 解码多少帧 / 调度丢多少帧」，
         // 否则没法判断卡顿发生在网络、解码还是同步调度。
-        scope.launch {
+        statsSampleJob?.cancel()
+        statsSampleJob = scope.launch {
             var lastDecoded = 0L
             var lastReceived = 0L
             var lastBytes = 0L
@@ -216,8 +249,9 @@ class MediaSession(
             var lastWavDropped = 0L
             var wavCapLogged = false
             var wavErrorLogged = false
-            while (isActive) {
+            while (isActive && generation.get() == myGen) {
                 delay(1_000)
+                if (generation.get() != myGen) break
                 val st = runCatching { recv.stats() }.getOrNull() ?: continue
                 val decoded = metrics.framesRendered
                 val sc = runCatching { sched.stats() }.getOrDefault(VideoScheduler.Stats())
@@ -289,25 +323,46 @@ class MediaSession(
         }
         // 订阅是异步启动的：Surface 可能先于 start() 就绪，那时尺寸未知会被跳过，
         // 这里补一次初始化，避免画面一直黑屏。
-        if (VideoDecoder.SurfaceProvider.current() != null) initDecoder()
+        if (VideoDecoder.SurfaceProvider.current()?.isValid == true) initDecoder()
         L.i(TAG, "媒体接收已启动 :$port mime=$videoMime ${videoWidth}x$videoHeight audio=${audioSampleRate}Hz")
     }
 
     /** 用户 Surface 就绪后调用；解码器在此初始化。 */
     fun attachSurface(surface: Surface) {
-        VideoDecoder.SurfaceProvider.set(surface)
-        if (videoWidth <= 0 || videoHeight <= 0) {
-            L.w(TAG, "还不知道视频尺寸，等首帧后再初始化解码器")
-            return
+        synchronized(decoderLock) {
+            VideoDecoder.SurfaceProvider.set(surface)
+            if (videoWidth <= 0 || videoHeight <= 0) {
+                L.w(TAG, "还不知道视频尺寸，等首帧后再初始化解码器")
+                return
+            }
+            initDecoderLocked()
         }
-        initDecoder()
+    }
+
+    /** Surface 销毁时立即解绑并释放解码器，避免后续向失效 Surface 配置或渲染崩溃。 */
+    fun detachSurface() {
+        synchronized(decoderLock) {
+            VideoDecoder.SurfaceProvider.set(null)
+            runCatching { decoder?.release() }
+            decoder = null
+            waitingForKeyFrame = true
+            pendingResync = false
+            lastSubmittedPtsNanos = 0
+        }
     }
 
     private fun initDecoder() {
+        synchronized(decoderLock) { initDecoderLocked() }
+    }
+
+    private fun initDecoderLocked() {
         val w = videoWidth
         val h = videoHeight
         if (w <= 0 || h <= 0) return
-        decoder?.release()
+        val surf = VideoDecoder.SurfaceProvider.current()
+        if (surf == null || !surf.isValid) return
+        runCatching { decoder?.release() }
+        decoder = null
         val dec = VideoDecoder(
             onOutputAvailable = { ptsUs ->
                 lastDecodedPtsNanos = ptsUs * 1_000
@@ -326,9 +381,10 @@ class MediaSession(
             waitingForKeyFrame = true
             pendingResync = false
             lastSubmittedPtsNanos = 0
-            onNeedKeyFrame()
+            requestKeyFrameInternal()
             L.i(TAG, "解码器就绪 ${w}x$h $videoMime")
         } catch (t: Throwable) {
+            runCatching { dec.release() }
             L.e(TAG, "解码器初始化失败: ${t.message}", t)
         }
     }
@@ -339,17 +395,31 @@ class MediaSession(
         recorder?.write(frame.payload, 0, frame.payload.size)
         if (audio == null) {
             audio = AudioPlayer(clock, audioSampleRate, audioChannels, profile.audioBufferMs).also {
+                it.setVolume(volume)
+                it.setMuted(muted)
                 runCatching { it.start() }
             }
             metrics.profile = profile
         }
         val player = audio ?: return
         if (!player.isReady) return
-        if (audioAnchorLocalNs == 0L) {
-            // 音频主时钟的 0 点 = 第一帧音频到达本机的时刻。
-            // 视频帧的呈现时刻用同一个本地单调时钟表示，两者才能直接比较。
-            audioAnchorLocalNs = clock.nanos()
-            audioAnchorMediaNs = player.audioClock.mediaTimeNanos()
+        val rc = roomClock
+        val trusted = rc?.isTrusted == true
+        val droppedNow = player.droppedFrameCount()
+        val needAnchor = audioAnchorLocalNs == 0L ||
+            (!audioAnchorTrusted && trusted) ||
+            droppedNow != lastAudioDroppedForAnchor
+        if (needAnchor) {
+            val captureLocalNs = if (rc != null && frame.captureNanos > 0L) {
+                rc.toLocalPresentationNanos(frame.captureNanos)
+            } else {
+                clock.nanos()
+            }
+            val nextFramePos = player.nextTrackFramePosition()
+            audioAnchorMediaNs = nextFramePos * 1_000_000_000L / audioSampleRate
+            audioAnchorLocalNs = captureLocalNs
+            audioAnchorTrusted = trusted
+            lastAudioDroppedForAnchor = droppedNow
         }
         val written = player.write(frame.payload, 0, frame.payload.size)
         if (written > 0) {
@@ -369,50 +439,52 @@ class MediaSession(
             metrics.e2eLatencyMs = lastE2eMs
         }
 
-        var dec = decoder
-        if (dec == null && videoWidth > 0 && videoHeight > 0 &&
-            VideoDecoder.SurfaceProvider.current() != null
-        ) {
-            initDecoder()
-            dec = decoder
-        }
-        if (dec == null) {
-            if (videoWidth <= 0) onNeedKeyFrame()
-            return
-        }
-
-        if (pendingResync) {
-            // 解码器内部积压了过多旧帧（落后超过重锚阈值）：清空重来。
-            // 只丢输出帧是没用的——积压还在，画面会一直卡住。
-            pendingResync = false
-            L.w(TAG, "视频严重落后，重置解码器并等待关键帧")
-            dec.reset()
-            waitingForKeyFrame = true
-            lastSubmittedPtsNanos = 0
-            onNeedKeyFrame()
-        }
-
-        if (frame.config) {
-            val firstCsd = csd.isEmpty()
-            csd = listOf(frame.payload)
-            // 解码器若在拿到 SPS/PPS 之前就初始化了，且还没输出过画面，则用真实 CSD 重建。
-            if (firstCsd && metrics.framesRendered == 0L) {
-                initDecoder()
-                if (decoder !== dec) return
+        synchronized(decoderLock) {
+            var dec = decoder
+            if (dec == null && videoWidth > 0 && videoHeight > 0 &&
+                VideoDecoder.SurfaceProvider.current()?.isValid == true
+            ) {
+                initDecoderLocked()
+                dec = decoder
             }
-            decoder?.submitFrame(frame.payload, monotonicPts(targetLocal), keyFrame = true)
-            return
-        }
+            if (dec == null) {
+                if (videoWidth <= 0) requestKeyFrameInternal()
+                return
+            }
 
-        if (waitingForKeyFrame && !frame.keyFrame) {
-            // 解码器必须从 IDR 开始，非关键帧先丢。
-            return
-        }
-        if (frame.keyFrame) waitingForKeyFrame = false
+            if (pendingResync) {
+                // 解码器内部积压了过多旧帧（落后超过重锚阈值）：清空重来。
+                // 只丢输出帧是没用的——积压还在，画面会一直卡住。
+                pendingResync = false
+                L.w(TAG, "视频严重落后，重置解码器并等待关键帧")
+                dec.reset()
+                waitingForKeyFrame = true
+                lastSubmittedPtsNanos = 0
+                requestKeyFrameInternal()
+            }
 
-        // 所有编码帧都送入解码器（丢 P 帧会破坏参考链）；
-        // 真正的"等待/渲染/丢弃"在解码输出时按音频时钟决定。
-        dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame)
+            if (frame.config) {
+                val firstCsd = csd.isEmpty()
+                csd = listOf(frame.payload)
+                // 解码器若在拿到 SPS/PPS 之前就初始化了，且还没输出过画面，则用真实 CSD 重建。
+                if (firstCsd && metrics.framesRendered == 0L) {
+                    initDecoderLocked()
+                    if (decoder !== dec) return
+                }
+                decoder?.submitFrame(frame.payload, monotonicPts(targetLocal), keyFrame = true)
+                return
+            }
+
+            if (waitingForKeyFrame && !frame.keyFrame) {
+                // 解码器必须从 IDR 开始，非关键帧先丢。
+                return
+            }
+            if (frame.keyFrame) waitingForKeyFrame = false
+
+            // 所有编码帧都送入解码器（丢 P 帧会破坏参考链）；
+            // 真正的"等待/渲染/丢弃"在解码输出时按音频时钟决定。
+            dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame)
+        }
     }
 
     /**
@@ -472,19 +544,33 @@ class MediaSession(
     /** 当前"能被听到"的音频对应的本地单调时刻；没有音频时返回 0。 */
     private fun audioPresentationLocalNanos(): Long {
         val player = audio ?: return 0L
-        if (audioAnchorLocalNs == 0L) return 0L
+        val anchorLocal = audioAnchorLocalNs
+        if (anchorLocal == 0L || !player.audioClock.isAnchored) return 0L
         val mediaNs = player.audioClock.mediaTimeNanos()
-        if (mediaNs <= 0L) return 0L
-        return audioAnchorLocalNs + (mediaNs - audioAnchorMediaNs)
+        return anchorLocal + (mediaNs - audioAnchorMediaNs)
     }
 
-    /** 请求关键帧：优先走订阅通道（UDP 直达共享者），不行再等房间侧。 */
+    private fun requestKeyFrameInternal() {
+        requestKeyFrameViaSubscriber()
+        onNeedKeyFrame()
+    }
+
+    /** 请求关键帧：走订阅通道（IO 线程发 UDP 直达共享者），避免主线程 NetworkOnMainThreadException。 */
     fun requestKeyFrameViaSubscriber() {
-        subscriber?.requestKeyFrame()
+        val sub = subscriber ?: return
+        scope.launch(Dispatchers.IO) { sub.requestKeyFrame() }
     }
 
-    fun setVolume(v: Float) = audio?.setVolume(v)
-    fun setMuted(m: Boolean) = audio?.setMuted(m)
+    fun setVolume(v: Float) {
+        volume = v.coerceIn(0f, 1f)
+        audio?.setVolume(volume)
+    }
+
+    fun setMuted(m: Boolean) {
+        muted = m
+        audio?.setMuted(m)
+    }
+
     fun audioBufferMs(): Double = audio?.bufferDepthMs() ?: 0.0
 
     /**
@@ -546,24 +632,44 @@ class MediaSession(
     /** 订阅/解码失败回调（由调用方决定是否提示用户）。 */
     var onError: (String) -> Unit = {}
 
+    /** 立刻失效当前会话代数（主线程可安全调用，阻止并发中的 start() 继续拉起资源）。 */
+    fun markStopping() {
+        generation.incrementAndGet()
+    }
+
     fun stop() {
-        runCatching { subscriber?.close() }
+        generation.incrementAndGet()
+        clockRefreshJob?.cancel()
+        clockRefreshJob = null
+        statsSampleJob?.cancel()
+        statsSampleJob = null
+        renderLoopJob?.cancel()
+        renderLoopJob = null
+        val sub = subscriber
         subscriber = null
-        runCatching { receiver?.stop() }
+        val recv = receiver
         receiver = null
+        runCatching { recv?.stop() }
+        runCatching { sub?.close() }
         stopRecorder()
-        runCatching { decoder?.release() }
-        decoder = null
+        synchronized(decoderLock) {
+            runCatching { decoder?.release() }
+            decoder = null
+            waitingForKeyFrame = true
+            pendingResync = false
+            lastSubmittedPtsNanos = 0
+            lastDecodedPtsNanos = -1
+            csd = emptyList()
+        }
         runCatching { audio?.release() }
         audio = null
         scheduler = null
         roomClock = null
-        renderLoopJob?.cancel()
-        renderLoopJob = null
-        waitingForKeyFrame = true
-        pendingResync = false
-        lastSubmittedPtsNanos = 0
-        lastDecodedPtsNanos = -1
+        audioAnchorLocalNs = 0L
+        audioAnchorMediaNs = 0L
+        audioAnchorTrusted = false
+        lastAudioDroppedForAnchor = 0L
+        audioFramesWritten.set(0)
         L.i(TAG, "媒体接收已停止")
     }
 

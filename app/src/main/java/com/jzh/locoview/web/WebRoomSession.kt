@@ -111,13 +111,19 @@ class WebRoomSession(
     private var flushJob: Job? = null
     private var mediaJob: Job? = null
     private var retryJob: Job? = null
+    private var audioTimeoutJob: Job? = null
     private var subscriber: MediaSubscriber? = null
     private var receiver: MediaReceiver? = null
     private var encoder: Fmp4VideoEncoder? = null
     private var audioEncoder: Fmp4AudioEncoder? = null
     private var audioWorker: AudioEncodeWorker? = null
     private var timeline: MediaTimeline? = null
+    @Volatile
     private var sharingKey: String? = null
+    /** 每次媒体流停止/重建自增，供浏览器识别分辨率变更或重开共享并重建 MSE。 */
+    @Volatile
+    var streamGeneration: Int = 0
+        private set
 
     /** 合流封装状态；配置帧和样本可能来自不同线程，统一用这个锁保护。 */
     private val muxLock = Any()
@@ -323,7 +329,7 @@ class WebRoomSession(
 
     fun updateProfile(nickname: String, avatar: String): Boolean {
         val clean = UserProfile.sanitizeNickname(nickname) ?: return false
-        val safeAvatar = avatar.trim().take(8).ifBlank { profile.avatar }
+        val safeAvatar = sanitizeAvatar(avatar, profile.avatar)
         profile = profile.copy(nickname = clean, avatar = safeAvatar)
         client.updateProfile(clean, safeAvatar)
         return true
@@ -346,7 +352,9 @@ class WebRoomSession(
             return
         }
         val key = sharingKeyOf(state)
-        if (key == sharingKey && (mediaJob?.isActive == true || videoStatus == "playing")) return
+        if (key == sharingKey &&
+            (mediaJob?.isActive == true || videoStatus == "playing" || videoStatus == "connecting")
+        ) return
         sharingKey = key
         startMedia(state, sharing)
     }
@@ -397,9 +405,11 @@ class WebRoomSession(
         mediaJob = scope.launch {
             val mediaHost = sharing.sharerAddress.ifBlank { state.summary.hostAddress }
             if (mediaHost.isBlank() || sharing.mediaPort <= 0) {
-                videoStatus = "error"
-                videoError = "共享者没有上报可用的媒体地址"
-                scheduleRetry(key)
+                if (key == sharingKey) {
+                    videoStatus = "error"
+                    videoError = "共享者没有上报可用的媒体地址"
+                    scheduleRetry(key)
+                }
                 return@launch
             }
             val sub = MediaSubscriber(mediaHost, sharing.mediaPort, state.mediaToken)
@@ -408,13 +418,15 @@ class WebRoomSession(
             } catch (t: Throwable) {
                 L.w(TAG, "浏览器会话订阅失败: ${t.message}")
                 runCatching { sub.close() }
-                videoStatus = "error"
-                videoError = t.message ?: "无法订阅共享者的媒体流"
-                scheduleRetry(key)
+                if (!closed && isActive && key == sharingKey) {
+                    videoStatus = "error"
+                    videoError = t.message ?: "无法订阅共享者的媒体流"
+                    scheduleRetry(key)
+                }
                 return@launch
             }
-            if (closed) {
-                sub.close()
+            if (!isActive || closed || key != sharingKey) {
+                runCatching { sub.close() }
                 return@launch
             }
             subscriber = sub
@@ -470,8 +482,10 @@ class WebRoomSession(
                 }
                 // 音频帧可能迟迟不来（例如共享者没有播放任何声音）；
                 // 不能让视频一直等音频，超时后先发纯视频。
-                scope.launch {
+                audioTimeoutJob?.cancel()
+                audioTimeoutJob = scope.launch {
                     delay(2_000)
+                    if (!isActive || closed || key != sharingKey) return@launch
                     synchronized(muxLock) {
                         if (muxer == null) {
                             forceVideoOnly = true
@@ -633,15 +647,21 @@ class WebRoomSession(
     }
 
     private fun stopMedia(clearStatus: Boolean = true) {
+        streamGeneration++
         mediaJob?.cancel(); mediaJob = null
         retryJob?.cancel(); retryJob = null
-        // 先发 UNSUBSCRIBE 再关 socket：反过来的话共享者会留下一个"幽灵观众"。
-        L.i(TAG, "停媒体：关闭订阅")
-        runCatching { subscriber?.close() }
-        subscriber = null
+        audioTimeoutJob?.cancel(); audioTimeoutJob = null
+        // 先停接收循环，再发 UNSUBSCRIBE 并关闭共享 socket，避免收包线程撞上已关 fd 或把尾帧塞给正在销毁的编码器。
         L.i(TAG, "停媒体：停止接收")
         runCatching { receiver?.stop() }
         receiver = null
+        L.i(TAG, "停媒体：关闭订阅")
+        runCatching { subscriber?.close() }
+        subscriber = null
+        // 断开旧的浏览器分片 HTTP 流，避免分辨率变更或重开共享时新旧 init/moof 混流导致 MSE 报错或冻帧。
+        val activeStreams = streams.toList()
+        streams.clear()
+        activeStreams.forEach { it.close() }
         L.i(TAG, "停媒体：完成")
         // 先停音频编码工作线程再释放 MediaCodec，避免并发访问已释放实例。
         audioWorker?.stop()
@@ -785,6 +805,7 @@ class WebRoomSession(
             put("status", videoStatus)
             put("error", videoError ?: "")
             put("mime", codecMime)
+            put("gen", streamGeneration)
             put("streamBroken", streamBrokenCount.get())
             put("keyFrameRequests", keyFrameRequests.get())
             put("droppedSegments", streamSegmentsDropped.get())
@@ -853,6 +874,7 @@ class WebRoomSession(
         streams.clear()
         observerJob?.cancel(); observerJob = null
         flushJob?.cancel(); flushJob = null
+        runCatching { client.closeNow() }
         scope.cancel()
     }
 
@@ -864,13 +886,27 @@ class WebRoomSession(
         private const val AUDIO_QUEUE_CAPACITY = 24
         private const val DROP_KEYFRAME_COOLDOWN_MS = 1_500L
 
+        /** 保留完整 ZWJ/肤色组合 Emoji，避免按 UTF-16 `.take(8)` 硬切产生孤代理。 */
+        internal fun sanitizeAvatar(raw: String?, fallback: String): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return fallback
+            com.jzh.locoview.core.model.EmojiAvatar.sanitize(trimmed)?.let { return it }
+            var idx = 0
+            var cps = 0
+            while (idx < trimmed.length && cps < 4) {
+                idx += Character.charCount(trimmed.codePointAt(idx))
+                cps++
+            }
+            return trimmed.substring(0, idx).ifBlank { fallback }
+        }
+
         /** 由浏览器传来的 UUID 生成稳定身份；非法值则随机生成。 */
         fun profileFrom(rawId: String?, nickname: String?, avatar: String?): UserProfile {
             val id = rawId?.takeIf { it.matches(Regex("[0-9a-fA-F-]{16,40}")) }?.let { UserId(it) }
                 ?: UserId.generate()
             val nick = UserProfile.sanitizeNickname(nickname.orEmpty())
                 ?: UserProfile.default().nickname
-            val av = avatar?.trim()?.take(8)?.ifBlank { null } ?: UserProfile.AVATAR_CHOICES.random()
+            val av = sanitizeAvatar(avatar, UserProfile.AVATAR_CHOICES.random())
             return UserProfile(id = id, nickname = nick, avatar = av)
         }
     }

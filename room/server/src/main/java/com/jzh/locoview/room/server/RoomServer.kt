@@ -123,6 +123,8 @@ class RoomServer(
 
     /** 已连接会话：socketId → 会话。 */
     private val sessions = ConcurrentHashMap<String, Session>()
+    private val stateLock = Any()
+    private val sendDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: kotlinx.coroutines.Job? = null
@@ -132,9 +134,10 @@ class RoomServer(
         val socket: Socket,
         val out: java.io.OutputStream,
         val remote: String,
-        var userId: UserId? = null,
-        var profile: UserProfile? = null,
+        @Volatile var userId: UserId? = null,
+        @Volatile var profile: UserProfile? = null,
         val rateLimiter: ChatRateLimiter,
+        val outLock: Any = Any(),
     )
 
     /** 启动监听。返回实际控制端口（支持传 0 让系统分配）。 */
@@ -144,9 +147,11 @@ class RoomServer(
         ss.bind(InetSocketAddress(controlPort))
         serverSocket = ss
         val actualPort = ss.localPort
-        _state.value = _state.value.copy(
-            summary = _state.value.summary.copy(controlPort = actualPort, mediaPort = mediaPort)
-        )
+        synchronized(stateLock) {
+            _state.value = _state.value.copy(
+                summary = _state.value.summary.copy(controlPort = actualPort, mediaPort = mediaPort)
+            )
+        }
         acceptJob = scope.launch { acceptLoop(ss) }
         L.i(TAG, "房间服务已启动 roomId=$roomId port=$actualPort")
         actualPort
@@ -172,6 +177,8 @@ class RoomServer(
     private suspend fun serve(socket: Socket) {
         val socketId = java.util.UUID.randomUUID().toString()
         socket.tcpNoDelay = true
+        // 未认证前 10s 必须完成 JOIN；认证后切为 35s（3.5 倍心跳周期）回收静默断网僵尸连接。
+        runCatching { socket.soTimeout = PRE_JOIN_TIMEOUT_MS }
         val input = socket.getInputStream().buffered()
         val out = socket.getOutputStream()
         val session = Session(
@@ -206,6 +213,10 @@ class RoomServer(
     // ---------------- 时钟同步 ----------------
 
     private fun handlePing(session: Session, raw: String) {
+        if (session.userId == null) {
+            sendError(session, WireError.NOT_JOINED)
+            return
+        }
         // payload: {"t1":<nanos>}
         val t1 = runCatching {
             WireProtocol.json.parseToJsonElement(raw).let { el ->
@@ -219,8 +230,7 @@ class RoomServer(
             put("t2", JsonPrimitive(t2))
             put("t3", JsonPrimitive(t3))
         }
-        FrameCodec.write(out = session.out, type = WireProtocol.TYPE_PONG,
-            payload = payload.toString().toByteArray(Charsets.UTF_8))
+        writeFrame(session, WireProtocol.TYPE_PONG, payload.toString().toByteArray(Charsets.UTF_8))
     }
 
     // ---------------- 文本消息 ----------------
@@ -251,57 +261,99 @@ class RoomServer(
             sendError(session, WireError.BAD_FRAME); return
         }
         val userJson = payload["user"] as? JsonObject
-            ?: payload.also { it } // 兼容：也允许 user 字段内联
-        val idRaw = (userJson["id"] as? JsonPrimitive)?.content ?: run {
-            sendError(session, WireError.BAD_FRAME); return
+            ?: payload
+        val idRaw = (userJson["id"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        if (idRaw.isEmpty()) {
+            sendError(session, WireError.BAD_FRAME)
+            runCatching { session.socket.close() }
+            return
         }
         val nickname = UserProfile.sanitizeNickname((userJson["nickname"] as? JsonPrimitive)?.content.orEmpty())
-            ?: run { sendError(session, WireError.BAD_FRAME); return }
-        val avatar = (userJson["avatar"] as? JsonPrimitive)?.content?.take(8) ?: "🐼"
+            ?: run {
+                sendError(session, WireError.BAD_FRAME)
+                runCatching { session.socket.close() }
+                return
+            }
+        val avatar = sanitizeAvatar((userJson["avatar"] as? JsonPrimitive)?.content)
         val passwordGuess = (payload["password"] as? JsonPrimitive)?.content
 
-        // 密码校验在本地做；不下发、不记录明文
+        if (_closed.value) {
+            sendJoinResult(session, JoinOutcome.RoomClosed)
+            runCatching { session.socket.close() }
+            return
+        }
+        // 密码校验在本地做；不下发、不记录明文；失败后立即关 socket 防止滞留/窃听
         if (gate != null && (passwordGuess == null || !gate.verify(passwordGuess))) {
             L.d(TAG, "密码错误 from ${session.remote} pw=${L.redact(passwordGuess)}")
-            sendJoinResult(session, JoinOutcome.WrongPassword); return
-        }
-        if (_state.value.members.size >= maxMembers) {
-            sendJoinResult(session, JoinOutcome.RoomFull); return
-        }
-        if (_closed.value) {
-            sendJoinResult(session, JoinOutcome.RoomClosed); return
+            sendJoinResult(session, JoinOutcome.WrongPassword)
+            runCatching { session.socket.close() }
+            return
         }
 
         val userId = UserId(idRaw)
-        // 同 UUID 重连：复用旧成员记录（保留加入时间），替换 socket
-        val existing = sessions.values.firstOrNull { it.userId == userId && it.socketId != session.socketId }
-        existing?.let {
-            runCatching { it.socket.close() }
-            sessions.remove(it.socketId)
+        // 禁止客户端冒充房主 UUID 加入（房主在本机不走 TCP，冒充会获得踢人/关房权限并把真房主踢掉）。
+        if (userId == profile.id) {
+            L.w(TAG, "拒绝冒充房主身份的连接 from ${session.remote}")
+            sendJoinResult(session, JoinOutcome.Rejected)
+            runCatching { session.socket.close() }
+            return
         }
-        session.userId = userId
-        session.profile = UserProfile(userId, nickname, avatar)
-        val now = clock.millis()
-        val member = Member(
-            userId = userId,
-            nickname = nickname,
-            avatar = avatar,
-            role = RoomRole.MEMBER,
-            joinedAtMs = now,
-            lastSeenMs = now,
-        )
-        updateState { st ->
-            val others = st.members.filterNot { it.userId == userId }
-            st.copy(members = others + member)
+
+        var oldSession: Session? = null
+        val joinedResult: Pair<RoomState, Member>? = synchronized(stateLock) {
+            if (_closed.value) return@synchronized null
+            val currentState = _state.value
+            val prevMember = currentState.members.firstOrNull { it.userId == userId }
+            val isReconnect = prevMember != null
+            if (!isReconnect && currentState.members.size >= maxMembers) {
+                return@synchronized null
+            }
+            // 同 UUID 重连：先清空旧会话的 userId 再关旧 socket，防止旧 serve() 的 finally
+            // 把刚刚重连成功的新成员删掉或撤销票据。
+            val existing = sessions.values.firstOrNull { it.userId == userId && it.socketId != session.socketId }
+            if (existing != null) {
+                existing.userId = null
+                sessions.remove(existing.socketId)
+                oldSession = existing
+            }
+            session.userId = userId
+            session.profile = UserProfile(userId, nickname, avatar)
+            val now = clock.millis()
+            val member = Member(
+                userId = userId,
+                nickname = nickname,
+                avatar = avatar,
+                role = prevMember?.role ?: RoomRole.MEMBER,
+                joinedAtMs = prevMember?.joinedAtMs ?: now,
+                lastSeenMs = now,
+            )
+            val next = updateStateLocked { st ->
+                val others = st.members.filterNot { it.userId == userId }
+                st.copy(members = others + member)
+            }
+            next to member
         }
-        sendJoinResult(session, JoinOutcome.Success(_state.value, member))
+
+        oldSession?.let { runCatching { it.socket.close() } }
+
+        if (joinedResult == null) {
+            val outcome = if (_closed.value) JoinOutcome.RoomClosed else JoinOutcome.RoomFull
+            sendJoinResult(session, outcome)
+            runCatching { session.socket.close() }
+            return
+        }
+
+        val (roomState, member) = joinedResult
+        runCatching { session.socket.soTimeout = IDLE_TIMEOUT_MS }
+        sendJoinResult(session, JoinOutcome.Success(roomState, member))
         broadcastExcept(session.socketId, Msg.MEMBER_JOINED, encodeMember(member))
         broadcastRoomState()
-        L.i(TAG, "成员加入 ${nickname}($userId) 共 ${_state.value.members.size} 人")
+        L.i(TAG, "成员加入 ${nickname}($userId) 共 ${roomState.members.size} 人")
     }
 
     private fun handleLeave(session: Session) {
         removeMember(session, kicked = false)
+        runCatching { session.socket.close() }
     }
 
     private fun handleHeartbeat(session: Session) {
@@ -333,24 +385,23 @@ class RoomServer(
             isReaction = ChatMessage.looksLikeEmojiOnly(text),
         )
         chatStore.append(msg)
-        // 广播给所有人（含发送者，用于统一渲染顺序与确认）
-        broadcastAll(Msg.CHAT_RECEIVE, buildJsonObject {
-            put("id", JsonPrimitive(msg.id))
-            put("senderId", JsonPrimitive(msg.senderId.value))
-            put("senderNickname", JsonPrimitive(msg.senderNickname))
-            put("senderAvatar", JsonPrimitive(msg.senderAvatar))
-            put("text", JsonPrimitive(msg.text))
-            put("sentAtMs", JsonPrimitive(msg.sentAtMs))
-            put("isReaction", JsonPrimitive(msg.isReaction))
-        })
+        // 广播给所有已认证成员（含发送者，用于统一渲染顺序与确认）
+        broadcastAll(Msg.CHAT_RECEIVE, encodeChat(msg))
     }
 
     private fun handleShareRequest(session: Session) {
         val uid = session.userId ?: run { sendError(session, WireError.NOT_JOINED); return }
-        if (_state.value.summary.sharing.active) {
-            sendError(session, WireError.NOT_SHARER); return
+        val rejected = synchronized(stateLock) {
+            if (_state.value.summary.sharing.active) true
+            else {
+                updateStateLocked { it.copy(pendingShareRequest = uid) }
+                false
+            }
         }
-        updateState { it.copy(pendingShareRequest = uid) }
+        if (rejected) {
+            sendError(session, WireError.NOT_SHARER)
+            return
+        }
         broadcastRoomState()
     }
 
@@ -360,21 +411,20 @@ class RoomServer(
         val accept = (payload["accept"] as? JsonPrimitive)?.content?.toBoolean() ?: false
         val target = UserId(targetId)
         updateState { st ->
-            if (accept && st.summary.sharing.active) st.copy(pendingShareRequest = null)
-            else st.copy(pendingShareRequest = null)
-        }
-        if (accept) {
-            updateState { st ->
+            if (accept && !st.summary.sharing.active) {
                 st.copy(
+                    pendingShareRequest = null,
                     sharerId = target,
                     members = st.members.map {
                         when (it.userId) {
                             target -> it.copy(role = RoomRole.SHARER)
                             profile.id -> it.copy(role = RoomRole.HOST)
-                            else -> it.copy(role = RoomRole.MEMBER)
+                            else -> if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
                         }
-                    }.distinctBy { it.userId }
+                    }.distinctBy { it.userId },
                 )
+            } else {
+                st.copy(pendingShareRequest = null)
             }
         }
         broadcastRoomState()
@@ -382,45 +432,58 @@ class RoomServer(
 
     private fun handleShareStart(session: Session, payload: JsonObject) {
         val uid = session.userId ?: return
-        if (_state.value.sharerId != uid) { sendError(session, WireError.NOT_SHARER); return }
-        // 动态调画质会重复上报 share_start；同一个人继续共享时保留原始开始时间，
-        // 否则观看者 UI 上的"已观看时长"每次都会被重置。
-        val previous = _state.value.summary.sharing
-        val startedAt = if (previous.active && previous.sharerId == uid) previous.startedAtMs else clock.millis()
-        val sharing = SharingState(
-            active = true,
-            sharerId = uid,
-            sourceType = MediaSourceType.SCREEN,
-            captureWidth = (payload["width"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            captureHeight = (payload["height"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            captureFps = (payload["fps"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            codecMime = (payload["codec"] as? JsonPrimitive)?.content.orEmpty(),
-            bitrateBps = (payload["bitrate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            hasAudio = (payload["hasAudio"] as? JsonPrimitive)?.content?.toBoolean() ?: false,
-            audioSampleRate = (payload["sampleRate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            audioChannels = (payload["channels"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-            sharerAddress = (payload["sharerAddress"] as? JsonPrimitive)?.content.orEmpty(),
-            startedAtMs = startedAt,
-            mediaPort = (payload["mediaPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
-        )
-        updateState { it.copy(summary = it.summary.copy(sharing = sharing)) }
+        val ok = synchronized(stateLock) {
+            val cur = _state.value
+            if (cur.sharerId != uid) return@synchronized false
+            // 动态调画质会重复上报 share_start；同一个人继续共享时保留原始开始时间，
+            // 否则观看者 UI 上的"已观看时长"每次都会被重置。
+            val previous = cur.summary.sharing
+            val startedAt = if (previous.active && previous.sharerId == uid) previous.startedAtMs else clock.millis()
+            val sharing = SharingState(
+                active = true,
+                sharerId = uid,
+                sourceType = MediaSourceType.SCREEN,
+                captureWidth = (payload["width"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                captureHeight = (payload["height"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                captureFps = (payload["fps"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                codecMime = (payload["codec"] as? JsonPrimitive)?.content.orEmpty(),
+                bitrateBps = (payload["bitrate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                hasAudio = (payload["hasAudio"] as? JsonPrimitive)?.content?.toBoolean() ?: false,
+                audioSampleRate = (payload["sampleRate"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                audioChannels = (payload["channels"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                sharerAddress = (payload["sharerAddress"] as? JsonPrimitive)?.content.orEmpty(),
+                startedAtMs = startedAt,
+                mediaPort = (payload["mediaPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+            )
+            updateStateLocked { it.copy(summary = it.summary.copy(sharing = sharing)) }
+            true
+        }
+        if (!ok) {
+            sendError(session, WireError.NOT_SHARER)
+            return
+        }
         broadcastRoomState()
     }
 
     private fun handleShareStop(session: Session) {
         val uid = session.userId ?: return
-        val hostIsAsking = uid == profile.id
-        if (!hostIsAsking && _state.value.sharerId != uid) {
-            sendError(session, WireError.NOT_SHARER); return
+        val ok = synchronized(stateLock) {
+            val hostIsAsking = uid == profile.id
+            if (!hostIsAsking && _state.value.sharerId != uid) return@synchronized false
+            updateStateLocked { st ->
+                st.copy(
+                    sharerId = null,
+                    summary = st.summary.copy(sharing = SharingState()),
+                    members = st.members.map {
+                        if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
+                    },
+                )
+            }
+            true
         }
-        updateState { st ->
-            st.copy(
-                sharerId = null,
-                summary = st.summary.copy(sharing = SharingState()),
-                members = st.members.map {
-                    if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
-                },
-            )
+        if (!ok) {
+            sendError(session, WireError.NOT_SHARER)
+            return
         }
         broadcastRoomState()
     }
@@ -429,7 +492,9 @@ class RoomServer(
         val uid = session.userId ?: return
         val nickname = UserProfile.sanitizeNickname((payload["nickname"] as? JsonPrimitive)?.content.orEmpty())
             ?: return
-        val avatar = (payload["avatar"] as? JsonPrimitive)?.content?.take(8) ?: return
+        val rawAvatar = (payload["avatar"] as? JsonPrimitive)?.content ?: return
+        val avatar = sanitizeAvatar(rawAvatar)
+        session.profile = UserProfile(uid, nickname, avatar)
         updateState { st ->
             st.copy(members = st.members.map {
                 if (it.userId == uid) it.copy(nickname = nickname, avatar = avatar) else it
@@ -468,8 +533,11 @@ class RoomServer(
 
     fun validateTicket(token: String): UserId? = tickets.validate(token)
 
-    private fun updateState(block: (RoomState) -> RoomState) {
-        _state.value = block(_state.value).let { st ->
+    private fun updateState(block: (RoomState) -> RoomState): RoomState =
+        synchronized(stateLock) { updateStateLocked(block) }
+
+    private fun updateStateLocked(block: (RoomState) -> RoomState): RoomState {
+        val next = block(_state.value).let { st ->
             val now = clock.millis()
             st.copy(
                 revision = revision.incrementAndGet(),
@@ -483,6 +551,8 @@ class RoomServer(
                 ),
             )
         }
+        _state.value = next
+        return next
     }
 
     private fun broadcastRoomState() {
@@ -490,70 +560,117 @@ class RoomServer(
         broadcastAll(Msg.ROOM_STATE, json)
     }
 
+    private fun broadcastRoomStateAsync() {
+        val json = encodeRoomState(_state.value)
+        scope.launch(sendDispatcher) { broadcastAll(Msg.ROOM_STATE, json) }
+    }
+
     private fun onSessionGone(session: Session) {
         removeMember(session, kicked = false)
     }
 
     private fun removeMember(session: Session, kicked: Boolean) {
-        val uid = session.userId ?: return
-        val wasSharer = _state.value.sharerId == uid
-        updateState { st ->
-            st.copy(
-                members = st.members.filterNot { it.userId == uid },
-                sharerId = if (wasSharer) null else st.sharerId,
-                summary = st.summary.copy(
-                    sharing = if (wasSharer) SharingState() else st.summary.sharing,
-                ),
-                pendingShareRequest = if (st.pendingShareRequest == uid) null else st.pendingShareRequest,
-            )
+        val removed = synchronized(stateLock) {
+            val uid = session.userId ?: return
+            // 立刻清空 session.userId，保证 handleLeave + finally 不会重复删除或误删后续重连。
+            session.userId = null
+            // 若该 uid 已被更新的会话接管，绝不动新会话的成员记录。
+            val hasNewerSession = sessions.values.any { it.userId == uid && it.socketId != session.socketId }
+            if (hasNewerSession) return
+            val wasSharer = _state.value.sharerId == uid
+            val next = updateStateLocked { st ->
+                st.copy(
+                    members = st.members.filterNot { it.userId == uid },
+                    sharerId = if (wasSharer) null else st.sharerId,
+                    summary = st.summary.copy(
+                        sharing = if (wasSharer) SharingState() else st.summary.sharing,
+                    ),
+                    pendingShareRequest = if (st.pendingShareRequest == uid) null else st.pendingShareRequest,
+                )
+            }
+            uid to next
         }
+        val (uid, nextState) = removed
         tickets.revokeAll(uid)
-        if (_state.value.members.isNotEmpty()) {
+        if (nextState.members.isNotEmpty()) {
             broadcastAll(Msg.MEMBER_LEFT, buildJsonObject { put("userId", JsonPrimitive(uid.value)) })
             broadcastRoomState()
         }
-        L.i(TAG, "成员离开 ${session.profile?.nickname ?: uid} 剩 ${_state.value.members.size} 人")
+        L.i(TAG, "成员离开 ${session.profile?.nickname ?: uid} 剩 ${nextState.members.size} 人")
     }
 
-    /** 房主主动关房：通知所有人并关闭。 */
+    /** 房主主动关房：通知所有人并关闭（网络写切到 IO 线程，避免主线程 NetworkOnMainThreadException）。 */
     fun close(reason: String) {
-        if (_closed.value) return
-        _closed.value = true
-        val payload = buildJsonObject { put("reason", JsonPrimitive(reason)) }
-        broadcastAll(Msg.ROOM_CLOSED, payload)
-        sessions.values.forEach { runCatching { it.socket.close() } }
+        val alreadyClosed = synchronized(stateLock) {
+            if (_closed.value) true
+            else {
+                _closed.value = true
+                false
+            }
+        }
+        if (alreadyClosed) return
+        val liveSessions = sessions.values.toList()
         sessions.clear()
         tickets.revokeAll()
-        runCatching { serverSocket?.close() }
         acceptJob?.cancel()
-        scope.cancel()
+        runCatching { serverSocket?.close() }
+        val payload = buildJsonObject { put("reason", JsonPrimitive(reason)) }
+        val text = textFrame(Msg.ROOM_CLOSED, payload).toString()
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            liveSessions.forEach { s ->
+                if (s.userId != null) {
+                    runCatching {
+                        synchronized(s.outLock) { FrameCodec.writeText(s.out, text) }
+                    }
+                }
+                runCatching { s.socket.close() }
+            }
+            scope.cancel()
+        }
         L.i(TAG, "房间已关闭: $reason")
     }
 
     // ---------------- 发送 ----------------
 
-    private fun sendText(session: Session, type: String, payload: JsonObject) {
+    private fun writeFrame(session: Session, type: Byte, payload: ByteArray) {
         runCatching {
-            FrameCodec.writeText(session.out, textFrame(type, payload).toString())
+            synchronized(session.outLock) {
+                FrameCodec.write(session.out, type, payload)
+            }
+        }.onFailure { L.d(TAG, "发送帧失败: ${it.message}") }
+    }
+
+    private fun sendText(session: Session, type: String, payload: JsonObject) {
+        val text = textFrame(type, payload).toString()
+        runCatching {
+            synchronized(session.outLock) {
+                FrameCodec.writeText(session.out, text)
+            }
         }.onFailure { L.d(TAG, "发送失败: ${it.message}") }
     }
 
     private fun broadcastAll(type: String, payload: JsonObject) {
         val text = textFrame(type, payload).toString()
+        // 只向已完成认证（userId != null）的会话广播，防止未过密码校验的连接窃听聊天和 mediaToken。
         sessions.values.forEach { s ->
-            runCatching { FrameCodec.writeText(s.out, text) }
-                .onFailure {
-                    L.d(TAG, "广播失败(${s.remote}): ${it.message}")
-                    sessions.remove(s.socketId)
-                    runCatching { s.socket.close() }
-                }
+            if (s.userId == null) return@forEach
+            runCatching {
+                synchronized(s.outLock) { FrameCodec.writeText(s.out, text) }
+            }.onFailure {
+                L.d(TAG, "广播失败(${s.remote}): ${it.message}")
+                sessions.remove(s.socketId)
+                runCatching { s.socket.close() }
+            }
         }
     }
 
     private fun broadcastExcept(excludeSocketId: String, type: String, payload: JsonObject) {
         val text = textFrame(type, payload).toString()
-        sessions.values.filter { it.socketId != excludeSocketId }.forEach { s ->
-            runCatching { FrameCodec.writeText(s.out, text) }
+        sessions.values.forEach { s ->
+            if (s.socketId == excludeSocketId || s.userId == null) return@forEach
+            runCatching {
+                synchronized(s.outLock) { FrameCodec.writeText(s.out, text) }
+            }
         }
     }
 
@@ -588,6 +705,16 @@ class RoomServer(
         put("message", JsonPrimitive(message))
     }
 
+    private fun encodeChat(msg: ChatMessage) = buildJsonObject {
+        put("id", JsonPrimitive(msg.id))
+        put("senderId", JsonPrimitive(msg.senderId.value))
+        put("senderNickname", JsonPrimitive(msg.senderNickname))
+        put("senderAvatar", JsonPrimitive(msg.senderAvatar))
+        put("text", JsonPrimitive(msg.text))
+        put("sentAtMs", JsonPrimitive(msg.sentAtMs))
+        put("isReaction", JsonPrimitive(msg.isReaction))
+    }
+
     /** 当前房间摘要（用于发现广播）。 */
     fun summary(): RoomSummary = _state.value.summary
 
@@ -602,9 +729,9 @@ class RoomServer(
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
         sharerAddress: String = "",
     ) {
-        val previous = _state.value.summary.sharing
-        val startedAt = if (previous.active && previous.sharerId == profile.id) previous.startedAtMs else clock.millis()
         updateState { st ->
+            val previous = st.summary.sharing
+            val startedAt = if (previous.active && previous.sharerId == profile.id) previous.startedAtMs else clock.millis()
             st.copy(
                 sharerId = profile.id,
                 members = st.members.map {
@@ -630,7 +757,7 @@ class RoomServer(
                 ),
             )
         }
-        broadcastRoomState()
+        broadcastRoomStateAsync()
     }
 
     /** 房主**自己**停止共享。 */
@@ -644,7 +771,7 @@ class RoomServer(
                 },
             )
         }
-        broadcastRoomState()
+        broadcastRoomStateAsync()
     }
 
     /**
@@ -654,46 +781,50 @@ class RoomServer(
      * 线协议；这里直接改状态并广播。旧版 UI 误用 client 导致房主点"同意"无效。
      */
     fun hostRespondShare(applicantId: UserId, accept: Boolean) {
-        if (_state.value.pendingShareRequest != applicantId) return
-        if (accept && _state.value.summary.sharing.active) {
-            updateState { it.copy(pendingShareRequest = null) }
-            broadcastRoomState()
-            return
+        val changed = synchronized(stateLock) {
+            val cur = _state.value
+            if (cur.pendingShareRequest != applicantId) return@synchronized false
+            if (accept && cur.summary.sharing.active) {
+                updateStateLocked { it.copy(pendingShareRequest = null) }
+            } else {
+                updateStateLocked { st ->
+                    st.copy(
+                        pendingShareRequest = null,
+                        sharerId = if (accept) applicantId else null,
+                        members = if (!accept) st.members else st.members.map {
+                            when (it.userId) {
+                                applicantId -> it.copy(role = RoomRole.SHARER)
+                                profile.id -> it.copy(role = RoomRole.HOST)
+                                else -> if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
+                            }
+                        },
+                    )
+                }
+            }
+            true
         }
-        updateState { st ->
-            st.copy(
-                pendingShareRequest = null,
-                sharerId = if (accept) applicantId else null,
-                members = if (!accept) st.members else st.members.map {
-                    when (it.userId) {
-                        applicantId -> it.copy(role = RoomRole.SHARER)
-                        profile.id -> it.copy(role = RoomRole.HOST)
-                        else -> if (it.role == RoomRole.SHARER) it.copy(role = RoomRole.MEMBER) else it
-                    }
-                },
-            )
-        }
-        broadcastRoomState()
+        if (changed) broadcastRoomStateAsync()
     }
 
     /** 房主更新自己的昵称/头像（房主没有客户端连接，不能走 PROFILE_UPDATE）。 */
     fun hostUpdateProfile(nickname: String, avatar: String) {
         val clean = UserProfile.sanitizeNickname(nickname) ?: return
-        val safeAvatar = avatar.trim().take(8)
-        if (safeAvatar.isEmpty()) return
+        val safeAvatar = sanitizeAvatar(avatar)
         updateState { st ->
             st.copy(members = st.members.map {
                 if (it.userId == profile.id) it.copy(nickname = clean, avatar = safeAvatar) else it
             })
         }
-        broadcastRoomState()
+        broadcastRoomStateAsync()
     }
 
     /** 房主移除成员（不经过客户端事件通道）。 */
     fun hostKick(userId: UserId) {
         val victim = sessions.values.firstOrNull { it.userId == userId } ?: return
-        sendText(victim, Msg.KICKED, buildJsonObject { put("reason", JsonPrimitive("房主将你移出房间")) })
-        runCatching { victim.socket.close() }
+        scope.launch(sendDispatcher) {
+            sendText(victim, Msg.KICKED, buildJsonObject { put("reason", JsonPrimitive("房主将你移出房间")) })
+            runCatching { victim.socket.close() }
+        }
     }
 
     /** 房主在房间内发言（不经过客户端事件通道）。 */
@@ -710,15 +841,8 @@ class RoomServer(
             isReaction = ChatMessage.looksLikeEmojiOnly(clean),
         )
         chatStore.append(msg)
-        broadcastAll(Msg.CHAT_RECEIVE, buildJsonObject {
-            put("id", JsonPrimitive(msg.id))
-            put("senderId", JsonPrimitive(msg.senderId.value))
-            put("senderNickname", JsonPrimitive(msg.senderNickname))
-            put("senderAvatar", JsonPrimitive(msg.senderAvatar))
-            put("text", JsonPrimitive(msg.text))
-            put("sentAtMs", JsonPrimitive(msg.sentAtMs))
-            put("isReaction", JsonPrimitive(msg.isReaction))
-        })
+        val payload = encodeChat(msg)
+        scope.launch(sendDispatcher) { broadcastAll(Msg.CHAT_RECEIVE, payload) }
     }
 
     /** 校验票据（供 MediaHub 回调）。 */
@@ -727,6 +851,23 @@ class RoomServer(
     companion object {
         private const val TAG = "RoomServer"
         private const val MAX_SESSIONS = 16
+        private const val PRE_JOIN_TIMEOUT_MS = 10_000
+        private const val IDLE_TIMEOUT_MS = 35_000
+
+        /** 保留完整 ZWJ/肤色组合 Emoji，不按 UTF-16 `.take(8)` 硬切产生孤代理。 */
+        internal fun sanitizeAvatar(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return "🐼"
+            com.jzh.locoview.core.model.EmojiAvatar.sanitize(trimmed)?.let { return it }
+            // 兜底：按完整码点截断最多 4 个码点，绝不切断 UTF-16 代理对
+            var idx = 0
+            var cps = 0
+            while (idx < trimmed.length && cps < 4) {
+                idx += Character.charCount(trimmed.codePointAt(idx))
+                cps++
+            }
+            return trimmed.substring(0, idx).ifBlank { "🐼" }
+        }
 
         private fun randomRoomId(): String {
             // 6 位短码：人能口头念、能进二维码；不以 0 开头避免与"无房间"混淆

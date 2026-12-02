@@ -215,7 +215,10 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     BackHandler(enabled = route == Route.SETTINGS || route == Route.DIAGNOSTICS || route == Route.SCANNER) {
         when (route) {
             Route.SETTINGS -> go(Route.HOME)
-            Route.DIAGNOSTICS -> go(if (ui.room != null) Route.ROOM else Route.HOME)
+            Route.DIAGNOSTICS -> {
+                val back = runCatching { Route.valueOf(diagnosticsReturn) }.getOrDefault(Route.HOME)
+                go(if (ui.room != null) back else Route.HOME)
+            }
             Route.SCANNER -> go(Route.HOME)
             else -> Unit
         }
@@ -325,7 +328,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                                 go(Route.PLAYER)
                             },
                             onSendChat = viewModel::sendChat,
-                            onKick = { id -> viewModel.roomController()?.kick(UserId(id)) },
+                            onKick = viewModel::kick,
                             onOpenDiagnostics = {
                                 diagnosticsReturn = Route.ROOM.name
                                 go(Route.DIAGNOSTICS)
@@ -348,8 +351,8 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             onSetDisplayMode = viewModel::setDisplayMode,
                             onSendChat = viewModel::sendChat,
                             onOpenDiagnostics = {
-                                diagnosticsReturn = Route.ROOM.name
-                                viewModel.stopWatching()
+                                // 不停止观看会话，让诊断页能看到实时的接收端同步与解码指标。
+                                diagnosticsReturn = Route.PLAYER.name
                                 go(Route.DIAGNOSTICS)
                             },
                         )

@@ -127,4 +127,22 @@ class AdaptiveQualityTest {
         q2.update(10_000, base, mapOf("b" to Sample(5000, 5000)))
         assertSame(Decision.Keep, q2.update(12_000, base, mapOf("b" to Sample(5100, 5100))))
     }
+
+    @Test
+    fun `portrait resolution scales short side to 720p preserving aspect ratio`() {
+        val q = governor()
+        val portrait = Settings(
+            width = 1080,
+            height = 2400,
+            fps = 30,
+            bitrateBps = 1_500_000,
+            maxBitrateBps = 12_000_000,
+        )
+        q.update(10_000, portrait, mapOf("a" to Sample(0, 0)))
+        q.update(12_000, portrait, mapOf("a" to Sample(50, 50)))
+        val d = q.update(14_000, portrait, mapOf("a" to Sample(100, 100)))
+        val r = assertIs<Decision.Resolution>(d)
+        assertEquals(720, r.settings.width)
+        assertEquals(1600, r.settings.height)
+    }
 }

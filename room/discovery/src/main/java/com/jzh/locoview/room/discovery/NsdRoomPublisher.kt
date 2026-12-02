@@ -74,6 +74,12 @@ class NsdRoomPublisher(context: Context) {
                 synchronized(this@NsdRoomPublisher) {
                     registering = false
                     val newest = pending
+                    if (newest == null && fingerprint == null) {
+                        // stop() 在注册完成前被调用，立刻注销避免服务泄漏。
+                        if (listener === this) listener = null
+                        runCatching { nsd.unregisterService(this) }
+                        return
+                    }
                     // 注册期间内容变了：注销后用最新内容重注册。
                     if (newest != null && fingerprintOf(newest) != registeringFingerprint) {
                         fingerprint = fingerprintOf(newest)
@@ -87,7 +93,7 @@ class NsdRoomPublisher(context: Context) {
                 L.w(TAG, "mDNS 注册失败 code=$errorCode")
                 synchronized(this@NsdRoomPublisher) {
                     registering = false
-                    listener = null
+                    if (listener === this) listener = null
                 }
             }
 

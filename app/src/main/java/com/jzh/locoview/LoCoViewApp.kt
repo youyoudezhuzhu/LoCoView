@@ -21,21 +21,19 @@ import com.jzh.locoview.core.storage.UserStore
  */
 class LoCoViewApp : Application() {
 
-    lateinit var clock: MonotonicClock
+    lateinit var container: AppContainer
         private set
-    lateinit var userStore: UserStore
-        private set
-    lateinit var diagnostics: DiagnosticsCollector
-        private set
+
+    val clock: MonotonicClock get() = container.clock
+    val userStore: UserStore get() = container.userStore
+    val diagnostics: DiagnosticsCollector get() = container.diagnostics
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         // Release 构建关闭 verbose 日志，避免把房间信息写进 logcat
         L.verboseEnabled = BuildConfig.DEBUG
-        clock = AndroidMonotonicClock
-        userStore = UserStore(this)
-        diagnostics = DiagnosticsCollector(clock)
+        container = AppContainer(this)
         createNotificationChannels()
     }
 

@@ -89,6 +89,8 @@ class ScreenSharePipeline(
 
     @Volatile private var started = false
     @Volatile private var audioEnabled = false
+    @Volatile private var actualAudioSampleRate = 0
+    @Volatile private var actualAudioChannels = 0
 
     val isRunning: Boolean get() = started
 
@@ -140,8 +142,11 @@ class ScreenSharePipeline(
             densityDpi = metrics.densityDpi,
         )
 
-        // 4) 音频（可选；失败不阻断视频）
-        audioEnabled = config.captureAudio && tryStartAudio()
+        // 4) 音频（可选；失败不阻断视频）；上报硬件实际采样的参数而非写死的配置值
+        val audioActual = if (config.captureAudio) tryStartAudio(config) else null
+        audioEnabled = audioActual != null
+        actualAudioSampleRate = audioActual?.sampleRate ?: 0
+        actualAudioChannels = audioActual?.channelCount ?: 0
 
         started = true
         this.config = config
@@ -152,8 +157,8 @@ class ScreenSharePipeline(
             videoMime = negotiated.mime,
             videoBitrateBps = negotiated.bitrate,
             audioEnabled = audioEnabled,
-            audioSampleRate = if (audioEnabled) config.audioSampleRate else 0,
-            audioChannels = if (audioEnabled) config.audioChannels else 0,
+            audioSampleRate = actualAudioSampleRate,
+            audioChannels = actualAudioChannels,
             audioBytesPerSample = if (audioEnabled) 2 else 0,
             encoderName = negotiated.encoderName,
         )
@@ -197,7 +202,11 @@ class ScreenSharePipeline(
         patternMode = true
         started = true
         this.config = config
-        audioEnabled = config.captureAudio && tryStartSyntheticAudio(config)
+        val sampleRate = config.audioSampleRate.takeIf { it > 0 } ?: 48_000
+        val channels = config.audioChannels.coerceIn(1, 2)
+        audioEnabled = config.captureAudio && tryStartSyntheticAudio(sampleRate, channels)
+        actualAudioSampleRate = if (audioEnabled) sampleRate else 0
+        actualAudioChannels = if (audioEnabled) channels else 0
 
         L.i(TAG, "测试图样已启动 ${negotiated.width}x${negotiated.height}@${negotiated.fps}（未采集屏幕）")
         return SourceInfo(
@@ -207,8 +216,8 @@ class ScreenSharePipeline(
             videoMime = negotiated.mime,
             videoBitrateBps = negotiated.bitrate,
             audioEnabled = audioEnabled,
-            audioSampleRate = if (audioEnabled) config.audioSampleRate else 0,
-            audioChannels = if (audioEnabled) config.audioChannels else 0,
+            audioSampleRate = actualAudioSampleRate,
+            audioChannels = actualAudioChannels,
             audioBytesPerSample = if (audioEnabled) 2 else 0,
             encoderName = negotiated.encoderName,
         )
@@ -223,13 +232,13 @@ class ScreenSharePipeline(
      * 内部会再检查一次并抛可展示的错误，被下面的 catch 转成"仅无音频"。
      */
     @android.annotation.SuppressLint("MissingPermission")
-    private fun tryStartAudio(): Boolean = try {
+    private fun tryStartAudio(sourceConfig: SourceConfig): InternalAudioCapture.Actual? = try {
         val a = InternalAudioCapture(context, projectionForAudio())
             .also { audio = it }
         val actual = a.start(
             InternalAudioCapture.Config(
-                sampleRate = 48_000,
-                channelCount = 2,
+                sampleRate = sourceConfig.audioSampleRate.takeIf { it > 0 } ?: 48_000,
+                channelCount = sourceConfig.audioChannels.coerceIn(1, 2),
             )
         )
         val t = Thread({
@@ -237,25 +246,23 @@ class ScreenSharePipeline(
         }, "locoview-audio").apply { isDaemon = true; start() }
         audioThread = t
         L.i(TAG, "音频采集已启动 ${actual.sampleRate}Hz x${actual.channelCount}")
-        true
+        actual
     } catch (e: UserFacingException) {
         // 用户会看到提示，但视频继续
         L.w(TAG, "音频不可用: ${e.userMessage}")
         audio = null
-        false
+        null
     } catch (t: Throwable) {
         L.w(TAG, "音频采集异常: ${t.message}")
         audio = null
-        false
+        null
     }
 
     /**
      * 测试图样模式的合成音源：20ms 一块 16-bit PCM，按实时节奏交给同一个
      * [sinkAudio] 出口。时间戳与真实采集一样取 [MonotonicClock]。
      */
-    private fun tryStartSyntheticAudio(config: SourceConfig): Boolean {
-        val sampleRate = config.audioSampleRate.takeIf { it > 0 } ?: 48_000
-        val channels = config.audioChannels.coerceIn(1, 2)
+    private fun tryStartSyntheticAudio(sampleRate: Int, channels: Int): Boolean {
         val framesPerChunk = TestPattern.framesPerChunk(sampleRate)
         val chunkNs = framesPerChunk.toLong() * 1_000_000_000L / sampleRate
         toneRunning = true
@@ -339,13 +346,12 @@ class ScreenSharePipeline(
         encoder = null
         runCatching { old?.stop() }
 
+        var newEnc: ScreenVideoEncoder? = null
         val result = runCatching {
             val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+            newEnc = enc
             val negotiated = enc.start(target, metrics.width, metrics.height)
             val surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
-            blackHeuristic?.updateSize(negotiated.width, negotiated.height)
-            encoder = enc
-            config = target
             capture.bindSurface(surface)
             capture.createVirtualDisplay(
                 surface = surface,
@@ -353,10 +359,15 @@ class ScreenSharePipeline(
                 height = negotiated.height,
                 densityDpi = metrics.densityDpi,
             )
+            blackHeuristic?.updateSize(negotiated.width, negotiated.height)
+            encoder = enc
+            config = target
             enc to negotiated
         }
 
         result.onFailure { t ->
+            // createVirtualDisplay 失败时立即释放新建的编码器，避免硬件编码器泄漏。
+            runCatching { newEnc?.stop() }
             L.w(TAG, "切换画质失败: ${t.message}", t)
         }
         result.getOrNull()?.let { (_, n) ->
@@ -368,8 +379,8 @@ class ScreenSharePipeline(
                 videoMime = n.mime,
                 videoBitrateBps = n.bitrate,
                 audioEnabled = audioEnabled,
-                audioSampleRate = if (audioEnabled) target.audioSampleRate else 0,
-                audioChannels = if (audioEnabled) target.audioChannels else 0,
+                audioSampleRate = actualAudioSampleRate,
+                audioChannels = actualAudioChannels,
                 audioBytesPerSample = if (audioEnabled) 2 else 0,
                 encoderName = n.encoderName,
             )
@@ -389,10 +400,10 @@ class ScreenSharePipeline(
         return runCatching {
             val n = enc.start(base, metrics.width, metrics.height)
             val surface = enc.surface ?: error("编码器初始化失败")
-            encoder = enc
-            config = base
             capture.bindSurface(surface)
             capture.createVirtualDisplay(surface, n.width, n.height, metrics.densityDpi)
+            encoder = enc
+            config = base
             L.i(TAG, "已回退到 ${n.width}x${n.height}")
             true
         }.getOrElse { t ->
@@ -415,12 +426,19 @@ class ScreenSharePipeline(
         }
         started = false
         config = null
-        // 顺序：先停合成源/音频（音频还依赖 projection），再释放显示，最后编码器
+        audioEnabled = false
+        actualAudioSampleRate = 0
+        actualAudioChannels = 0
+        // 顺序：先停合成源/音频（音频还依赖 projection），等采集线程退出后再释放 projection 与编码器
         blackHeuristic = null
         _blackScreen.value = false
         runCatching { audio?.stop() }
-        audioThread?.interrupt()
+        val at = audioThread
         audioThread = null
+        at?.interrupt()
+        if (at != null && at !== Thread.currentThread()) {
+            runCatching { at.join(500) }
+        }
         audio = null
         stopTestSources()
         runCatching { capture.release() }
@@ -431,12 +449,21 @@ class ScreenSharePipeline(
 
     private fun releaseAll() {
         blackHeuristic = null
+        audioEnabled = false
+        actualAudioSampleRate = 0
+        actualAudioChannels = 0
         stopTestSources()
+        runCatching { audio?.stop() }
+        val at = audioThread
+        audioThread = null
+        at?.interrupt()
+        if (at != null && at !== Thread.currentThread()) {
+            runCatching { at.join(500) }
+        }
+        audio = null
         runCatching { capture.release() }
         runCatching { encoder?.stop() }
         encoder = null
-        runCatching { audio?.stop() }
-        audio = null
         _blackScreen.value = false
     }
 

@@ -114,7 +114,7 @@ sealed interface UiEvent {
 class SessionViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as LoCoViewApp
-    private val container = AppContainer(application)
+    private val container: AppContainer = app.container
     private val userStore: UserStore = app.userStore
 
     private val mediaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -204,6 +204,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 )
                 _events.tryEmit(UiEvent.EnteredRoom)
             } else {
+                runCatching { c.leave() }
                 detach()
                 _events.tryEmit(UiEvent.Message(result.exceptionOrNull()?.message ?: "创建失败"))
             }
@@ -280,7 +281,6 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         leaving = true
         stopWatching()
         controller?.let { c ->
-            runCatching { c.stopSharing() }
             runCatching { c.closeRoom() }
         }
         detach()
@@ -294,7 +294,6 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         leaving = true
         stopWatching()
         controller?.let { c ->
-            runCatching { c.stopSharing() }
             runCatching { c.leave() }
         }
         detach()
@@ -319,6 +318,12 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                     val hadRoom = _room.value.room != null
                     _room.value = _room.value.copy(room = st)
                     if (st == null && hadRoom && !leaving) {
+                        stopWatching()
+                        runCatching { c.stopSharing() }
+                        runCatching { c.leave() }
+                        detach()
+                        _room.value = RoomUiState()
+                        container.scanner.start()
                         _events.tryEmit(UiEvent.RoomClosed)
                     }
                 }
@@ -335,9 +340,11 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch {
                 c.shareInfo.collect { info ->
                     if (info != null) {
+                        val existingStart = _room.value.shareStartedAtMs
                         _room.value = _room.value.copy(
                             shareInfo = info,
-                            shareStartedAtMs = SystemClock.elapsedRealtime(),
+                            // 动态调码率/降分辨率会更新 shareInfo，保留首次开始时间。
+                            shareStartedAtMs = if (existingStart > 0L) existingStart else SystemClock.elapsedRealtime(),
                         )
                     } else {
                         _room.value = _room.value.copy(shareInfo = null, shareStartedAtMs = 0L)
@@ -381,6 +388,10 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         controller?.respondShare(com.jzh.locoview.core.model.UserId(applicantId), accept)
     }
 
+    fun kick(userId: String) {
+        controller?.kick(com.jzh.locoview.core.model.UserId(userId))
+    }
+
     // ---------------- 屏幕共享 ----------------
 
     fun startSharing(resultCode: Int, data: Intent) {
@@ -405,10 +416,17 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** 开关应用级浏览器门户；开启后共享会自动使用 H.264。 */
+    /** 开关应用级浏览器门户（涉及 socket 绑定与 mDNS 700ms 探测，必须在 IO 线程执行）。 */
     fun setWebPortalEnabled(enabled: Boolean) {
-        if (enabled) container.webPortal.start(selfId.orEmpty()) else container.webPortal.stop()
-        if (enabled) container.scanner.start()
+        val id = selfId.orEmpty()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (enabled) {
+                container.webPortal.start(id)
+                container.scanner.start()
+            } else {
+                container.webPortal.stop()
+            }
+        }
     }
 
     fun stopSharing() {
@@ -431,6 +449,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             clock = container.clock,
             diagnostics = container.diagnostics,
             profile = SyncProfile.of(_prefs.value.syncMode),
+            // MediaSession 内部已通过 subscriber（UDP 直达共享者）在 IO 线程请求关键帧；
+            // 这里仅保留房主本地共享回退，避免空调用。
             onNeedKeyFrame = { c.requestKeyFrame() },
             recordingsDir = container.recordingsDir,
             recordReceivedAudio = _prefs.value.recordReceivedAudio,
@@ -453,13 +473,25 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun stopWatching() {
-        mediaSession?.stop()
+        val session = mediaSession
         mediaSession = null
         if (_room.value.watching) _room.value = _room.value.copy(watching = false)
+        if (session != null) {
+            session.markStopping()
+            // MediaSubscriber.close() 会发 UDP UNSUBSCRIBE，AudioPlayer.release() 会 join 写线程，
+            // 放到 IO 线程避免主线程 NetworkOnMainThreadException 与卡顿。
+            mediaScope.launch(Dispatchers.IO) {
+                runCatching { session.stop() }
+            }
+        }
     }
 
     fun attachSurface(surface: Surface?) {
-        if (surface != null) mediaSession?.attachSurface(surface)
+        if (surface != null) {
+            mediaSession?.attachSurface(surface)
+        } else {
+            mediaSession?.detachSurface()
+        }
     }
 
     fun setVolume(value: Float) = mediaSession?.setVolume(value)
@@ -565,13 +597,17 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun roomController(): RoomController? = controller
 
     override fun onCleared() {
-        stopWatching()
-        controller?.let {
-            runCatching { it.stopSharing() }
-            runCatching { it.leave() }
+        val activeSession = mediaSession
+        mediaSession = null
+        activeSession?.markStopping()
+        val activeController = controller
+        detach()
+        // 不关闭应用级单例 container（保留 WebPortal 与应用级扫描器），仅清理本次 Activity 会话资源。
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { activeSession?.stop() }
+            runCatching { activeController?.leave() }
+            mediaScope.cancel()
         }
-        container.close()
-        mediaScope.cancel()
         super.onCleared()
     }
 }

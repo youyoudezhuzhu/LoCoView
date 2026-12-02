@@ -1,5 +1,6 @@
 package com.jzh.locoview.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -122,6 +123,8 @@ fun RoomScreen(
 
     var showLeaveDialog by remember { mutableStateOf(false) }
     var memberSheet by remember { mutableStateOf<Member?>(null) }
+
+    BackHandler { showLeaveDialog = true }
 
     val listState = rememberLazyListState()
     LaunchedEffect(state.chat.size) {
@@ -952,7 +955,7 @@ private fun LeaveRoomDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onCloseRoom) {
+            TextButton(onClick = if (isHost) onCloseRoom else onLeave) {
                 Text(if (isHost) "关闭房间" else "离开")
             }
         },

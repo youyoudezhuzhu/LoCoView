@@ -131,14 +131,16 @@ class AdaptiveQuality(private val config: Config = Config()) {
             lastChangeMs = nowMs
             return Decision.Bitrate(newBitrate)
         }
-        if (settings.height > config.fallbackHeight && settings.width > 0 && settings.height > 0) {
-            val scaledWidth = ((settings.width.toLong() * config.fallbackHeight / settings.height) / 2 * 2)
-                .toInt().coerceAtLeast(640)
+        val shortSide = minOf(settings.width, settings.height)
+        if (shortSide > config.fallbackHeight && settings.width > 0 && settings.height > 0) {
+            val scale = config.fallbackHeight.toDouble() / shortSide.toDouble()
+            val newW = (((settings.width * scale).roundToInt()) / 2 * 2).coerceAtLeast(16)
+            val newH = (((settings.height * scale).roundToInt()) / 2 * 2).coerceAtLeast(16)
             lastChangeMs = nowMs
             return Decision.Resolution(
                 settings.copy(
-                    width = scaledWidth,
-                    height = config.fallbackHeight,
+                    width = newW,
+                    height = newH,
                     bitrateBps = newBitrate,
                 )
             )

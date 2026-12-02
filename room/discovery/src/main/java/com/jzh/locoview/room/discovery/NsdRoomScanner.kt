@@ -25,7 +25,10 @@ class NsdRoomScanner(
         runCatching { context.getSystemService(Context.NSD_SERVICE) as NsdManager }.getOrNull()
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
-    private val resolving = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val resolveLock = Any()
+    private val pendingResolve = ArrayDeque<NsdServiceInfo>()
+    private val queuedNames = HashSet<String>()
+    private var resolvingActive = false
     private val resolved = java.util.concurrent.ConcurrentHashMap<String, RoomSummary>()
 
     @Synchronized
@@ -49,26 +52,10 @@ class NsdRoomScanner(
             override fun onDiscoveryStopped(serviceType: String) = Unit
 
             override fun onServiceFound(info: NsdServiceInfo) {
-                if (!info.serviceType.orEmpty().startsWith(NsdRoomPublisher.SERVICE_TYPE)) return
-                if (resolving.putIfAbsent(info.serviceName, true) != null) return
-                @Suppress("DEPRECATION")
-                nsd.resolveService(info, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                        resolving.remove(serviceInfo.serviceName)
-                        L.d(TAG, "解析 ${serviceInfo.serviceName} 失败 code=$errorCode")
-                    }
-
-                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        resolving.remove(serviceInfo.serviceName)
-                        val summary = parse(serviceInfo)
-                        if (summary == null) {
-                            L.d(TAG, "忽略无法解析的 mDNS 服务 ${serviceInfo.serviceName}")
-                            return
-                        }
-                        resolved[serviceInfo.serviceName] = summary
-                        onRoom(summary)
-                    }
-                })
+                val foundType = info.serviceType.orEmpty().trim('.')
+                val expectedType = NsdRoomPublisher.SERVICE_TYPE.trim('.')
+                if (!foundType.equals(expectedType, ignoreCase = true)) return
+                enqueueResolve(nsd, info)
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
@@ -86,14 +73,73 @@ class NsdRoomScanner(
         }
     }
 
+    private fun enqueueResolve(nsd: NsdManager, info: NsdServiceInfo) {
+        synchronized(resolveLock) {
+            if (discoveryListener == null) return
+            val name = info.serviceName ?: return
+            if (!queuedNames.add(name)) return
+            pendingResolve.addLast(info)
+            resolveNextLocked(nsd)
+        }
+    }
+
+    /** Android 旧版 NsdManager.resolveService 不允许并发调用，必须串行排队避免 FAILURE_ALREADY_ACTIVE。 */
+    private fun resolveNextLocked(nsd: NsdManager) {
+        if (resolvingActive || discoveryListener == null) return
+        val next = pendingResolve.removeFirstOrNull() ?: return
+        resolvingActive = true
+        val ok = runCatching {
+            @Suppress("DEPRECATION")
+            nsd.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    L.d(TAG, "解析 ${serviceInfo.serviceName} 失败 code=$errorCode")
+                    synchronized(resolveLock) {
+                        queuedNames.remove(serviceInfo.serviceName)
+                        resolvingActive = false
+                        resolveNextLocked(nsd)
+                    }
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    val summary = parse(serviceInfo)
+                    if (summary == null) {
+                        L.d(TAG, "忽略无法解析的 mDNS 服务 ${serviceInfo.serviceName}")
+                    } else {
+                        resolved[serviceInfo.serviceName] = summary
+                        onRoom(summary)
+                    }
+                    synchronized(resolveLock) {
+                        queuedNames.remove(serviceInfo.serviceName)
+                        resolvingActive = false
+                        resolveNextLocked(nsd)
+                    }
+                }
+            })
+        }.isSuccess
+        if (!ok) {
+            queuedNames.remove(next.serviceName)
+            resolvingActive = false
+            resolveNextLocked(nsd)
+        }
+    }
+
     @Synchronized
     fun stop() {
         val nsd = nsdManager ?: return
         val listener = discoveryListener ?: return
         discoveryListener = null
-        resolving.clear()
+        synchronized(resolveLock) {
+            pendingResolve.clear()
+            queuedNames.clear()
+            resolvingActive = false
+        }
         resolved.clear()
         runCatching { nsd.stopServiceDiscovery(listener) }
+    }
+
+    /** 收到 UDP BYE 时主动剔除已缓存的 mDNS 记录，避免被定期续期复活。 */
+    fun evictRoom(roomId: String) {
+        resolved.entries.removeIf { it.value.roomId == roomId }
     }
 
     /**

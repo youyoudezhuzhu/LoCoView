@@ -138,11 +138,19 @@ fun PlayerScreen(
     var chatOpen by remember { mutableStateOf(false) }
     var membersOpen by remember { mutableStateOf(false) }
 
-    var metrics by remember { mutableStateOf<SyncMetrics?>(null) }
+    var metricsSnap by remember { mutableStateOf<PlayerMetricsSnapshot?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
-            metrics = metricsProvider()
-            delay(1_000)
+            val m = metricsProvider()
+            metricsSnap = m?.let {
+                PlayerMetricsSnapshot(
+                    framesRendered = it.framesRendered,
+                    framesDropped = it.framesDropped,
+                    e2eLatencyMs = it.e2eLatencyMs,
+                    clockTrusted = it.clockTrusted,
+                )
+            }
+            delay(500)
         }
     }
 
@@ -153,9 +161,9 @@ fun PlayerScreen(
         }
     }
 
-    val rendered = metrics?.framesRendered ?: 0L
+    val rendered = metricsSnap?.framesRendered ?: 0L
     var waitedMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(rendered) {
+    LaunchedEffect(rendered == 0L) {
         if (rendered == 0L) {
             waitedMs = 0
             while (waitedMs < 20_000) {
@@ -279,7 +287,7 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = metricsLine(metrics, members.size),
+                        text = metricsLine(metricsSnap, members.size),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         color = Color.White.copy(alpha = 0.62f),
                         maxLines = 1,
@@ -406,7 +414,14 @@ fun PlayerScreen(
     }
 }
 
-private fun metricsLine(metrics: SyncMetrics?, memberCount: Int): String {
+private data class PlayerMetricsSnapshot(
+    val framesRendered: Long,
+    val framesDropped: Long,
+    val e2eLatencyMs: Double,
+    val clockTrusted: Boolean,
+)
+
+private fun metricsLine(metrics: PlayerMetricsSnapshot?, memberCount: Int): String {
     if (metrics == null) return "$memberCount 人在座 · 正在连接"
     val latency = metrics.e2eLatencyMs
     val parts = mutableListOf<String>()
@@ -547,12 +562,15 @@ private fun DanmakuOverlay(
         }
     }
 
-    LaunchedEffect(speed) {
+    LaunchedEffect(speed, size.width) {
         while (true) {
             delay(700)
             val now = SystemClock.uptimeMillis()
-            val maxLife = ((size.width + 200) / speed.coerceAtLeast(40f) * 1000).toLong()
-            items.removeAll { now - it.bornMs > maxLife }
+            val safeSpeed = speed.coerceAtLeast(40f)
+            items.removeAll { item ->
+                val maxLife = ((size.width + item.widthPx + 64f) / safeSpeed * 1000f).toLong()
+                now - item.bornMs > maxLife
+            }
         }
     }
 

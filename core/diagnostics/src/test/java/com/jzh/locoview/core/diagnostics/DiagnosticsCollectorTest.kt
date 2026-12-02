@@ -68,4 +68,32 @@ class DiagnosticsCollectorTest {
         assertEquals(10.0, s.min)
         assertEquals(309.0, s.max)
     }
+
+    @Test
+    fun concurrentRecordAndExportDoesNotCrash() {
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val writers = List(4) { id ->
+            Thread {
+                runCatching {
+                    repeat(500) { i ->
+                        collector.record("metric.$id", i.toDouble())
+                        collector.record("shared", i.toDouble())
+                    }
+                }.onFailure { errors.add(it) }
+            }
+        }
+        val reader = Thread {
+            runCatching {
+                repeat(200) {
+                    collector.exportReport()
+                    collector.recent("shared", 30)
+                }
+            }.onFailure { errors.add(it) }
+        }
+        writers.forEach { it.start() }
+        reader.start()
+        writers.forEach { it.join(5_000) }
+        reader.join(5_000)
+        assertTrue(errors.isEmpty(), "并发写入和导出不应抛异常: $errors")
+    }
 }

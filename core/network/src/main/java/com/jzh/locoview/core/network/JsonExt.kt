@@ -1,6 +1,7 @@
 package com.jzh.locoview.core.network
 
 import com.jzh.locoview.core.model.MediaSourceType
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -10,7 +11,8 @@ import kotlinx.serialization.json.JsonPrimitive
  * 各写一份 Kotlin 扩展容易漂移（一边 `toIntOrNull()` 另一边 `toInt()` 会崩）。
  * 这里统一成"宽松解析，非法值返回 null"，让调用方决定默认值。
  */
-fun JsonObjectLite.str(key: String): String? = (this[key] as? JsonPrimitive)?.content
+fun JsonObjectLite.str(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
 
 /** 让 [JsonObject] 的扩展可以在两个包都用（避免重复定义）。 */
 typealias JsonObjectLite = kotlinx.serialization.json.JsonObject
@@ -30,10 +32,10 @@ object MediaSourceTypeJson {
 }
 
 fun kotlinx.serialization.json.JsonObject.long(key: String): Long? =
-    (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
+    (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.toLongOrNull()
 
 fun kotlinx.serialization.json.JsonObject.int(key: String): Int? =
-    (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
+    (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.toIntOrNull()
 
 fun kotlinx.serialization.json.JsonObject.bool(key: String): Boolean? =
-    (this[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+    (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.toBooleanStrictOrNull()

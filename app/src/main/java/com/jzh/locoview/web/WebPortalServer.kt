@@ -195,6 +195,7 @@ class WebPortalServer(
         val fullPath = parts[1]
         var contentLength = 0
         var cookie: String? = null
+        var sidHeader: String? = null
         var line: String?
         do {
             line = readLine(input)
@@ -203,9 +204,15 @@ class WebPortalServer(
                 contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
             } else if (line.startsWith("Cookie:", true)) {
                 cookie = line.substringAfter(':').trim()
+            } else if (line.startsWith("X-LV-SID:", true)) {
+                sidHeader = line.substringAfter(':').trim()
             }
         } while (line.isNotEmpty())
         val path = fullPath.substringBefore('?')
+        val querySid = fullPath.substringAfter('?', "")
+            .split('&')
+            .firstOrNull { it.startsWith("sid=") }
+            ?.substringAfter('=')
 
         when {
             method == "GET" && (path == "/" || path == "/index.html") ->
@@ -220,12 +227,12 @@ class WebPortalServer(
             }
 
             method == "GET" && path == "/api/session" -> {
-                val session = sessionOf(cookie) ?: return sendJson(socket, 401, err("no_session"))
+                val session = sessionOf(sidHeader, querySid, cookie) ?: return sendJson(socket, 401, err("no_session"))
                 sendJson(socket, 200, session.toJson().toString())
             }
 
             method == "POST" && path == "/api/chat" -> {
-                val session = sessionOf(cookie) ?: return sendJson(socket, 401, err("no_session"))
+                val session = sessionOf(sidHeader, querySid, cookie) ?: return sendJson(socket, 401, err("no_session"))
                 val obj = parseBody(readBody(input, contentLength))
                 val text = obj.optString("text")
                 val ok = session.sendChat(text)
@@ -233,7 +240,7 @@ class WebPortalServer(
             }
 
             method == "POST" && path == "/api/profile" -> {
-                val session = sessionOf(cookie) ?: return sendJson(socket, 401, err("no_session"))
+                val session = sessionOf(sidHeader, querySid, cookie) ?: return sendJson(socket, 401, err("no_session"))
                 val obj = parseBody(readBody(input, contentLength))
                 val ok = session.updateProfile(
                     obj.optString("nickname"),
@@ -243,7 +250,7 @@ class WebPortalServer(
             }
 
             method == "POST" && path == "/api/leave" -> {
-                val session = sessionOf(cookie)
+                val session = sessionOf(sidHeader, querySid, cookie)
                 if (session != null) {
                     L.i(TAG, "收到浏览器 leave ${session.id.take(8)}")
                     runBlocking { runCatching { session.leave() } }
@@ -253,14 +260,14 @@ class WebPortalServer(
             }
 
             method == "GET" && path == "/stream/init.mp4" -> {
-                val session = sessionOf(cookie) ?: return sendText(socket, 403, "forbidden")
+                val session = sessionOf(sidHeader, querySid, cookie) ?: return sendText(socket, 403, "forbidden")
                 val init = session.initSegment
                 if (init == null) return sendText(socket, 503, "编码器尚未就绪")
                 sendBytes(socket, 200, "video/mp4", init)
             }
 
             method == "GET" && path == "/stream/live.mp4" -> {
-                val session = sessionOf(cookie) ?: return sendText(socket, 403, "forbidden")
+                val session = sessionOf(sidHeader, querySid, cookie) ?: return sendText(socket, 403, "forbidden")
                 session.registerStream(socket)
             }
 
@@ -302,7 +309,7 @@ class WebPortalServer(
                 sessions[id] = session
                 session.startObserving()
                 val headers = "Set-Cookie: lv_sid=$id; Path=/; HttpOnly; SameSite=Lax\r\n"
-                sendJson(socket, 200, session.toJson().toString(), extraHeaders = headers)
+                sendJson(socket, 200, session.toJson().put("sid", id).toString(), extraHeaders = headers)
                 L.i(TAG, "浏览器 $ip 加入房间 ${outcome.room.summary.name}")
             }
             JoinOutcome.WrongPassword -> sendJson(socket, 401, err("wrong_password"))
@@ -321,6 +328,7 @@ class WebPortalServer(
             s.server?.summary() ?: s.client?.room?.value?.summary
         }
         if (current != null) list[current.roomId] = current
+        val fallbackHost = LanAddress.primaryHostAddress().orEmpty()
         val arr = JSONArray()
         list.values.forEach { r ->
             arr.put(JSONObject().apply {
@@ -328,7 +336,7 @@ class WebPortalServer(
                 put("name", r.name)
                 put("host", r.hostNickname)
                 put("hostAvatar", r.hostAvatar)
-                put("hostAddress", r.hostAddress)
+                put("hostAddress", r.hostAddress.ifBlank { fallbackHost })
                 put("controlPort", r.controlPort)
                 put("members", r.memberCount)
                 put("maxMembers", r.maxMembers)
@@ -342,12 +350,14 @@ class WebPortalServer(
         return JSONObject().put("rooms", arr)
     }
 
-    private fun sessionOf(cookie: String?): WebRoomSession? {
-        val sid = cookie?.split(';')
+    private fun sessionOf(sidHeader: String?, querySid: String?, cookie: String?): WebRoomSession? {
+        val cookieSid = cookie?.split(';')
             ?.map { it.trim() }
             ?.firstOrNull { it.startsWith("lv_sid=") }
             ?.substringAfter('=')
-            ?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+        val sid = listOf(sidHeader, querySid, cookieSid)
+            .mapNotNull { it?.trim() }
+            .firstOrNull { it.matches(SID_REGEX) }
             ?: return null
         return sessions[sid]?.also { it.touch() }
     }
@@ -441,6 +451,7 @@ class WebPortalServer(
         private const val TAG = "WebPortal"
         const val DEFAULT_PORT = 45763
         private const val MAX_SESSIONS = 8
+        private val SID_REGEX = Regex("[0-9a-f]{32}")
         /** 浏览器关标签页后不再轮询，超过这个时间就回收会话。 */
         private const val SESSION_IDLE_MS = 30_000L
 
@@ -712,10 +723,10 @@ class WebPortalServer(
 <script>
 (function(){
 'use strict';
-var LS_UID='lv_uid', LS_NICK='lv_nick', LS_AV='lv_avatar';
+var LS_UID='lv_uid', LS_NICK='lv_nick', LS_AV='lv_avatar', SS_SID='lv_tab_sid';
 var LS_MODE='lv_dm_mode', LS_OPACITY='lv_dm_opacity', LS_FONT='lv_dm_font';
 var AVATARS=['🐼','🦊','🐱','🐶','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐰','🦉','🦄','🐙','🐳','🍿','🎬','🎧','🎮','☕','🍜','🌙','⭐️'];
-var S={joined:false, room:null, self:null, video:null, chat:[], mode:'live',
+var S={joined:false, sid:'', streamGen:0, inRoomSettings:false, room:null, self:null, video:null, chat:[], mode:'live',
   opacity:80, fontSize:22, myAvatar:'🐼', myName:'浏览器观众', uid:'', lastChat:'',
   started:false, starting:false, pendingJoin:null, pollTimer:null, dmTimers:[]};
 var video=document.getElementById('video');
@@ -734,6 +745,19 @@ overlay.addEventListener('click',function(){if(S.needTap)resumePlayback()});
 
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function setSid(id){
+  S.sid=id||'';
+  try{
+    if(S.sid) sessionStorage.setItem(SS_SID,S.sid);
+    else sessionStorage.removeItem(SS_SID);
+  }catch(e){}
+}
+function authHeaders(extra){
+  var h={};
+  if(extra){for(var k in extra){if(Object.prototype.hasOwnProperty.call(extra,k))h[k]=extra[k]}}
+  if(S.sid) h['X-LV-SID']=S.sid;
+  return h;
+}
 function randomId(){
   if(window.crypto&&crypto.randomUUID) return crypto.randomUUID();
   var a=new Uint8Array(16); crypto.getRandomValues(a);
@@ -741,6 +765,7 @@ function randomId(){
 }
 function loadIdentity(){
   try{
+    S.sid=sessionStorage.getItem(SS_SID)||'';
     S.uid=localStorage.getItem(LS_UID)||''; if(!S.uid){S.uid=randomId();localStorage.setItem(LS_UID,S.uid)}
     S.myName=localStorage.getItem(LS_NICK)||('浏览器'+(Math.floor(Math.random()*900)+100));
     S.myAvatar=localStorage.getItem(LS_AV)||AVATARS[0];
@@ -791,8 +816,8 @@ function saveIdentity(){
   if(S.joined){api('/api/profile',{nickname:S.myName,avatar:S.myAvatar}).catch(function(){})}
 }
 function api(path,body){
-  var opts={method:body?'POST':'GET',credentials:'same-origin'};
-  if(body){opts.headers={'Content-Type':'application/json'};opts.body=JSON.stringify(body)}
+  var opts={method:body?'POST':'GET',credentials:'same-origin',headers:authHeaders(body?{'Content-Type':'application/json'}:null)};
+  if(body){opts.body=JSON.stringify(body)}
   return fetch(path,opts).then(function(r){
     return r.json().catch(function(){return {}}).then(function(j){j.httpStatus=r.status;return j});
   });
@@ -833,8 +858,12 @@ function doJoin(host,port,password){
   $('modalGo').disabled=true;
   api('/api/join',payload).then(function(j){
     $('modalGo').disabled=false;
-    if(j.ok){modal.classList.remove('show'); S.joined=true; S.room=j.room; S.self=j.self; enterRoom();}
-    else{
+    if(j.ok){
+      modal.classList.remove('show');
+      if(j.sid) setSid(j.sid);
+      S.joined=true; S.room=j.room; S.self=j.self;
+      enterRoom();
+    }else{
       var map={wrong_password:'密码错误',room_full:'房间人数已满',room_closed:'房间已关闭',rejected:'房主拒绝了加入',too_many_sessions:'浏览器会话已满'};
       var msg=map[j.error]||j.message||'加入失败';
       if(j.error==='wrong_password'){modalErr.textContent=msg;modal.classList.add('show');}
@@ -854,6 +883,8 @@ function manualJoin(){
 
 // ── 房间内 ───────────────────────────────────────────
 function enterRoom(){
+  stopPlayer();
+  S.inRoomSettings=false;
   showTab('home'); // reset tab highlight
   document.getElementById('view-home').style.display='none';
   document.getElementById('view-settings').style.display='none';
@@ -869,7 +900,8 @@ function enterRoom(){
 function leaveRoom(){
   if(S.pollTimer){clearInterval(S.pollTimer);S.pollTimer=null}
   api('/api/leave',{}).catch(function(){});
-  S.joined=false;S.room=null;S.self=null;S.started=false;
+  setSid('');
+  S.joined=false;S.inRoomSettings=false;S.room=null;S.self=null;S.started=false;S.streamGen=0;
   stopPlayer(); document.getElementById('view-room').style.display='none';
   document.getElementById('tabs').style.display='flex';
   showTab('home'); loadRooms();
@@ -895,17 +927,22 @@ function poll(){
 }
 function updateVideo(j){
   var v=j.video||{}; var sharing=j.sharing||{};
+  var gen=typeof v.gen==='number'?v.gen:0;
   if(v.status==='playing'){
-    if(!S.started&&!S.starting) startPlayer(v.mime||'', sharing.hasAudio===true);
-  }else if(v.status==='unsupported'||v.status==='error'){
-    overlay.classList.add('show'); waitSpin.style.display='none';
-    waitTitle.textContent='无法播放'; waitText.textContent=v.error||'共享者暂不可观看';
-  }else if(!sharing.active){
-    overlay.classList.add('show'); waitSpin.style.display='block';
-    waitTitle.textContent='等待共享开始'; waitText.textContent='共享者还没有开始共享，稍等一下…';
+    if((S.started||S.starting)&&S.streamGen!==gen) stopPlayer();
+    if(!S.started&&!S.starting) startPlayer(v.mime||'', sharing.hasAudio===true, gen);
   }else{
-    overlay.classList.add('show'); waitSpin.style.display='block';
-    waitTitle.textContent='正在连接画面'; waitText.textContent='正在订阅共享者的媒体流…';
+    if(S.started||S.starting) stopPlayer();
+    if(v.status==='unsupported'||v.status==='error'){
+      overlay.classList.add('show'); waitSpin.style.display='none';
+      waitTitle.textContent='无法播放'; waitText.textContent=v.error||'共享者暂不可观看';
+    }else if(!sharing.active){
+      overlay.classList.add('show'); waitSpin.style.display='block';
+      waitTitle.textContent='等待共享开始'; waitText.textContent='共享者还没有开始共享，稍等一下…';
+    }else{
+      overlay.classList.add('show'); waitSpin.style.display='block';
+      waitTitle.textContent='正在连接画面'; waitText.textContent='正在订阅共享者的媒体流…';
+    }
   }
 }
 
@@ -1011,37 +1048,40 @@ function feedBytes(chunk){
   }
   rxBuf=(off<len)?merged.slice(off):new Uint8Array(0);
 }
-function startPlayer(mime,hasAudio){
-  if(S.started||S.starting)return; S.starting=true;
+function startPlayer(mime,hasAudio,gen){
+  if(S.started||S.starting)return;
+  S.starting=true; S.streamGen=gen||0;
+  var myGen=S.streamGen;
   rxBuf=new Uint8Array(0);
   stats={segmentsAppended:0,segmentsDropped:0,gapsJumped:0,hardSeeks:0,quotaErrors:0};
-  fetch('/stream/init.mp4',{credentials:'same-origin'}).then(function(r){
+  fetch('/stream/init.mp4',{credentials:'same-origin',headers:authHeaders()}).then(function(r){
     if(r.ok)return r.arrayBuffer();
     if(r.status===503){
       // 共享刚开始时合流初始化段可能还没就绪，稍后重试。
       S.starting=false;
-      setTimeout(function(){if(!S.started)startPlayer(mime,hasAudio)},600);
+      setTimeout(function(){if(S.joined&&!S.started&&S.streamGen===myGen)startPlayer(mime,hasAudio,myGen)},600);
       return null;
     }
     throw new Error('init '+r.status);
   }).then(function(init){
     if(!init){S.starting=false;return}
-    if(S.started||!S.starting)return;
+    if(!S.joined||S.started||!S.starting||S.streamGen!==myGen)return;
     S.starting=false; S.started=true;
     if(!mime)mime='video/mp4; codecs="avc1.42E01F"';
     if(!('MediaSource' in window))throw new Error('浏览器不支持 MSE');
-    ms=new MediaSource(); video.src=URL.createObjectURL(ms);
-    ms.addEventListener('sourceopen',function(){
+    var myMs=new MediaSource(); ms=myMs; video.src=URL.createObjectURL(myMs);
+    myMs.addEventListener('sourceopen',function(){
+      if(!S.started||ms!==myMs||S.streamGen!==myGen)return;
       try{
-        sb=ms.addSourceBuffer(mime);
+        sb=myMs.addSourceBuffer(mime);
         sb.mode='segments';
         sb.addEventListener('updateend',function(){appending=false;trimBuffer();flush()});
         sb.addEventListener('error',function(){
-          console.warn('media source error',sb.error&&sb.error.message);
-          onPlayerError(new Error(sb.error&&sb.error.message||'媒体解码失败'));
+          console.warn('media source error',sb&&sb.error&&sb.error.message);
+          onPlayerError(new Error(sb&&sb.error&&sb.error.message||'媒体解码失败'));
         });
         queue.push(new Uint8Array(init)); flush();
-        fetchLive();
+        fetchLive(myGen);
         // 自动播放先静音最稳；播放成功后再取消静音，音轨本来就在这个视频里。
         video.muted=true;
         video.playbackRate=1.0;
@@ -1053,7 +1093,7 @@ function startPlayer(mime,hasAudio){
         });
       }catch(e){onPlayerError(e)}
     },{once:true});
-  }).catch(onPlayerError);
+  }).catch(function(e){if(S.streamGen===myGen)onPlayerError(e)});
 }
 function showPlayHint(){
   S.needTap=true;
@@ -1067,20 +1107,25 @@ function resumePlayback(){
   video.muted=false;
   video.play().catch(function(e){console.warn('play',e)});
 }
-function fetchLive(){
+function fetchLive(myGen){
   if(streamAbort)streamAbort.abort();
   streamAbort=new AbortController();
-  fetch('/stream/live.mp4',{credentials:'same-origin',signal:streamAbort.signal}).then(function(r){
+  fetch('/stream/live.mp4',{credentials:'same-origin',headers:authHeaders(),signal:streamAbort.signal}).then(function(r){
     if(!r.ok)throw new Error('live '+r.status);
     reader=r.body.getReader();
     function pump(){
       reader.read().then(function(res){
-        if(res.done){onPlayerError(new Error('stream ended'));return}
+        if(S.streamGen!==myGen)return;
+        if(res.done){
+          onPlayerError(new Error('stream ended'));
+          if(S.joined) setTimeout(poll,300);
+          return;
+        }
         feedBytes(res.value); flush(); pump();
-      }).catch(function(e){if(e.name!=='AbortError')onPlayerError(e)});
+      }).catch(function(e){if(e.name!=='AbortError'&&S.streamGen===myGen)onPlayerError(e)});
     }
     pump();
-  }).catch(function(e){if(e.name!=='AbortError')onPlayerError(e)});
+  }).catch(function(e){if(e.name!=='AbortError'&&S.streamGen===myGen)onPlayerError(e)});
 }
 function flush(){
   if(appending||!sb||!queue.length||sb.updating)return;
@@ -1154,7 +1199,7 @@ function trimBuffer(){
 }
 function onPlayerError(e){
   console.warn(e); S.needTap=false; S.starting=false; overlay.classList.add('show'); waitSpin.style.display='none';
-  waitTitle.textContent='画面连接中断'; waitText.textContent='刷新页面或重新进入房间可重新连上。';
+  waitTitle.textContent='画面连接中断'; waitText.textContent='正在重新连接或等待共享状态更新…';
   S.started=false;
 }
 function stopPlayer(){
@@ -1179,8 +1224,18 @@ function pip(){
 }
 
 // ── 事件 ─────────────────────────────────────────────
-document.getElementById('identityBtn').onclick=function(){showTab('settings');document.getElementById('view-home').style.display='none';document.getElementById('view-settings').style.display='block'};
-document.getElementById('settingsBack').onclick=function(){showTab('home')};
+document.getElementById('identityBtn').onclick=function(){S.inRoomSettings=false;showTab('settings');document.getElementById('view-home').style.display='none';document.getElementById('view-settings').style.display='block'};
+document.getElementById('settingsBack').onclick=function(){
+  if(S.joined&&S.inRoomSettings){
+    S.inRoomSettings=false;
+    document.getElementById('view-settings').style.display='none';
+    document.getElementById('view-room').style.display='block';
+    document.getElementById('tabs').style.display='none';
+  }else{
+    S.inRoomSettings=false;
+    showTab('home');
+  }
+};
 document.getElementById('saveProfile').onclick=saveIdentity;
 document.getElementById('refreshBtn').onclick=loadRooms;
 document.getElementById('manualBtn').onclick=manualJoin;
@@ -1194,7 +1249,13 @@ document.getElementById('tabs').querySelectorAll('button').forEach(function(b){
   b.onclick=function(){showTab(b.dataset.tab)};
 });
 document.getElementById('backBtn').onclick=leaveRoom;
-document.getElementById('moreBtn').onclick=function(){showTab('settings');document.getElementById('view-room').style.display='none';document.getElementById('tabs').style.display='flex'};
+document.getElementById('moreBtn').onclick=function(){
+  S.inRoomSettings=true;
+  document.getElementById('view-room').style.display='none';
+  document.getElementById('view-home').style.display='none';
+  document.getElementById('view-settings').style.display='block';
+  document.getElementById('tabs').style.display='none';
+};
 document.getElementById('fullBtn').onclick=fullscreen;
 document.getElementById('pipBtn').onclick=pip;
 document.getElementById('sendBtn').onclick=sendChat;
@@ -1211,15 +1272,14 @@ stage.addEventListener('click',function(){
   t.style.opacity=t.style.opacity==='0'?'1':'0';
   t.style.pointerEvents=t.style.opacity==='0'?'none':'auto';
 });
-// 关标签页时尽量立即释放服务端会话（sendBeacon 在页面卸载后仍会发出）。
-window.addEventListener('pagehide',function(){
-  try{navigator.sendBeacon('/api/leave','{}')}catch(e){}
-});
-// 自动进入上一次会话
+// 仅在当前标签页已有 sessionStorage 会话 ID 时恢复（避免新标签页劫持其他标签页的会话，也保证 F5 刷新可重连）。
 loadIdentity(); loadRooms();
-api('/api/session').then(function(j){
-  if(j&&j.ok&&j.joined){S.joined=true;S.room=j.room;S.self=j.self;enterRoom()}
-}).catch(function(){});
+if(S.sid){
+  api('/api/session').then(function(j){
+    if(j&&j.ok&&j.joined){S.joined=true;S.room=j.room;S.self=j.self;enterRoom()}
+    else{setSid('')}
+  }).catch(function(){});
+}
 })();
 </script>
 </body>
