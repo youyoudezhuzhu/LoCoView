@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.0-alpha.8] - 2026-12-02
+
+### 新增（接收端 PCM 录音，音质调试）
+- 设置 → 播放与同步新增**「录制接收音频（调试）」**开关：观看时把 UDP 收到的
+  16-bit PCM **原样**写成 WAV（`locoview-recv-时间戳-48k2ch.wav`）。取样点在
+  `MediaSession.handleAudioFrame` 里、送入 AudioTrack **之前**，因此可以把
+  爆音来源分开：WAV 本身有断点/跳变 → 网络丢包或重组问题；WAV 干净但播放有
+  爆音 → AudioTrack 欠载或设备问题。
+- 录音写入与网络/播放线程完全解耦（`PcmWavRecorder` 自带队列与写线程
+  `locoview-wav-rec`），队列上限约 2 秒、超出丢最旧块；WAV 长度每秒回填，
+  进程被杀时文件仍可播放；最长 5 分钟（48kHz 立体声约 57.6MB）自动停止，
+  防止调试开关忘关写满存储。
+- 文件保存在应用专属目录 `Android/data/com.jzh.locoview/files/recordings/`
+  （无需存储权限，卸载即清除）；设置页新增「分享最近的接收录音」，也可
+  `adb pull` 取走。
+- 新增诊断指标 `wav.bytes`（已写入字节数）与 `count.wavDroppedBytes`
+  （录音丢块），用来确认录音本身是否忠实。
+- 新增 4 项 JVM 单测（`PcmWavRecorderTest`）：WAV 头逐字段校验、样本原样
+  落盘、达到时长上限后拒收、停止后拒收。
+
+### 说明
+- 默认关闭。**尚未在真机上验证**它能否定位实际爆音的来源。
+
 ## [0.1.0-alpha.7] - 2026-12-01
 
 ### 修复（屏幕采集时画面掉帧、偶尔爆音）

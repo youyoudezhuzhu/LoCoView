@@ -187,13 +187,17 @@ captureNanos ──► RoomClock.toLocal(captureNanos) ──► 目标本地时
 | `sync.e2eLatencyMs` | 观看端 | 采集时刻 → 本机收到的估算延迟 |
 | `sync.avSkewMs` | 观看端 | 每帧带符号的音画偏差（正=视频提前） |
 | `sched.waitMs` | 观看端 | 视频提前时调度器要求等待的毫秒 |
+| `wav.bytes` | 观看端 | 接收音频录音已写入的字节数（开启调试录音时） |
+| `count.wavDroppedBytes` | 观看端 | 录音因停止/超时/队列溢出丢弃的字节数 |
 
 **判读**：`encode.fps` 达标且 `send.queue` 接近 0 → 发送端正常；`recv.fps` ≈ `encode.fps`
 但 `render.fps` 低且 `sched.dropFps` > 0 → 解码/调度跟不上；`recv.fps` 低且
 `count.recvIncomplete` 增长 → 丢包/乱序导致整帧缺失；`count.streamBroken` 与
 `count.keyframeRequests` 同步增长 → 参考链被丢包打断；听到爆音时看
 `count.underruns`（AudioTrack 欠载）与 `count.audioDropped`（音频队列溢出丢帧）。
-计数器在开始观看/共享时重置，报告只对应本次会话。
+开启「录制接收音频（调试）」后，`wav.bytes` 应约以 `采样率 × 帧字节` 的速度增长
+（48kHz 立体声为 192000 B/s）；`count.wavDroppedBytes` 必须为 0，否则录音本身
+不完整，不能拿来判断音质。计数器在开始观看/共享时重置，报告只对应本次会话。
 
 界面上必须用不同标识区分（例如实测带 `≈` 或不带）。**不得把配置值显示为实测值。**
 

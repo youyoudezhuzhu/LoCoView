@@ -45,6 +45,8 @@ class UserStore(private val context: Context) {
         val RECENT_IP = stringPreferencesKey("recent_ip")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CAPTURE_AUDIO = booleanPreferencesKey("capture_audio")
+        /** 调试：观看时把收到的 PCM 录成 WAV。默认关闭。 */
+        val RECORD_RECEIVED_AUDIO = booleanPreferencesKey("record_received_audio")
         val VIDEO_CODEC = stringPreferencesKey("video_codec")
         /** 最近用过的头像 Emoji，逗号分隔（最多 8 个）。 */
         val RECENT_AVATARS = stringPreferencesKey("recent_avatars")
@@ -132,6 +134,14 @@ class UserStore(private val context: Context) {
 
     suspend fun setCaptureAudio(value: Boolean) {
         context.userDataStore.edit { it[Keys.CAPTURE_AUDIO] = value }
+    }
+
+    /** 调试开关：观看时把收到的音频 PCM 原样录成 WAV（默认关闭）。 */
+    val recordReceivedAudio: Flow<Boolean> =
+        context.userDataStore.data.map { it[Keys.RECORD_RECEIVED_AUDIO] ?: false }
+
+    suspend fun setRecordReceivedAudio(value: Boolean) {
+        context.userDataStore.edit { it[Keys.RECORD_RECEIVED_AUDIO] = value }
     }
 
     /** 编码格式偏好：AUTO / H264 / H265。 */

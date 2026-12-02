@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="diagnostics" path="diagnostics/" />
+    <!-- 接收端 PCM 录音：外部存储不可用时回退到内部 files 目录。 -->
+    <external-files-path name="recordings" path="recordings/" />
+    <files-path name="recordings_internal" path="recordings/" />
 </paths>

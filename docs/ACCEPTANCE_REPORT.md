@@ -636,3 +636,55 @@ InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴�
 - 真机上是否消除"采集卡顿、声音流畅"与爆音——需要用户在两台设备上复测；
 - 若仍卡顿，下一层怀疑对象是 Wi-Fi 丢包导致的 IDR 反复请求（`count.streamBroken`
   与观看端 `count.recvIncomplete` 可区分），而不是接收线程阻塞。
+
+## 22. 接收端 PCM 录音（alpha.8，诊断工具）
+
+### 22.1 目的
+
+用户反馈 alpha.7 仍有"偶尔爆音"。诊断计数器（`count.underruns`、
+`count.audioDropped`）只能说明 AudioTrack 是否欠载，无法区分爆音来自
+**网络丢包/重组**还是**播放链路**。新增调试开关把收到的 PCM（送入 AudioTrack
+之前）原样写成 WAV，交给 Audacity 等工具看波形/频谱。
+
+### 22.2 改动
+
+- `core/diagnostics/PcmWavRecorder`：16-bit PCM → 标准 RIFF/WAV；自带队列
+  （约 2 秒）与写线程 `locoview-wav-rec`，不阻塞网络/播放线程；WAV 头每秒
+  回填长度（进程被杀仍可播放，最多丢最后 1 秒）；默认 5 分钟上限
+  （48kHz 立体声约 57.6MB）；队列溢出、超限与停止后的写入都计入
+  `count.wavDroppedBytes`。
+- `MediaSession.handleAudioFrame`：在 `AudioPlayer.write` **之前**取样；
+  观看中打开开关立即生效；`stop()` 时收尾并回填最终长度。
+- 设置 → 播放与同步：新增「录制接收音频（调试）」开关与「分享最近的接收录音」。
+  文件位于应用专属目录 `Android/data/com.jzh.locoview/files/recordings/`
+  （无需存储权限，卸载即清除），也可 `adb pull`。
+- 诊断新增 `wav.bytes`（已写入字节数）与 `count.wavDroppedBytes`。
+
+### 22.3 验证
+
+- `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug`：
+  **142 项单测 / 0 失败（18 个测试类）**，Lint **0 error / 35 warning**。
+  新增 4 项 `PcmWavRecorderTest`：RIFF 头逐字段校验、样本原样落盘、
+  达到时长上限后拒收、停止后拒收。
+- Android 14 模拟器（debug 包，仅 UI/IO 冒烟）：
+  - 设置页正确显示两个新行；开关点击后状态变化，`am force-stop` 后重启应用
+    仍保持开启（DataStore 持久化）；
+  - 无录音时点「分享最近的接收录音」出现提示；放入一个测试 WAV 后，
+    系统分享面板能收到 `audio/wav` 文件（FileProvider `external-files-path`
+    映射正确）；
+  - 测试文件已删除、开关已恢复关闭。
+
+### 22.4 构建（alpha.8）
+
+| 项 | 结果 |
+|---|---|
+| release 产物 | `app-release.apk`，7,289,719 字节，`versionCode=8` / `versionName=0.1.0-alpha.8` |
+| SHA-256 | `f12ae185d253d1590d6952c9fb94a3b1d64cf9d73f868de98b54166c449ec762` |
+| 签名 | 与 alpha.7 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
+| 内容核对 | 解包 `classes.dex` 后能搜到 `locoview-wav-rec`、`wav.bytes`、`count.wavDroppedBytes`、`record_received_audio`，确认打进去的是本版代码 |
+
+### 22.5 未验证
+
+- 真实共享会话中的录音内容：模拟器无法同时扮演共享端与观看端；
+- 用 Audacity 分析真实爆音来源（需要用户两台真机复测并回传 WAV）；
+- 5 分钟上限仅由单测以 10ms 上限等价覆盖，未跑满真实时长。

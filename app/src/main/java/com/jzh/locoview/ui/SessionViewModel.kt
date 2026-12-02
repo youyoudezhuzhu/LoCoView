@@ -50,6 +50,8 @@ data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val captureAudio: Boolean = true,
     val videoCodec: String = "AUTO",
+    /** 调试：观看时把收到的 PCM 原样录成 WAV。 */
+    val recordReceivedAudio: Boolean = false,
 ) {
     val qualityPreset: VideoEncoderConfig.Quality
         get() = runCatching { VideoEncoderConfig.Quality.valueOf(quality) }
@@ -169,6 +171,11 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             userStore.captureAudio.collect { _prefs.value = _prefs.value.copy(captureAudio = it) }
+        }
+        viewModelScope.launch {
+            userStore.recordReceivedAudio.collect {
+                _prefs.value = _prefs.value.copy(recordReceivedAudio = it)
+            }
         }
         viewModelScope.launch {
             userStore.videoCodec.collect { _prefs.value = _prefs.value.copy(videoCodec = it) }
@@ -425,6 +432,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             diagnostics = container.diagnostics,
             profile = SyncProfile.of(_prefs.value.syncMode),
             onNeedKeyFrame = { c.requestKeyFrame() },
+            recordingsDir = container.recordingsDir,
+            recordReceivedAudio = _prefs.value.recordReceivedAudio,
         )
         session.onError = { msg -> _events.tryEmit(UiEvent.Message(msg)) }
         mediaSession = session
@@ -502,6 +511,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun setCaptureAudio(enabled: Boolean) {
         viewModelScope.launch { userStore.setCaptureAudio(enabled) }
     }
+
+    /** 调试开关：观看时录制接收音频；正在观看时立即生效。 */
+    fun setRecordReceivedAudio(enabled: Boolean) {
+        viewModelScope.launch { userStore.setRecordReceivedAudio(enabled) }
+        mediaSession?.setRecordingEnabled(enabled)
+    }
+
+    fun recordingsDir(): java.io.File = container.recordingsDir
 
     fun setVideoCodec(codec: VideoCodecPreference) {
         viewModelScope.launch { userStore.setVideoCodec(codec.name) }

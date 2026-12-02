@@ -3,6 +3,7 @@ package com.jzh.locoview
 import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.diagnostics.DiagnosticsCollector
+import com.jzh.locoview.core.diagnostics.PcmWavRecorder
 import com.jzh.locoview.core.model.SharingState
 import com.jzh.locoview.media.decoder.VideoDecoder
 import com.jzh.locoview.media.renderer.AudioPlayer
@@ -23,6 +24,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -49,7 +51,13 @@ class MediaSession(
     private val diagnostics: DiagnosticsCollector,
     private val profile: SyncProfile,
     private val onNeedKeyFrame: () -> Unit,
+    /** 接收音频录音目录；为 null 时「录制接收音频」开关不生效。 */
+    private val recordingsDir: File? = null,
+    recordReceivedAudio: Boolean = false,
 ) {
+    @Volatile private var recordReceivedAudio = recordReceivedAudio
+    @Volatile private var recorder: PcmWavRecorder? = null
+
     private var subscriber: com.jzh.locoview.media.transport.MediaSubscriber? = null
     private var receiver: MediaReceiver? = null
     private var decoder: VideoDecoder? = null
@@ -173,6 +181,7 @@ class MediaSession(
             sharedSocket = subscriber?.receiveSocket,
         )
         receiver = recv
+        if (recordReceivedAudio) startRecorder()
         recv.start()
 
         // 每 2 秒刷新一次房间时钟（时钟本身在控制通道里持续采样）
@@ -204,6 +213,9 @@ class MediaSession(
             var lastIncomplete = 0L
             var lastUnderruns = 0L
             var lastAudioDropped = 0L
+            var lastWavDropped = 0L
+            var wavCapLogged = false
+            var wavErrorLogged = false
             while (isActive) {
                 delay(1_000)
                 val st = runCatching { recv.stats() }.getOrNull() ?: continue
@@ -234,6 +246,24 @@ class MediaSession(
                     }
                     lastUnderruns = a.underruns
                     lastAudioDropped = a.droppedFrames
+                }
+                // 录音是否忠实：写入字节数持续增长，且丢块计数不增长。
+                recorder?.let { r ->
+                    diagnostics.record(DiagnosticsCollector.Names.WAV_BYTES, r.bytesWritten.toDouble())
+                    val dropped = r.droppedBytes
+                    if (dropped > lastWavDropped) {
+                        diagnostics.inc(DiagnosticsCollector.Names.WAV_DROPPED, dropped - lastWavDropped)
+                    }
+                    lastWavDropped = dropped
+                    if (r.capReached && !wavCapLogged) {
+                        wavCapLogged = true
+                        L.w(TAG, "接收音频录音达到 5 分钟上限，已停止写入 ${r.output.name}")
+                    }
+                    val err = r.writeError
+                    if (err != null && !wavErrorLogged) {
+                        wavErrorLogged = true
+                        L.w(TAG, "接收音频录音写盘失败: ${err.message}")
+                    }
                 }
                 diagnostics.record(DiagnosticsCollector.Names.E2E_LATENCY_MS, lastE2eMs)
                 diagnostics.record(
@@ -304,6 +334,9 @@ class MediaSession(
     }
 
     private fun handleAudioFrame(frame: Reassembler.Frame) {
+        // 调试录音记录的是「网络上实际收到的 PCM」——在送入 AudioTrack 之前取样，
+        // 这样 WAV 里的断点/跳变就能直接归因到网络/重组，而不是播放链路。
+        recorder?.write(frame.payload, 0, frame.payload.size)
         if (audio == null) {
             audio = AudioPlayer(clock, audioSampleRate, audioChannels, profile.audioBufferMs).also {
                 runCatching { it.start() }
@@ -454,6 +487,44 @@ class MediaSession(
     fun setMuted(m: Boolean) = audio?.setMuted(m)
     fun audioBufferMs(): Double = audio?.bufferDepthMs() ?: 0.0
 
+    /**
+     * 运行时开关「录制接收音频」。
+     *
+     * 开始观看之后再打开也能立即生效（从下一帧音频开始录）；
+     * 关闭时把已收到的数据写完并回填 WAV 长度。
+     */
+    fun setRecordingEnabled(enabled: Boolean) {
+        recordReceivedAudio = enabled
+        if (enabled) {
+            // 会话还没启动时只记住开关，start() 会按最新值开始录。
+            if (receiver != null) startRecorder()
+        } else {
+            stopRecorder()
+        }
+    }
+
+    private fun startRecorder() {
+        if (recorder != null) return
+        val dir = recordingsDir ?: return
+        runCatching {
+            val rec = PcmWavRecorder.create(dir, audioSampleRate, audioChannels)
+            rec.start()
+            recorder = rec
+            L.i(TAG, "开始录制接收音频 ${rec.output.absolutePath}")
+        }.onFailure { L.w(TAG, "无法开始录制接收音频: ${it.message}") }
+    }
+
+    private fun stopRecorder() {
+        val rec = recorder ?: return
+        recorder = null
+        runCatching { rec.stop() }
+        L.i(
+            TAG,
+            "接收音频录制结束 ${rec.output.absolutePath} " +
+                "${rec.bytesWritten / 1024}KB 丢弃 ${rec.droppedBytes}B",
+        )
+    }
+
     fun statsText(): String {
         val st = receiver?.stats()
         return buildString {
@@ -480,6 +551,7 @@ class MediaSession(
         subscriber = null
         runCatching { receiver?.stop() }
         receiver = null
+        stopRecorder()
         runCatching { decoder?.release() }
         decoder = null
         runCatching { audio?.release() }

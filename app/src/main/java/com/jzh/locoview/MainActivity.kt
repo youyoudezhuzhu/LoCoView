@@ -251,6 +251,35 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
         scope.launch { snackbar.showSnackbar("诊断报告已复制") }
     }
 
+    /** 分享最近一次接收端录音（设置里的调试开关生成）。 */
+    fun shareLatestRecording() {
+        runCatching {
+            val dir = viewModel.recordingsDir()
+            val latest = dir.listFiles { f -> f.isFile && f.extension.equals("wav", ignoreCase = true) }
+                ?.maxByOrNull { it.lastModified() }
+            if (latest == null || latest.length() <= 44L) {
+                scope.launch {
+                    snackbar.showSnackbar("还没有录音：开启「录制接收音频（调试）」后观看一次即可生成")
+                }
+                return
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", latest)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/wav"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "LoCoView 接收音频录音")
+                clipData = ClipData.newUri(context.contentResolver, "LoCoView 接收音频录音", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(send, "分享接收音频录音")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        }.onFailure {
+            scope.launch { snackbar.showSnackbar("分享失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
     LoCoViewTheme(themeMode = prefs.themeMode) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -342,6 +371,8 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             onSetSyncMode = viewModel::setSyncMode,
                             onSetTheme = viewModel::setThemeMode,
                             onSetCaptureAudio = viewModel::setCaptureAudio,
+                            onSetRecordReceivedAudio = viewModel::setRecordReceivedAudio,
+                            onShareRecording = ::shareLatestRecording,
                             onSetCodec = viewModel::setVideoCodec,
                             onSetDisplayMode = viewModel::setDisplayMode,
                             onSetWebPortal = viewModel::setWebPortalEnabled,

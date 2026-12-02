@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.FiberSmartRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Subtitles
@@ -69,6 +70,8 @@ fun SettingsScreen(
     onSetSyncMode: (SyncMode) -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onSetCaptureAudio: (Boolean) -> Unit,
+    onSetRecordReceivedAudio: (Boolean) -> Unit,
+    onShareRecording: () -> Unit,
     onSetCodec: (VideoCodecPreference) -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetWebPortal: (Boolean) -> Unit,
@@ -183,6 +186,25 @@ fun SettingsScreen(
                                 onCheckedChange = onSetCaptureAudio,
                             )
                         },
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "录制接收音频（调试）",
+                        subtitle = "把收到的 PCM 原样写成 WAV，用于离线对比音质 · 约 11.5MB/分钟，最长 5 分钟",
+                        icon = Icons.Rounded.GraphicEq,
+                        trailing = {
+                            Switch(
+                                checked = prefs.recordReceivedAudio,
+                                onCheckedChange = onSetRecordReceivedAudio,
+                            )
+                        },
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "分享最近的接收录音",
+                        subtitle = "WAV 保存在应用专属目录，卸载即清除",
+                        icon = Icons.Rounded.IosShare,
+                        onClick = onShareRecording,
                     )
                 }
             }

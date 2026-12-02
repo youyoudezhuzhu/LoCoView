@@ -74,7 +74,7 @@
 | K-ENG-2 | ~~UI 仅骨架~~ **已重做**：首页 / 房间 / 观看 / 设置 / 诊断 / 扫码 + 弹层 | ✅ 模拟器验证 | — | 观看页真实画面仍待双机 |
 | K-ENG-3 | 媒体链路已接线：采集 → 编码 → `MediaHub` → 接收 → 解码 → Surface | 🔵 | 真机侧编码与浏览器 MSE 播放已验；Android 接收端仍未验（K-MEDIA-13） | 双真机联调 |
 | K-ENG-4 | 前台投影服务：真机（Android 16）上 `dumpsys` 可见 `foregroundId=1001, types=0x20 (mediaProjection)`，Android 14+ 时序无异常 | ✅ 真机验证 | — | — |
-| K-ENG-5 | 138 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序 / LLMNR 报文 / 测试图样音源 / 诊断采集器；另有 3 项 instrumented 测试（测试图样出帧 1 项、音频写队列 2 项）；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答 | 补 loopback 集成测试与门户 HTTP 测试 |
+| K-ENG-5 | 142 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序 / LLMNR 报文 / 测试图样音源 / 诊断采集器 / PCM 录音写盘；另有 3 项 instrumented 测试（测试图样出帧 1 项、音频写队列 2 项）；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答 | 补 loopback 集成测试与门户 HTTP 测试 |
 | K-ENG-6 | 无 Compose UI 测试 | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 未接线：文案硬编码在 Compose 中，只有简体中文 | 🟡 | 英文界面缺失 | 抽到 `strings.xml` |
