@@ -146,7 +146,34 @@ class FragmentedMp4AvMuxerTest {
         )
         val trafs = parseBoxes(seg)[0].children(seg).filter { it.type == "traf" }
         assertEquals(250L, trafTfdt(seg, trafs[0]))
-        assertEquals(250L, trafTfdt(seg, trafs[1]))
+        // 音频轨 mdhd timescale 为采样率 48000，250ms = 12000 ticks。
+        assertEquals(12_000L, trafTfdt(seg, trafs[1]))
+    }
+
+    @Test
+    fun `音频轨 mdhd 使用采样率作 timescale 且每帧固定 1024 ticks`() {
+        val init = muxer().buildInitSegment()
+        val moov = parseBoxes(init).firstOf("moov")
+        val audioTrak = moov.children(init).filter { it.type == "trak" }[1]
+        val mdhd = audioTrak.children(init).firstOf("mdia").children(init).firstOf("mdhd")
+        // mdhd version 0: 8B header + 4B ver/flags + 4B creation + 4B modification + 4B timescale
+        val audioTimescale = readInt(init, mdhd.start + 20)
+        assertEquals(48_000, audioTimescale)
+
+        val seg = muxer().buildMediaSegment(
+            videoSamples = emptyList(),
+            videoDecodeTimeMs = 0,
+            audioSamples = listOf(
+                FragmentedMp4AvMuxer.AudioSample(ByteArray(12), 1000),
+                FragmentedMp4AvMuxer.AudioSample(ByteArray(12), 1000), // 即使时间戳重复
+            ),
+            audioDecodeTimeMs = 0,
+        )
+        val traf = parseBoxes(seg)[0].children(seg).first { it.type == "traf" }
+        val trun = trafTrun(seg, traf)
+        assertEquals(2, readInt(seg, trun.start + 12))
+        assertEquals(1024, readInt(seg, trun.start + 20))
+        assertEquals(1024, readInt(seg, trun.start + 32))
     }
 
     @Test
@@ -189,7 +216,7 @@ class FragmentedMp4AvMuxerTest {
         val trafs = boxes[0].children(seg).filter { it.type == "traf" }
         assertEquals(1, trafs.size)
         assertEquals(2, trafTrackId(seg, trafs[0]))
-        assertEquals(200L, trafTfdt(seg, trafs[0]))
+        assertEquals(9_600L, trafTfdt(seg, trafs[0]))
         assertEquals(audio.size, boxes[1].size - 8)
     }
 
@@ -279,7 +306,124 @@ class FragmentedMp4AvMuxerTest {
         val second = segments[1]
         val traf = parseBoxes(second)[0].children(second).first { it.type == "traf" }
         assertEquals(2, trafTrackId(second, traf))
-        assertEquals(200L, trafTfdt(second, traf), "第二段 tfdt 必须是相对第一段原点的 200ms")
+        // 超过 120ms 真实断点时重新对齐到共享时间轴原点（200ms = 9600 ticks @ 48kHz）。
+        assertEquals(9_600L, trafTfdt(second, traf), "第二段 tfdt 必须是相对第一段原点的 200ms (9600 ticks)")
+    }
+
+    @Test
+    fun `Segmenter 在 VFR 屏幕采集下视频段间零空洞零重叠`() {
+        val segments = ArrayList<ByteArray>()
+        val m = FragmentedMp4AvMuxer(1920, 1080, 60, sps, pps, null)
+        val seg = FragmentedMp4AvSegmenter(m, MediaTimeline(), onSegment = { segments.add(it) }, flushSpanMs = 100)
+        // 60fps -> 100ms 静态画面 -> 30fps -> 60fps
+        val timestamps = listOf(
+            1000L, 1017L, 1033L, 1050L, 1067L, 1083L, 1100L,
+            1200L, 1233L, 1267L, 1300L, 1317L, 1333L, 1350L, 1367L, 1383L, 1400L,
+        )
+        timestamps.forEachIndexed { idx, ts ->
+            seg.addVideo(ByteArray(32), ts, keyFrame = idx == 0)
+        }
+        assertTrue(segments.size >= 3, "应产出多个连续视频段，实际 ${segments.size}")
+
+        var expectedNextTfdt = 0L
+        segments.forEachIndexed { i, bytes ->
+            val traf = parseBoxes(bytes)[0].children(bytes).first { it.type == "traf" }
+            val tfdt = trafTfdt(bytes, traf)
+            assertEquals(expectedNextTfdt, tfdt, "第 $i 段视频 tfdt 必须紧接上一段结尾，不能出现空洞或重叠")
+            val trun = trafTrun(bytes, traf)
+            val count = readInt(bytes, trun.start + 12)
+            var sumDur = 0L
+            for (k in 0 until count) {
+                sumDur += readInt(bytes, trun.start + 20 + k * 12).toLong()
+            }
+            expectedNextTfdt = tfdt + sumDur
+        }
+    }
+
+    @Test
+    fun `Segmenter 音视频采集时刻偏差大于窗口时不会退化成每帧一段`() {
+        val segments = ArrayList<ByteArray>()
+        val seg = FragmentedMp4AvSegmenter(
+            muxer(), MediaTimeline(), onSegment = { segments.add(it) }, flushSpanMs = 100,
+        )
+        // 音频时间戳比视频早 150ms（常见于编码管线缓冲差）
+        seg.addAudio(ByteArray(16), 1000)
+        seg.addVideo(ByteArray(32), 1150, true)
+        seg.addAudio(ByteArray(16), 1021)
+        seg.addVideo(ByteArray(32), 1167, false)
+        seg.addAudio(ByteArray(16), 1043)
+        seg.addVideo(ByteArray(32), 1183, false)
+        assertTrue(segments.isEmpty(), "单轨窗口均未满 100ms，不应被跨轨时间戳差击穿而提前切段")
+    }
+
+    @Test
+    fun `Segmenter 音频时间戳重复或抖动时仍保持 1024 采样严格连续`() {
+        val segments = ArrayList<ByteArray>()
+        val seg = FragmentedMp4AvSegmenter(
+            muxer(), MediaTimeline(), onSegment = { segments.add(it) }, flushSpanMs = 60,
+        )
+        // 模拟 HAL 重复/抖动时间戳：每两帧时间戳相同再跳 42ms
+        val audioTimes = listOf(1000L, 1000L, 1042L, 1042L, 1085L, 1085L, 1128L, 1128L, 1170L, 1170L)
+        audioTimes.forEach { seg.addAudio(ByteArray(16), it) }
+        seg.flush()
+        assertTrue(segments.size >= 2, "应产出多个音频段")
+
+        var expectedTicks = 0L
+        segments.forEachIndexed { i, bytes ->
+            val traf = parseBoxes(bytes)[0].children(bytes).first { it.type == "traf" }
+            assertEquals(2, trafTrackId(bytes, traf))
+            val tfdt = trafTfdt(bytes, traf)
+            assertEquals(expectedTicks, tfdt, "第 $i 段音频 tfdt 必须严格按 1024 ticks 连续")
+            val trun = trafTrun(bytes, traf)
+            val count = readInt(bytes, trun.start + 12)
+            for (k in 0 until count) {
+                assertEquals(1024, readInt(bytes, trun.start + 20 + k * 12))
+            }
+            expectedTicks += count.toLong() * 1024L
+        }
+    }
+
+    @Test
+    fun `Segmenter 定时器不提前切出单帧 P 帧，静止超时后刷出且恢复后无缝衔接`() {
+        var nowWall = 0L
+        val segments = ArrayList<ByteArray>()
+        val m = FragmentedMp4AvMuxer(1920, 1080, 60, sps, pps, null)
+        val seg = FragmentedMp4AvSegmenter(
+            m, MediaTimeline(), onSegment = { segments.add(it) },
+            flushSpanMs = 100, maxVideoHoldMs = 250, wallClockMs = { nowWall },
+        )
+        // 首段：IDR + P 帧刷出，留 1 帧 P 帧前瞻（1100ms）
+        seg.addVideo(ByteArray(16), 1000, true)
+        seg.addVideo(ByteArray(16), 1100, false)
+        assertEquals(1, segments.size)
+
+        // 100ms 后定时器触发：不应把单帧 P 帧提前刷出
+        nowWall = 100L
+        seg.flush()
+        assertEquals(1, segments.size)
+
+        // 300ms 静止超时：刷出滞留的单个 P 帧，避免静态画面卡住
+        nowWall = 300L
+        seg.flush()
+        assertEquals(2, segments.size)
+
+        // 随后画面恢复，新帧到来应与前一段无缝拼接（零空洞）
+        nowWall = 450L
+        seg.addVideo(ByteArray(16), 1450, false)
+        seg.addVideo(ByteArray(16), 1550, false)
+        assertEquals(3, segments.size)
+
+        var expectedNextTfdt = 0L
+        segments.forEachIndexed { i, bytes ->
+            val traf = parseBoxes(bytes)[0].children(bytes).first { it.type == "traf" }
+            val tfdt = trafTfdt(bytes, traf)
+            assertEquals(expectedNextTfdt, tfdt, "第 $i 段应与前一段无缝衔接")
+            val trun = trafTrun(bytes, traf)
+            val count = readInt(bytes, trun.start + 12)
+            var sum = 0L
+            for (k in 0 until count) sum += readInt(bytes, trun.start + 20 + k * 12)
+            expectedNextTfdt = tfdt + sum
+        }
     }
 
     @Test

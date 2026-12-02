@@ -941,9 +941,80 @@ function sendChat(){
 }
 
 // ── MSE 播放器：一条 SourceBuffer，音视频在同一个 fMP4 里 ──────
-var ms=null,sb=null,queue=[],appending=false,reader=null,streamAbort=null;
+var ms=null,sb=null,queue=[],appending=false,reader=null,streamAbort=null,rxBuf=new Uint8Array(0);
+var stats={segmentsAppended:0,segmentsDropped:0,gapsJumped:0,hardSeeks:0,quotaErrors:0};
+window.__lvStats=function(){
+  var ranges=[];
+  for(var i=0;i<video.buffered.length;i++){
+    ranges.push([+video.buffered.start(i).toFixed(3),+video.buffered.end(i).toFixed(3)]);
+  }
+  var q=video.getVideoPlaybackQuality?video.getVideoPlaybackQuality():null;
+  var end=video.buffered.length?video.buffered.end(video.buffered.length-1):0;
+  return {
+    currentTime:+video.currentTime.toFixed(3),
+    readyState:video.readyState,
+    playbackRate:video.playbackRate,
+    lag:+(end-video.currentTime).toFixed(3),
+    buffered:ranges,
+    queueLen:queue.length,
+    segmentsAppended:stats.segmentsAppended,
+    segmentsDropped:stats.segmentsDropped,
+    gapsJumped:stats.gapsJumped,
+    hardSeeks:stats.hardSeeks,
+    quotaErrors:stats.quotaErrors,
+    droppedVideoFrames:q?q.droppedVideoFrames:-1,
+    totalVideoFrames:q?q.totalVideoFrames:-1
+  };
+};
+function readU32(b,o){return (((b[o]<<24)|(b[o+1]<<16)|(b[o+2]<<8)|b[o+3])>>>0)}
+function boxType(b,o){return String.fromCharCode(b[o+4],b[o+5],b[o+6],b[o+7])}
+function enqueueSegment(seg){
+  queue.push(seg);
+  // 队列满时按完整 fMP4 段丢弃最旧段，绝不截断 box 边界。
+  while(queue.length>40){queue.shift();stats.segmentsDropped++}
+}
+function feedBytes(chunk){
+  if(!chunk||!chunk.length)return;
+  var merged;
+  if(rxBuf.length===0){
+    merged=chunk;
+  }else{
+    merged=new Uint8Array(rxBuf.length+chunk.length);
+    merged.set(rxBuf,0);
+    merged.set(chunk,rxBuf.length);
+  }
+  var off=0,len=merged.length;
+  while(off+8<=len){
+    var sz=readU32(merged,off);
+    if(sz<8){rxBuf=new Uint8Array(0);onPlayerError(new Error('fmp4 box size '+sz));return}
+    var tp=boxType(merged,off);
+    if(tp==='moof'){
+      if(off+sz+8>len)break;
+      var sz2=readU32(merged,off+sz);
+      if(sz2<8){rxBuf=new Uint8Array(0);onPlayerError(new Error('fmp4 mdat size '+sz2));return}
+      var tp2=boxType(merged,off+sz);
+      if(tp2==='mdat'){
+        var total=sz+sz2;
+        if(off+total>len)break;
+        enqueueSegment(merged.slice(off,off+total));
+        off+=total;
+      }else{
+        if(off+sz>len)break;
+        enqueueSegment(merged.slice(off,off+sz));
+        off+=sz;
+      }
+    }else{
+      if(off+sz>len)break;
+      enqueueSegment(merged.slice(off,off+sz));
+      off+=sz;
+    }
+  }
+  rxBuf=(off<len)?merged.slice(off):new Uint8Array(0);
+}
 function startPlayer(mime,hasAudio){
   if(S.started||S.starting)return; S.starting=true;
+  rxBuf=new Uint8Array(0);
+  stats={segmentsAppended:0,segmentsDropped:0,gapsJumped:0,hardSeeks:0,quotaErrors:0};
   fetch('/stream/init.mp4',{credentials:'same-origin'}).then(function(r){
     if(r.ok)return r.arrayBuffer();
     if(r.status===503){
@@ -973,6 +1044,7 @@ function startPlayer(mime,hasAudio){
         fetchLive();
         // 自动播放先静音最稳；播放成功后再取消静音，音轨本来就在这个视频里。
         video.muted=true;
+        video.playbackRate=1.0;
         video.play().then(function(){
           if(hasAudio)video.muted=false;
         }).catch(function(e){
@@ -1004,7 +1076,7 @@ function fetchLive(){
     function pump(){
       reader.read().then(function(res){
         if(res.done){onPlayerError(new Error('stream ended'));return}
-        queue.push(res.value); if(queue.length>240)queue.shift(); flush(); pump();
+        feedBytes(res.value); flush(); pump();
       }).catch(function(e){if(e.name!=='AbortError')onPlayerError(e)});
     }
     pump();
@@ -1012,22 +1084,67 @@ function fetchLive(){
 }
 function flush(){
   if(appending||!sb||!queue.length||sb.updating)return;
+  var seg=queue[0];
   appending=true;
-  try{sb.appendBuffer(queue.shift())}catch(e){appending=false;if(e.name==='QuotaExceededError')queue.shift();}
+  try{
+    sb.appendBuffer(seg);
+    queue.shift();
+    stats.segmentsAppended++;
+  }catch(e){
+    appending=false;
+    if(e&&e.name==='QuotaExceededError'){
+      stats.quotaErrors++;
+      if(video.buffered.length&&!sb.updating){
+        var s=video.buffered.start(0),cut=Math.max(s,video.currentTime-2.0);
+        if(cut>s+0.2){try{sb.remove(s,cut);return}catch(e2){}}
+      }
+      queue.shift();stats.segmentsDropped++;
+    }
+  }
 }
-var lastSeekAt=0, KEEP_S=3.0, MAX_LAG_S=1.2;
+var lastSeekAt=0, KEEP_S=8.0, MIN_BEHIND_S=5.0, MAX_HARD_LAG_S=2.5, CATCHUP_LAG_S=0.8, NORMAL_LAG_S=0.35;
 function trimBuffer(){
   if(!sb||!video.buffered.length)return;
-  var start=video.buffered.start(0),end=video.buffered.end(video.buffered.length-1);
-  // 只删播放头之前至少 1 秒的数据：删到播放头附近会让 readyState 掉下来、
-  // 画面卡住，然后又被 seek 拉回来，来回抖。
-  var cut=Math.min(end-KEEP_S, video.currentTime-1.0);
+  var count=video.buffered.length;
+  var start=video.buffered.start(0),end=video.buffered.end(count-1);
+  var ct=video.currentTime;
+  // 1) 起播或重连后首个分片 tfdt > 0：若播放头落在缓冲起点之前，立刻对齐进有效区间。
+  if(ct<start-0.05){
+    var initTarget=Math.max(start,end-0.35);
+    video.currentTime=initTarget;
+    ct=initTarget;
+    stats.hardSeeks++;
+    lastSeekAt=Date.now();
+  }
+  // 2) 若 buffered 因偶发丢帧裂成多段，且播放头停在空洞里或边缘，立即跨过空洞。
+  if(!video.paused&&count>1){
+    for(var i=0;i<count-1;i++){
+      var rEnd=video.buffered.end(i),nextStart=video.buffered.start(i+1);
+      if(ct>=rEnd-0.05&&ct<nextStart){
+        video.currentTime=nextStart+0.01;
+        ct=video.currentTime;
+        stats.gapsJumped++;
+        break;
+      }
+    }
+  }
+  // 3) 缓冲裁剪：至少保留播放头前 5 秒（覆盖 VFR 下 2–4 秒 GOP），
+  //    避免 MSE 级联删掉当前 GOP 的依赖 P 帧导致 readyState 掉落、画面冻住。
+  var cut=Math.min(end-KEEP_S,ct-MIN_BEHIND_S);
   if(cut>start+0.5&&!appending&&!sb.updating){try{sb.remove(start,cut)}catch(e){}}
-  // 直播边缘：落后超过 1.2 秒就往回贴，1.5 秒最多一次，避免频繁抖动。
-  var now=Date.now();
-  if(end-video.currentTime>MAX_LAG_S&&now-lastSeekAt>1500){
-    lastSeekAt=now;
-    video.currentTime=Math.max(0,end-0.3);
+  // 4) 直播边缘追帧：中度落后用播放速率微调平滑追赶，仅严重落后才硬 seek。
+  if(!video.paused){
+    var lag=end-ct,now=Date.now();
+    if(lag>MAX_HARD_LAG_S&&now-lastSeekAt>2000){
+      lastSeekAt=now;
+      video.playbackRate=1.0;
+      video.currentTime=Math.max(start,end-0.35);
+      stats.hardSeeks++;
+    }else if(lag>CATCHUP_LAG_S){
+      if(video.playbackRate!==1.08)video.playbackRate=1.08;
+    }else if(lag<NORMAL_LAG_S){
+      if(video.playbackRate!==1.0)video.playbackRate=1.0;
+    }
   }
 }
 function onPlayerError(e){
@@ -1037,8 +1154,8 @@ function onPlayerError(e){
 }
 function stopPlayer(){
   if(streamAbort){streamAbort.abort();streamAbort=null}
-  queue=[];appending=false;sb=null;S.needTap=false;S.starting=false;
-  try{video.pause()}catch(e){}
+  queue=[];rxBuf=new Uint8Array(0);appending=false;sb=null;S.needTap=false;S.starting=false;
+  try{video.pause();video.playbackRate=1.0}catch(e){}
   video.removeAttribute('src'); video.load();
   if(ms){try{ms.endOfStream()}catch(e){};ms=null}
   S.started=false;

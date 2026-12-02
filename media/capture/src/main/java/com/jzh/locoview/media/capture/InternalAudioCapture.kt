@@ -184,6 +184,9 @@ class InternalAudioCapture(
             .onFailure { L.w(TAG, "startRecording 失败: ${it.message}"); return }
         val bytesPerFrame = a.bytesPerSample * a.channelCount
         val buf = ByteArray(bytesPerFrame * readFrames)
+        var totalFramesRead = 0L
+        var lastTsNanos = -1L
+        var lastChunkFrames = 0
         while (running) {
             val n = recorder.read(buf, 0, buf.size)
             if (n <= 0) {
@@ -194,27 +197,57 @@ class InternalAudioCapture(
                 continue
             }
             val frames = n / bytesPerFrame
-            val tsNanos = sampleTimestampNanos(a.sampleRate, frames)
-            val pcm = if (n == buf.size) buf.copyOf(n) else buf.copyOf(n)
+            val chunkStartFrame = totalFramesRead
+            totalFramesRead += frames
+            val tsNanos = sampleTimestampNanos(
+                sampleRate = a.sampleRate,
+                chunkStartFrame = chunkStartFrame,
+                chunkFrames = frames,
+                lastTsNanos = lastTsNanos,
+                lastChunkFrames = lastChunkFrames,
+            )
+            lastTsNanos = tsNanos
+            lastChunkFrames = frames
+            val pcm = buf.copyOf(n)
             listener.onAudio(pcm, frames, tsNanos)
         }
     }
 
-    private fun sampleTimestampNanos(sampleRate: Int, fallbackFrames: Int): Long {
-        val recorder = record ?: return -1
-        return try {
-            val ok = recorder.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
-            if (ok == AudioRecord.SUCCESS && timestamp.nanoTime > 0) {
-                // CLOCK_MONOTONIC → CLOCK_BOOTTIME：加上设备累计深度休眠时长。
-                timestamp.nanoTime + (SystemClock.elapsedRealtimeNanos() - System.nanoTime())
-            } else {
-                // 退化：当前时刻 - 缓冲时长
-                SystemClock.elapsedRealtimeNanos() -
-                    (fallbackFrames.toLong() * 1_000_000_000L / sampleRate)
+    private fun sampleTimestampNanos(
+        sampleRate: Int,
+        chunkStartFrame: Long,
+        chunkFrames: Int,
+        lastTsNanos: Long,
+        lastChunkFrames: Int,
+    ): Long {
+        val recorder = record
+        val nowBoot = SystemClock.elapsedRealtimeNanos()
+        val nowMono = System.nanoTime()
+        var hasHal = false
+        var halPos = 0L
+        var halNano = 0L
+        if (recorder != null) {
+            runCatching {
+                val ok = recorder.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
+                if (ok == AudioRecord.SUCCESS && timestamp.nanoTime > 0L) {
+                    hasHal = true
+                    halPos = timestamp.framePosition
+                    halNano = timestamp.nanoTime
+                }
             }
-        } catch (t: Throwable) {
-            -1
         }
+        return computeAudioTimestampNanos(
+            sampleRate = sampleRate,
+            chunkStartFrame = chunkStartFrame,
+            chunkFrames = chunkFrames,
+            hasHalTimestamp = hasHal,
+            halFramePosition = halPos,
+            halNanoTime = halNano,
+            elapsedRealtimeNanos = nowBoot,
+            systemNanoTime = nowMono,
+            lastTsNanos = lastTsNanos,
+            lastChunkFrames = lastChunkFrames,
+        )
     }
 
     fun stop() {
@@ -268,5 +301,53 @@ class InternalAudioCapture(
         }
     }
 
-    private companion object { const val TAG = "InternalAudio" }
+    companion object {
+        private const val TAG = "InternalAudio"
+        private const val MAX_HAL_DRIFT_NANOS = 2_000_000_000L
+        private const val MAX_HAL_FRAME_DELTA_SEC = 60L
+
+        /**
+         * 根据 AudioRecord.getTimestamp 返回的 (framePosition, nanoTime) 推算本批 PCM
+         * 首个采样点的 CLOCK_BOOTTIME 纳秒时间戳。
+         *
+         * HAL 往往不会每次 read() 都刷新 AudioTimestamp；直接用 timestamp.nanoTime 会让
+         * 相邻多块 PCM 拿到相同时间戳。按 `chunkStartFrame - halFramePosition` 换算后，
+         * 即使锚点低频更新，每块 PCM 也能按采样率均匀推进；异常偏差时回退到墙钟并保单调。
+         */
+        internal fun computeAudioTimestampNanos(
+            sampleRate: Int,
+            chunkStartFrame: Long,
+            chunkFrames: Int,
+            hasHalTimestamp: Boolean,
+            halFramePosition: Long,
+            halNanoTime: Long,
+            elapsedRealtimeNanos: Long,
+            systemNanoTime: Long,
+            lastTsNanos: Long,
+            lastChunkFrames: Int,
+        ): Long {
+            val safeRate = sampleRate.coerceAtLeast(1)
+            val fallback = elapsedRealtimeNanos -
+                (chunkFrames.toLong() * 1_000_000_000L / safeRate)
+            var candidate = if (hasHalTimestamp && halNanoTime > 0L) {
+                val deltaFrames = chunkStartFrame - halFramePosition
+                val maxDeltaFrames = safeRate.toLong() * MAX_HAL_FRAME_DELTA_SEC
+                if (kotlin.math.abs(deltaFrames) <= maxDeltaFrames) {
+                    val deltaNs = deltaFrames * 1_000_000_000L / safeRate
+                    // CLOCK_MONOTONIC → CLOCK_BOOTTIME：加上设备累计深度休眠时长。
+                    val bootNs = halNanoTime + deltaNs + (elapsedRealtimeNanos - systemNanoTime)
+                    if (kotlin.math.abs(bootNs - fallback) <= MAX_HAL_DRIFT_NANOS) bootNs else fallback
+                } else {
+                    fallback
+                }
+            } else {
+                fallback
+            }
+            if (lastTsNanos > 0L && candidate <= lastTsNanos) {
+                val stepNs = lastChunkFrames.coerceAtLeast(1).toLong() * 1_000_000_000L / safeRate
+                candidate = lastTsNanos + stepNs
+            }
+            return candidate
+        }
+    }
 }

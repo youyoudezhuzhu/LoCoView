@@ -134,7 +134,7 @@ class Fmp4AudioEncoder(
             stalled = 0
             val input = c.getInputBuffer(index)
             if (input == null) {
-                c.releaseOutputBuffer(index, false)
+                runCatching { c.queueInputBuffer(index, 0, 0, ptsUs(captureMs, offset, bytesPerFrame), 0) }
                 break
             }
             input.clear()

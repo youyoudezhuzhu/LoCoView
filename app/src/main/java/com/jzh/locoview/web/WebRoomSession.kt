@@ -31,6 +31,7 @@ import java.io.BufferedOutputStream
 import java.io.OutputStream
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -86,8 +87,13 @@ class WebRoomSession(
     /** 浏览器音视频诊断计数。 */
     private val audioPcmFrames = AtomicLong()
     private val audioPcmBytes = AtomicLong()
+    private val audioQueueDropped = AtomicLong()
     private val segmentsSent = AtomicLong()
     private val segmentBytesSent = AtomicLong()
+    private val streamSegmentsDropped = AtomicLong()
+    private val streamBrokenCount = AtomicLong()
+    private val keyFrameRequests = AtomicLong()
+    private val lastDropKeyFrameAtMs = AtomicLong()
 
     @Volatile
     private var closed = false
@@ -109,6 +115,7 @@ class WebRoomSession(
     private var receiver: MediaReceiver? = null
     private var encoder: Fmp4VideoEncoder? = null
     private var audioEncoder: Fmp4AudioEncoder? = null
+    private var audioWorker: AudioEncodeWorker? = null
     private var timeline: MediaTimeline? = null
     private var sharingKey: String? = null
 
@@ -127,7 +134,161 @@ class WebRoomSession(
     private val earlyVideo = ArrayList<FragmentedMp4AvMuxer.VideoSample>()
     private val earlyAudio = ArrayList<FragmentedMp4AvMuxer.AudioSample>()
 
-    private class StreamClient(val socket: Socket, val out: OutputStream)
+    private class PcmChunk(val data: ByteArray, val captureMs: Long)
+
+    /**
+     * 把 AAC 编码移出 UDP 接收线程：接收线程只做 O(1) 入队，避免 MediaCodec 软编与
+     * dequeueInputBuffer 等待把视频包堵在内核 UDP 缓冲里。
+     */
+    private class AudioEncodeWorker(
+        private val encoder: Fmp4AudioEncoder,
+        private val onDropped: () -> Unit,
+    ) {
+        private val queue = ArrayDeque<PcmChunk>(AUDIO_QUEUE_CAPACITY)
+        private val lock = java.util.concurrent.locks.ReentrantLock()
+        private val notEmpty = lock.newCondition()
+        private val closed = AtomicBoolean(false)
+        private val thread = Thread({ loop() }, "locoview-web-aac").apply {
+            isDaemon = true
+            start()
+        }
+
+        fun enqueue(pcm: ByteArray, captureMs: Long) {
+            if (closed.get()) return
+            var dropped = false
+            lock.lock()
+            try {
+                if (closed.get()) return
+                while (queue.size >= AUDIO_QUEUE_CAPACITY) {
+                    queue.removeFirst()
+                    dropped = true
+                }
+                queue.addLast(PcmChunk(pcm, captureMs))
+                notEmpty.signal()
+            } finally {
+                lock.unlock()
+            }
+            if (dropped) onDropped()
+        }
+
+        private fun loop() {
+            while (!closed.get()) {
+                val chunk = lock.let { l ->
+                    l.lock()
+                    try {
+                        while (!closed.get() && queue.isEmpty()) {
+                            try {
+                                notEmpty.await()
+                            } catch (_: InterruptedException) {
+                                return
+                            }
+                        }
+                        if (closed.get()) null else queue.removeFirst()
+                    } finally {
+                        l.unlock()
+                    }
+                } ?: break
+                runCatching { encoder.onPcm(chunk.data, chunk.captureMs) }
+            }
+        }
+
+        fun stop() {
+            if (!closed.compareAndSet(false, true)) return
+            lock.lock()
+            try {
+                queue.clear()
+                notEmpty.signalAll()
+            } finally {
+                lock.unlock()
+            }
+            thread.interrupt()
+            runCatching { thread.join(300) }
+        }
+    }
+
+    /**
+     * 每个浏览器 HTTP 流连接独立的发送队列 + 写线程：
+     * - [enqueue] 严格非阻塞，绝不拖慢 UDP 收包线程或其它浏览器；
+     * - 队列满时按完整 fMP4 段丢弃最旧段，绝不截断 box 边界。
+     */
+    internal class StreamClient(
+        val socket: Socket,
+        val out: OutputStream,
+        private val onSegmentDropped: () -> Unit,
+        private val onClosed: (StreamClient) -> Unit,
+        private val queueCapacity: Int = STREAM_QUEUE_CAPACITY,
+    ) {
+        private val queue = ArrayDeque<ByteArray>(queueCapacity)
+        private val lock = java.util.concurrent.locks.ReentrantLock()
+        private val notEmpty = lock.newCondition()
+        private val closed = AtomicBoolean(false)
+        private val writerThread = Thread({ writeLoop() }, "locoview-web-stream").apply {
+            isDaemon = true
+            start()
+        }
+
+        fun enqueue(segment: ByteArray) {
+            if (closed.get()) return
+            var dropped = false
+            lock.lock()
+            try {
+                if (closed.get()) return
+                while (queue.size >= queueCapacity) {
+                    queue.removeFirst()
+                    dropped = true
+                }
+                queue.addLast(segment)
+                notEmpty.signal()
+            } finally {
+                lock.unlock()
+            }
+            if (dropped) onSegmentDropped()
+        }
+
+        private fun writeLoop() {
+            try {
+                while (!closed.get()) {
+                    val seg = lock.let { l ->
+                        l.lock()
+                        try {
+                            while (!closed.get() && queue.isEmpty()) {
+                                try {
+                                    notEmpty.await()
+                                } catch (_: InterruptedException) {
+                                    return
+                                }
+                            }
+                            if (closed.get()) null else queue.removeFirst()
+                        } finally {
+                            l.unlock()
+                        }
+                    } ?: break
+                    out.write("%x\r\n".format(seg.size).toByteArray(Charsets.US_ASCII))
+                    out.write(seg)
+                    out.write("\r\n".toByteArray(Charsets.US_ASCII))
+                    out.flush()
+                }
+            } catch (_: Throwable) {
+                // 浏览器断开或 TCP 写失败
+            } finally {
+                close()
+                onClosed(this)
+            }
+        }
+
+        fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            lock.lock()
+            try {
+                queue.clear()
+                notEmpty.signalAll()
+            } finally {
+                lock.unlock()
+            }
+            runCatching { out.close() }
+            runCatching { socket.close() }
+        }
+    }
 
     private val streams = ConcurrentHashMap.newKeySet<StreamClient>()
 
@@ -297,6 +458,7 @@ class WebRoomSession(
                 )
                 if (aenc.configure(rate, ch)) {
                     audioEncoder = aenc
+                    audioWorker = AudioEncodeWorker(aenc) { audioQueueDropped.incrementAndGet() }
                 } else {
                     audioStatus = "error"
                     synchronized(muxLock) {
@@ -342,12 +504,21 @@ class WebRoomSession(
                         if (n == 1L) {
                             L.i(TAG, "浏览器音频首帧 ${frame.payload.size}B capture=${frame.captureNanos / 1_000_000}")
                         }
-                        audioEncoder?.onPcm(frame.payload, frame.captureNanos / 1_000_000)
+                        audioWorker?.enqueue(frame.payload, frame.captureNanos / 1_000_000)
                     }
 
                     override fun onNeedKeyFrame() {
-                        // 先本地停发 P 帧、丢掉已缓冲的残帧，再向共享者要 IDR；
-                        // 否则浏览器会先收到一批引用不存在的 P 帧（花屏/拖影）。
+                        // 超过 3 秒没收到关键帧的保活请求：只向共享者要 IDR，
+                        // 绝不中断当前完好的 P 帧参考链（否则零丢包下也会每 3 秒硬卡一次）。
+                        keyFrameRequests.incrementAndGet()
+                        subscriber?.requestKeyFrame()
+                    }
+
+                    override fun onVideoStreamBroken() {
+                        // 参考链真正断裂（丢帧/不可恢复乱序）：先本地停发 P 帧、丢掉已缓冲的残帧，
+                        // 再向共享者要 IDR；否则浏览器会先收到一批引用不存在的 P 帧（花屏/拖影）。
+                        streamBrokenCount.incrementAndGet()
+                        keyFrameRequests.incrementAndGet()
                         encoder?.markDiscontinuity()
                         synchronized(muxLock) {
                             segmenter?.dropPendingVideo()
@@ -404,6 +575,12 @@ class WebRoomSession(
         if (sharing.hasAudio && !audioTrackActive && audioError == null) {
             audioError = "当前版本只能播放画面：音频编码器尚未就绪"
         }
+        // 先以音视频中更早的样本锁定时间轴原点，避免先刷视频后迟到的早期音频被夹到 0。
+        val earliestEarly = minOf(
+            earlyVideo.firstOrNull()?.captureTimeMs ?: Long.MAX_VALUE,
+            if (audioTrackActive) earlyAudio.firstOrNull()?.captureTimeMs ?: Long.MAX_VALUE else Long.MAX_VALUE,
+        )
+        if (earliestEarly < Long.MAX_VALUE) timeline.originFor(earliestEarly)
         earlyVideo.forEach { seg.addVideo(it.data, it.captureTimeMs, it.keyFrame) }
         earlyVideo.clear()
         earlyAudio.forEach { if (audioTrackActive) seg.addAudio(it.data, it.captureTimeMs) }
@@ -464,6 +641,9 @@ class WebRoomSession(
         runCatching { receiver?.stop() }
         receiver = null
         L.i(TAG, "停媒体：完成")
+        // 先停音频编码工作线程再释放 MediaCodec，避免并发访问已释放实例。
+        audioWorker?.stop()
+        audioWorker = null
         encoder?.reset()
         encoder = null
         audioEncoder?.reset()
@@ -483,8 +663,13 @@ class WebRoomSession(
         }
         audioPcmFrames.set(0)
         audioPcmBytes.set(0)
+        audioQueueDropped.set(0)
         segmentsSent.set(0)
         segmentBytesSent.set(0)
+        streamSegmentsDropped.set(0)
+        streamBrokenCount.set(0)
+        keyFrameRequests.set(0)
+        lastDropKeyFrameAtMs.set(0)
         sharingKey = null
         if (clearStatus) {
             videoStatus = "waiting"
@@ -514,8 +699,23 @@ class WebRoomSession(
             runCatching { socket.close() }
             return
         }
-        streams.add(StreamClient(socket, out))
-        subscriber?.requestKeyFrame()
+        val stream = StreamClient(
+            socket = socket,
+            out = out,
+            onSegmentDropped = {
+                streamSegmentsDropped.incrementAndGet()
+                val now = clock.millis()
+                val prev = lastDropKeyFrameAtMs.get()
+                if (now - prev >= DROP_KEYFRAME_COOLDOWN_MS &&
+                    lastDropKeyFrameAtMs.compareAndSet(prev, now)
+                ) {
+                    scope.launch { subscriber?.requestKeyFrame() }
+                }
+            },
+            onClosed = { dead -> streams.remove(dead) },
+        )
+        streams.add(stream)
+        scope.launch { subscriber?.requestKeyFrame() }
         L.i(TAG, "浏览器流接入 $browserAddress（${streams.size} 个）")
     }
 
@@ -525,21 +725,8 @@ class WebRoomSession(
         segmentsSent.incrementAndGet()
         segmentBytesSent.addAndGet(segment.size.toLong())
         if (streams.isEmpty()) return
-        val dead = ArrayList<StreamClient>()
         for (client in streams) {
-            try {
-                client.out.write("%x\r\n".format(segment.size).toByteArray(Charsets.US_ASCII))
-                client.out.write(segment)
-                client.out.write("\r\n".toByteArray(Charsets.US_ASCII))
-                client.out.flush()
-            } catch (t: Throwable) {
-                dead.add(client)
-            }
-        }
-        dead.forEach {
-            streams.remove(it)
-            runCatching { it.out.close() }
-            runCatching { it.socket.close() }
+            client.enqueue(segment)
         }
     }
 
@@ -596,6 +783,9 @@ class WebRoomSession(
             put("status", videoStatus)
             put("error", videoError ?: "")
             put("mime", codecMime)
+            put("streamBroken", streamBrokenCount.get())
+            put("keyFrameRequests", keyFrameRequests.get())
+            put("droppedSegments", streamSegmentsDropped.get())
         })
         obj.put("audio", JSONObject().apply {
             put("status", audioStatus)
@@ -603,6 +793,7 @@ class WebRoomSession(
             put("ready", hasAudioTrack)
             put("pcmFrames", audioPcmFrames.get())
             put("pcmBytes", audioPcmBytes.get())
+            put("queueDropped", audioQueueDropped.get())
             put("segments", segmentsSent.get())
             put("bytes", segmentBytesSent.get())
             put("streams", streams.size)
@@ -641,10 +832,7 @@ class WebRoomSession(
         L.i(TAG, "浏览器会话 leave：停媒体")
         stopMedia()
         L.i(TAG, "浏览器会话 leave：关流")
-        streams.forEach {
-            runCatching { it.out.close() }
-            runCatching { it.socket.close() }
-        }
+        streams.forEach { it.close() }
         streams.clear()
         observerJob?.cancel(); observerJob = null
         flushJob?.cancel(); flushJob = null
@@ -659,10 +847,7 @@ class WebRoomSession(
         if (closed) return
         closed = true
         stopMedia()
-        streams.forEach {
-            runCatching { it.out.close() }
-            runCatching { it.socket.close() }
-        }
+        streams.forEach { it.close() }
         streams.clear()
         observerJob?.cancel(); observerJob = null
         flushJob?.cancel(); flushJob = null
@@ -671,6 +856,11 @@ class WebRoomSession(
 
     companion object {
         private const val TAG = "WebRoomSession"
+        /** 单浏览器发送队列上限（完整 fMP4 段，约 2.4 秒）。 */
+        internal const val STREAM_QUEUE_CAPACITY = 24
+        /** 浏览器 AAC 编码输入队列上限（1024 采样 PCM 块，约 0.5 秒）。 */
+        private const val AUDIO_QUEUE_CAPACITY = 24
+        private const val DROP_KEYFRAME_COOLDOWN_MS = 1_500L
 
         /** 由浏览器传来的 UUID 生成稳定身份；非法值则随机生成。 */
         fun profileFrom(rawId: String?, nickname: String?, avatar: String?): UserProfile {

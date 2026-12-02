@@ -49,6 +49,8 @@ class FragmentedMp4AvMuxer(
 
     companion object {
         const val TIMESCALE = 1000
+        /** AAC-LC 每帧严格对应 1024 个 PCM 采样点；音频轨 mdhd 使用采样率作 timescale 即可零舍入误差。 */
+        const val AAC_FRAME_SAMPLES = 1024
         private const val VIDEO_TRACK_ID = 1
         private const val AUDIO_TRACK_ID = 2
     }
@@ -58,8 +60,9 @@ class FragmentedMp4AvMuxer(
     private var sequenceNumber = 1
     private val defaultVideoDurationMs: Int =
         if (fps in 1..240) maxOf(1, 1000 / fps) else 33
-    private val defaultAudioDurationMs: Int =
-        audio?.let { ((1024L * TIMESCALE + it.sampleRate / 2) / it.sampleRate).toInt() } ?: 21
+
+    val audioSampleRate: Int? get() = audio?.sampleRate
+    val defaultVideoFrameDurationMs: Int get() = defaultVideoDurationMs
 
     /** 浏览器 `addSourceBuffer()` 需要的完整 MIME。 */
     val codecMime: String
@@ -83,18 +86,30 @@ class FragmentedMp4AvMuxer(
     }
 
     /**
-     * @param videoDecodeTimeMs 本段首个视频样本相对共享时间轴原点的时刻
-     * @param audioDecodeTimeMs 本段首个音频样本相对共享时间轴原点的时刻
+     * @param videoDecodeTimeMs 本段首个视频样本相对共享时间轴原点的时刻（视频 timescale=1000）
+     * @param audioDecodeTimeMs 本段首个音频样本相对共享时间轴原点的时刻（ms；若提供 [audioDecodeTimeTicks] 则优先用后者）
+     * @param videoDurationsMs 可选：上层已按下一帧时刻算好的每帧时长（ms），避免段尾帧猜测时长留下空洞
+     * @param audioDecodeTimeTicks 可选：音频轨精确采样点时刻（单位 = audio sampleRate），消除毫秒截断
      */
     fun buildMediaSegment(
         videoSamples: List<VideoSample>,
         videoDecodeTimeMs: Long,
         audioSamples: List<AudioSample>,
         audioDecodeTimeMs: Long,
+        videoDurationsMs: List<Int>? = null,
+        audioDecodeTimeTicks: Long? = null,
     ): ByteArray {
         require(videoSamples.isNotEmpty() || audioSamples.isNotEmpty()) { "媒体段不能为空" }
-        val video = samplesOf(videoSamples.map { it.captureTimeMs }, defaultVideoDurationMs)
-        val audioDurations = samplesOf(audioSamples.map { it.captureTimeMs }, defaultAudioDurationMs)
+        val video = if (videoDurationsMs != null) {
+            require(videoDurationsMs.size == videoSamples.size) { "视频时长数量与样本数不一致" }
+            videoDurationsMs
+        } else {
+            samplesOf(videoSamples.map { it.captureTimeMs }, defaultVideoDurationMs)
+        }
+        val audioRate = audio?.sampleRate ?: 48_000
+        val audioBaseTicks = (
+            audioDecodeTimeTicks ?: (audioDecodeTimeMs.coerceAtLeast(0) * audioRate / TIMESCALE)
+        ).coerceAtLeast(0)
 
         val videoPayload = ByteArrayOutputStream(videoSamples.sumOf { it.data.size })
         videoSamples.forEach { videoPayload.write(it.data) }
@@ -109,8 +124,8 @@ class FragmentedMp4AvMuxer(
             dataOffset = 0,
         )
         val audioTrafProbe = if (audioSamples.isEmpty()) null else buildAudioTraf(
-            samples = audioSamples.mapIndexed { i, s -> Sample(s.data.size, audioDurations[i], 0x02000000) },
-            baseTimeMs = audioDecodeTimeMs.coerceAtLeast(0),
+            samples = audioSamples.map { s -> Sample(s.data.size, AAC_FRAME_SAMPLES, 0x02000000) },
+            baseTimeTicks = audioBaseTicks,
             dataOffset = 0,
         )
 
@@ -130,8 +145,8 @@ class FragmentedMp4AvMuxer(
             dataOffset = videoDataOffset,
         )
         val audioTraf = if (audioSamples.isEmpty()) null else buildAudioTraf(
-            samples = audioSamples.mapIndexed { i, s -> Sample(s.data.size, audioDurations[i], 0x02000000) },
-            baseTimeMs = audioDecodeTimeMs.coerceAtLeast(0),
+            samples = audioSamples.map { s -> Sample(s.data.size, AAC_FRAME_SAMPLES, 0x02000000) },
+            baseTimeTicks = audioBaseTicks,
             dataOffset = audioDataOffset,
         )
         check((videoTraf?.size ?: 0) == (videoTrafProbe?.size ?: 0))
@@ -208,7 +223,7 @@ class FragmentedMp4AvMuxer(
         val trak = ByteArrayOutputStream(512)
         trak.write(buildTkhd(VIDEO_TRACK_ID, volume = 0, w = width, h = height))
         val mdia = ByteArrayOutputStream(512)
-        mdia.write(buildMdhd())
+        mdia.write(buildMdhd(TIMESCALE))
         mdia.write(buildHdlr("vide"))
         val minf = ByteArrayOutputStream(256)
         val vmhd = ByteArrayOutputStream(16)
@@ -236,7 +251,7 @@ class FragmentedMp4AvMuxer(
         val trak = ByteArrayOutputStream(512)
         trak.write(buildTkhd(AUDIO_TRACK_ID, volume = 0x0100, w = 0, h = 0))
         val mdia = ByteArrayOutputStream(512)
-        mdia.write(buildMdhd())
+        mdia.write(buildMdhd(cfg.sampleRate))
         mdia.write(buildHdlr("soun"))
         val minf = ByteArrayOutputStream(256)
         minf.write(box("smhd", ByteArray(8)))
@@ -275,11 +290,11 @@ class FragmentedMp4AvMuxer(
         return box("tkhd", b.toByteArray())
     }
 
-    private fun buildMdhd(): ByteArray {
+    private fun buildMdhd(timescale: Int): ByteArray {
         val b = ByteArrayOutputStream(32)
         b.write(byteArrayOf(0, 0, 0, 0))
         b.write(intBytes(0)); b.write(intBytes(0))
-        b.write(intBytes(TIMESCALE))
+        b.write(intBytes(timescale))
         b.write(intBytes(0))
         b.write(shortBytes(0x55C4))
         b.write(shortBytes(0))
@@ -380,16 +395,16 @@ class FragmentedMp4AvMuxer(
     private fun buildMvex(): ByteArray {
         val mvex = ByteArrayOutputStream(96)
         mvex.write(trex(VIDEO_TRACK_ID, defaultVideoDurationMs))
-        audio?.let { mvex.write(trex(AUDIO_TRACK_ID, defaultAudioDurationMs)) }
+        audio?.let { mvex.write(trex(AUDIO_TRACK_ID, AAC_FRAME_SAMPLES)) }
         return box("mvex", mvex.toByteArray())
     }
 
-    private fun trex(trackId: Int, defaultDurationMs: Int): ByteArray {
+    private fun trex(trackId: Int, defaultDuration: Int): ByteArray {
         val b = ByteArrayOutputStream(32)
         b.write(byteArrayOf(0, 0, 0, 0))
         b.write(intBytes(trackId))
         b.write(intBytes(1))
-        b.write(intBytes(defaultDurationMs))
+        b.write(intBytes(defaultDuration))
         b.write(intBytes(0))
         b.write(intBytes(0))
         return box("trex", b.toByteArray())
@@ -411,12 +426,12 @@ class FragmentedMp4AvMuxer(
 
     private fun buildAudioTraf(
         samples: List<Sample>,
-        baseTimeMs: Long,
+        baseTimeTicks: Long,
         dataOffset: Int,
     ): ByteArray {
         val b = ByteArrayOutputStream(256 + samples.size * 16)
         b.write(buildTfhd(AUDIO_TRACK_ID))
-        b.write(buildTfdt(baseTimeMs))
+        b.write(buildTfdt(baseTimeTicks))
         b.write(buildTrun(samples, dataOffset))
         return box("traf", b.toByteArray())
     }

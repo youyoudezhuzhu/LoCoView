@@ -186,7 +186,9 @@ class RoomController(
         data: Intent,
         config: SourceConfig,
     ) {
-        startSharingInternal(config) { pipeline -> pipeline.start(resultCode, data, config) }
+        startSharingInternal(config) { pipeline, effective ->
+            pipeline.start(resultCode, data, effective)
+        }
     }
 
     /**
@@ -197,12 +199,14 @@ class RoomController(
      * 是否来自屏幕采集。不需要投屏授权，也不会启动前台服务。
      */
     fun startTestSharing(config: SourceConfig) {
-        startSharingInternal(config) { pipeline -> pipeline.startTestPattern(config) }
+        startSharingInternal(config) { pipeline, effective ->
+            pipeline.startTestPattern(effective)
+        }
     }
 
     private fun startSharingInternal(
         config: SourceConfig,
-        start: (ScreenSharePipeline) -> SourceInfo,
+        start: (ScreenSharePipeline, SourceConfig) -> SourceInfo,
     ) {
         val ctx = container.let { com.jzh.locoview.LoCoViewApp.instance }
         // 诊断计数器按「本次共享」计，避免上一次观看留下的计数混进共享端报告。
@@ -229,7 +233,7 @@ class RoomController(
             config
         }
         try {
-            val info = start(pipeline)
+            val info = start(pipeline, effectiveConfig)
             _shareInfo.value = info
             _shareError.value = null
             _shareWarning.value = null

@@ -42,13 +42,19 @@ class MediaSender(
         val discontinuity: Boolean = false,
     )
 
-    /** 一个观看者 = 一个目标地址 + 一条独立发送队列。 */
+    /** 一个观看者 = 一个目标地址 + 一条独立发送队列 + 独立的分片序号器。 */
     class Viewer(
         val id: String,
         val address: InetAddress,
         val port: Int,
         val queue: Channel<FramePacket>,
     ) {
+        /**
+         * 每个观看者各自持有独立分片器：如果多个观看者共用同一实例，
+         * frameId 与 seq 会交替分给不同观看者，导致每端 FrameOrderer 每帧都报空洞。
+         */
+        internal val videoFragmenter = Fragmenter(MediaEnvelope.TRACK_VIDEO)
+        internal val audioFragmenter = Fragmenter(MediaEnvelope.TRACK_AUDIO)
         val dropped = AtomicLong(0)
         val sent = AtomicLong(0)
         val bytesSent = AtomicLong(0)
@@ -58,8 +64,6 @@ class MediaSender(
 
     private val viewers = java.util.concurrent.ConcurrentHashMap<String, Viewer>()
     private var socket: DatagramSocket? = null
-    private val videoFragmenter = Fragmenter(MediaEnvelope.TRACK_VIDEO)
-    private val audioFragmenter = Fragmenter(MediaEnvelope.TRACK_AUDIO)
 
     @Volatile private var keyFrameRequested = false
     @Volatile private var totalBytes = 0L
@@ -107,8 +111,11 @@ class MediaSender(
         if (old.isSuccess) {
             v.queued.decrementAndGet()
             v.dropped.incrementAndGet()
-            // 丢掉的是关键帧：观看者的参考链断了，补一个 IDR 请求。
-            if (old.getOrNull()?.keyFrame == true) keyFrameRequested = true
+            // 仅丢掉视频关键帧时才请求 IDR（音频包每帧 keyFrame=true，不应触发视频关键帧风暴）。
+            val droppedPacket = old.getOrNull()
+            if (droppedPacket?.track == MediaEnvelope.TRACK_VIDEO && droppedPacket.keyFrame) {
+                keyFrameRequested = true
+            }
         }
         if (v.queue.trySend(frame).isSuccess) {
             v.queued.incrementAndGet()
@@ -140,7 +147,7 @@ class MediaSender(
         for (frame in v.queue) {
             v.queued.decrementAndGet()
             if (!scope.isActive) break
-            val frag = if (frame.track == MediaEnvelope.TRACK_VIDEO) videoFragmenter else audioFragmenter
+            val frag = if (frame.track == MediaEnvelope.TRACK_VIDEO) v.videoFragmenter else v.audioFragmenter
             val parts = frag.fragment(
                 data = frame.data,
                 offset = 0,
@@ -150,8 +157,9 @@ class MediaSender(
                 config = frame.config,
                 discontinuity = frame.discontinuity,
             )
-            for (p in parts) {
-                val bytes = p.datagram
+            val paceBurst = parts.size > BURST_PACING_CHUNK
+            for (i in parts.indices) {
+                val bytes = parts[i].datagram
                 if (bytes.size > outBuf.size) outBuf = ByteArray(bytes.size)
                 System.arraycopy(bytes, 0, outBuf, 0, bytes.size)
                 val packet = DatagramPacket(outBuf, bytes.size, v.address, v.port)
@@ -162,6 +170,11 @@ class MediaSender(
                 } catch (t: Throwable) {
                     L.d(TAG, "发送失败(${v.id}): ${t.message}")
                     break
+                }
+                // 超大关键帧（150–400KB，上百个 UDP 包）分小批发送，避免瞬间冲爆
+                // 接收端内核 SO_RCVBUF（受 rmem_max 与 sk_buff truesize 限制）。
+                if (paceBurst && (i + 1) % BURST_PACING_CHUNK == 0 && i + 1 < parts.size) {
+                    kotlinx.coroutines.delay(BURST_PACING_MS)
                 }
             }
         }
@@ -208,6 +221,9 @@ class MediaSender(
 
     companion object {
         private const val TAG = "MediaSender"
-        const val DEFAULT_QUEUE_CAPACITY = 12
+        /** 视频 60fps + 音频 ~47fps 合计约 107 帧/秒；24 帧约 220ms 缓冲。 */
+        const val DEFAULT_QUEUE_CAPACITY = 24
+        private const val BURST_PACING_CHUNK = 32
+        private const val BURST_PACING_MS = 1L
     }
 }
