@@ -103,7 +103,10 @@ class AudioPlayer(
         }
         t.play()
         track = t
+        applyVolume()
         audioClock.resetFrames()
+        droppedFrames.set(0)
+        underruns = 0
         writerRunning = true
         writer = Thread({ writeLoop(t) }, "locoview-audio-out").apply {
             isDaemon = true
@@ -111,6 +114,16 @@ class AudioPlayer(
         }
         L.i(TAG, "AudioTrack 就绪 ${sampleRate}Hz x$channelCount buf=${bufferBytes}B")
     }
+
+    /**
+     * 下一块即将写入的 PCM 对应的 AudioTrack 累计帧位置（已写入 + 队列中待写）。
+     * 用于把首帧/重锚帧的采集时间戳精确绑定到 DAC 播放进度。
+     */
+    fun nextTrackFramePosition(): Long =
+        audioClock.writtenFrames() + queuedFrames.get().coerceAtLeast(0L)
+
+    /** 队列溢出丢弃的累计音频帧数。 */
+    fun droppedFrameCount(): Long = droppedFrames.get()
 
     /**
      * 入队 PCM（**不阻塞**）。真正的 AudioTrack 写在内部线程上。
@@ -161,12 +174,23 @@ class AudioPlayer(
         }
     }
 
-    /** 从 AudioTrack 拉一次精确时间戳（每次写入后调，成本很低）。 */
+    /**
+     * 从 AudioTrack 拉一次精确时间戳并换算到 [clock] 同基准。
+     *
+     * 关键：`AudioTrack.getTimestamp()` 返回的是 `CLOCK_MONOTONIC`（`System.nanoTime()`，
+     * 休眠不走），而 [clock] 使用 `CLOCK_BOOTTIME`（`elapsedRealtimeNanos()`，含深度休眠）。
+     * 不做时基换算时，设备只要休眠过，差值会达到数小时，导致 AudioClock 被钉死在
+     * framesWritten 上限并引发视频每 3 秒重锚卡顿。
+     */
     private fun updateTimestamp() {
         val t = track ?: return
         val ok = runCatching { t.getTimestamp(timestamp) }.getOrDefault(false)
-        if (ok) {
-            audioClock.onTimestamp(timestamp.framePosition, timestamp.nanoTime)
+        if (!ok || timestamp.nanoTime <= 0L) return
+        val clockNow = clock.nanos()
+        val monoNow = System.nanoTime()
+        val alignedNs = timestamp.nanoTime + (clockNow - monoNow)
+        if (kotlin.math.abs(alignedNs - clockNow) <= MAX_TIMESTAMP_OFFSET_NS) {
+            audioClock.onTimestamp(timestamp.framePosition, alignedNs)
         }
     }
 
@@ -213,6 +237,8 @@ class AudioPlayer(
         writer = null
         queue.clear()
         queuedFrames.set(0)
+        // Android AudioTrack 要求先 pause/stop 再 flush，播放中调用 flush 无效。
+        runCatching { track?.pause() }
         runCatching { track?.flush() }
         runCatching { track?.stop() }
         runCatching { track?.release() }
@@ -240,5 +266,7 @@ class AudioPlayer(
         const val TAG = "AudioPlayer"
         /** 队列上限：约 0.5 秒音频。 */
         const val MAX_QUEUE_MS = 500L
+        /** 过滤异常 HAL 时间戳跳变（5 秒容差）。 */
+        const val MAX_TIMESTAMP_OFFSET_NS = 5_000_000_000L
     }
 }

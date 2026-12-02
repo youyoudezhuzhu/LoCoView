@@ -32,13 +32,21 @@ class RoomClock(
         val trusted: Boolean,
     )
 
-    private var cachedMapping = Mapping(0, 0, 0.0, Long.MAX_VALUE, false)
-    private var lastUpdateMs = 0L
+    private data class Snapshot(
+        val mapping: Mapping,
+        val anchorAtMs: Long,
+    )
+
+    @Volatile
+    private var snapshot = Snapshot(
+        mapping = Mapping(0, 0, 0.0, Long.MAX_VALUE, false),
+        anchorAtMs = 0L,
+    )
 
     /** 周期性刷新（建议每 2s 调一次）。 */
     fun refresh() {
         val est = clockSync.estimate()
-        cachedMapping = Mapping(
+        val m = Mapping(
             offsetNanos = est.offsetNanos,
             rttNanos = est.rttNanos,
             driftPpm = est.driftPpm,
@@ -46,10 +54,11 @@ class RoomClock(
             // 信任门槛：RTT 必须小于当前模式的抖动缓冲，否则时钟估计本身就没意义
             trusted = est.valid && est.rttNanos / 1_000_000 <= profile.jitterBufferMs * 2,
         )
-        lastUpdateMs = clock.millis()
+        val anchor = if (est.anchorAtMs > 0L) est.anchorAtMs else clock.millis()
+        snapshot = Snapshot(m, anchor)
     }
 
-    fun mapping(): Mapping = cachedMapping
+    fun mapping(): Mapping = snapshot.mapping
 
     /**
      * 把"共享者的采集时刻"换算成本地应呈现时刻。
@@ -58,20 +67,21 @@ class RoomClock(
      * 这是有意的降级：宁可不同步，也不要按错误偏移调度导致画面乱跳。
      */
     fun toLocalPresentationNanos(captureNanos: Long): Long {
-        val m = cachedMapping
+        val snap = snapshot
+        val m = snap.mapping
         if (!m.trusted) return clock.nanos()
         val driftNanos = if (m.driftPpm == 0.0) 0L else {
-            val sinceMs = (clock.millis() - lastUpdateMs).coerceAtLeast(0)
+            val sinceMs = (clock.millis() - snap.anchorAtMs).coerceAtLeast(0L)
             (sinceMs * m.driftPpm).toLong()
         }
         return captureNanos - m.offsetNanos - driftNanos
     }
 
     /** 本地时刻 → 共享者时刻（用于诊断"我现在落后多少"）。 */
-    fun toRemoteNanos(localNanos: Long): Long = localNanos + cachedMapping.offsetNanos
+    fun toRemoteNanos(localNanos: Long): Long = localNanos + snapshot.mapping.offsetNanos
 
     /** 当前估计端到端偏移（毫秒），用于 UI 诊断显示。 */
-    fun currentOffsetMs(): Double = cachedMapping.offsetNanos / 1_000_000.0
+    fun currentOffsetMs(): Double = snapshot.mapping.offsetNanos / 1_000_000.0
 
-    val isTrusted: Boolean get() = cachedMapping.trusted
+    val isTrusted: Boolean get() = snapshot.mapping.trusted
 }

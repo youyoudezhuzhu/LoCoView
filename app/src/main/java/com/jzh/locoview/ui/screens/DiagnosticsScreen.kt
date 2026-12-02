@@ -58,13 +58,13 @@ fun DiagnosticsScreen(
     onExport: (String) -> Unit,
     onCopy: (String) -> Unit,
 ) {
-    var metrics by remember { mutableStateOf<SyncMetrics?>(null) }
+    var metricRows by remember { mutableStateOf<List<SyncMetrics.Metric>?>(null) }
     var report by remember { mutableStateOf("") }
     var showRaw by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
-            metrics = metricsProvider()
+            metricRows = metricsProvider()?.snapshot()
             report = reportProvider()
             delay(1_500)
         }
@@ -114,7 +114,7 @@ fun DiagnosticsScreen(
             }
 
             item("sync") {
-                val m = metrics
+                val rows = metricRows
                 LcCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(18.dp)) {
                         Text(
@@ -123,7 +123,7 @@ fun DiagnosticsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(Modifier.height(4.dp))
-                        if (m == null) {
+                        if (rows == null) {
                             Text(
                                 "当前没有观看会话。进入观看后，这里会显示真实解码与同步数据。",
                                 style = MaterialTheme.typography.bodySmall,
@@ -136,7 +136,7 @@ fun DiagnosticsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(12.dp))
-                            m.snapshot().forEach { metric ->
+                            rows.forEach { metric ->
                                 MetricRow(
                                     name = metric.name,
                                     value = metric.value,

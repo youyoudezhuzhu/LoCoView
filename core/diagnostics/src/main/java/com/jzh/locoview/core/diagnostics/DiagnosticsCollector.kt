@@ -35,11 +35,15 @@ class DiagnosticsCollector(
     data class Sample(val atMs: Long, val value: Double)
 
     private class Series(val capacity: Int) {
-        val values = ArrayDeque<Sample>(capacity)
+        private val values = ArrayDeque<Sample>(capacity)
+
+        @Synchronized
         fun add(s: Sample) {
             if (values.size >= capacity) values.removeFirst()
             values.addLast(s)
         }
+
+        @Synchronized
         fun snapshot(): List<Sample> = values.toList()
     }
 

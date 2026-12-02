@@ -145,6 +145,14 @@ class PcmWavRecorder(
             patchHeader(f, dataBytes)
         } catch (t: Throwable) {
             writeError = t
+            stopRequested = true
+            var cleared = 0L
+            while (true) {
+                val leftover = queue.poll() ?: break
+                cleared += leftover.size
+            }
+            queuedBytes.set(0)
+            if (cleared > 0) dropped.addAndGet(cleared)
         } finally {
             runCatching { raf?.close() }
             writer = null
