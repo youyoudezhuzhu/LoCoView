@@ -666,13 +666,15 @@ InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴�
   **142 项单测 / 0 失败（18 个测试类）**，Lint **0 error / 35 warning**。
   新增 4 项 `PcmWavRecorderTest`：RIFF 头逐字段校验、样本原样落盘、
   达到时长上限后拒收、停止后拒收。
-- Android 14 模拟器（debug 包，仅 UI/IO 冒烟）：
+- Android 14 模拟器（debug 包做交互冒烟，release 包做启动冒烟）：
   - 设置页正确显示两个新行；开关点击后状态变化，`am force-stop` 后重启应用
     仍保持开启（DataStore 持久化）；
   - 无录音时点「分享最近的接收录音」出现提示；放入一个测试 WAV 后，
     系统分享面板能收到 `audio/wav` 文件（FileProvider `external-files-path`
     映射正确）；
-  - 测试文件已删除、开关已恢复关闭。
+  - 测试文件已删除、开关已恢复关闭；
+  - 与 §22.4 同一 release 产物：安装、启动成功，设置页两个新行正常显示，
+    进程无崩溃/异常日志。
 
 ### 22.4 构建（alpha.8）
 
