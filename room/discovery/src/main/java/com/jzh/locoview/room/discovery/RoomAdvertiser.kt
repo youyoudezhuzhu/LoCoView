@@ -82,10 +82,14 @@ class RoomAdvertiser(
     private fun sendOnce(type: Byte, summary: RoomSummary) {
         val packetBytes = RoomBeacon.encode(type, summary)
         val targets = broadcastTargets()
-        val sock = socketFor()
-        for (target in targets) {
-            val pkt = DatagramPacket(packetBytes, packetBytes.size, InetSocketAddress(target, port))
-            sock.send(pkt)
+        val sock = runCatching { socketFor() }.getOrNull()
+        if (sock != null) {
+            for (target in targets) {
+                runCatching {
+                    val pkt = DatagramPacket(packetBytes, packetBytes.size, InetSocketAddress(target, port))
+                    sock.send(pkt)
+                }.onFailure { L.d(TAG, "广播目标 $target 失败: ${it.message}") }
+            }
         }
         sendIpv6(packetBytes)
     }

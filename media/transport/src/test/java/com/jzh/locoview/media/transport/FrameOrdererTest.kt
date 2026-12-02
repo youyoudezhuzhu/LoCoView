@@ -116,4 +116,18 @@ class FrameOrdererTest {
         assertEquals(listOf(8L), o.ids(o.push(frame(8, config = true), 0)))
         assertEquals(listOf(9L), o.ids(o.push(frame(9, keyFrame = true), 0)))
     }
+
+    @Test
+    fun `关键帧迟到于已交付的 P 帧时报告 gap 以尽快补齐参考链`() {
+        val o = FrameOrderer()
+        val first = o.push(frame(11), 0)
+        assertEquals(listOf(11L), o.ids(first))
+        assertFalse(first.gap)
+        val lateIdr = o.push(frame(10, keyFrame = true), 0)
+        assertEquals(listOf(10L), o.ids(lateIdr))
+        assertTrue(lateIdr.gap, "已提前交付更大 frameId 的 P 帧后，迟到 IDR 与后续 P 帧间存在缺口，必须报 gap")
+        val next = o.push(frame(12), 0)
+        assertEquals(listOf(12L), o.ids(next))
+        assertFalse(next.gap)
+    }
 }

@@ -51,10 +51,12 @@ class InternalAudioCapture(
         val bufferSizeBytes: Int,
     )
 
-    private var record: AudioRecord? = null
-    private var actual: Actual? = null
+    @Volatile private var record: AudioRecord? = null
+    @Volatile private var actual: Actual? = null
     private val timestamp = AudioTimestamp()
+    private val releaseLock = Any()
     @Volatile private var running = false
+    @Volatile private var loopActive = false
 
     /**
      * 单次读取的帧数上限（来自 [Config.bufferFrames]）。
@@ -129,11 +131,13 @@ class InternalAudioCapture(
             runCatching { recorder.release() }
             throw UserFacingException("音频采集器初始化失败，请确认已授予录音权限")
         }
-        record = recorder
-        readFrames = config.bufferFrames.coerceIn(256, 4096)
-        val channels = if (channelMask == AudioFormat.CHANNEL_IN_STEREO) 2 else 1
-        actual = Actual(sampleRate, channels, 2, bufferSizeBytes)
-        L.i(TAG, "内部音频采集就绪 ${sampleRate}Hz x$channels")
+        synchronized(releaseLock) {
+            record = recorder
+            readFrames = config.bufferFrames.coerceIn(256, 4096)
+            val channels = if (channelMask == AudioFormat.CHANNEL_IN_STEREO) 2 else 1
+            actual = Actual(sampleRate, channels, 2, bufferSizeBytes)
+        }
+        L.i(TAG, "内部音频采集就绪 ${sampleRate}Hz x${actual!!.channelCount}")
         return actual!!
     }
 
@@ -177,63 +181,86 @@ class InternalAudioCapture(
      * - 失败时退化为"读到的时刻减去缓冲时长"。
      */
     fun readLoop(listener: Listener) {
-        val recorder = record ?: return
-        val a = actual ?: return
-        running = true
-        runCatching { recorder.startRecording() }
-            .onFailure { L.w(TAG, "startRecording 失败: ${it.message}"); return }
-        val bytesPerFrame = a.bytesPerSample * a.channelCount
-        val buf = ByteArray(bytesPerFrame * readFrames)
-        var totalFramesRead = 0L
-        var lastTsNanos = -1L
-        var lastChunkFrames = 0
-        while (running) {
-            val n = recorder.read(buf, 0, buf.size)
-            if (n <= 0) {
-                if (n == AudioRecord.ERROR_INVALID_OPERATION || n == AudioRecord.ERROR_DEAD_OBJECT) {
-                    L.w(TAG, "AudioRecord 失效，停止采集")
+        val recorder: AudioRecord
+        val a: Actual
+        synchronized(releaseLock) {
+            recorder = record ?: return
+            a = actual ?: return
+            running = true
+            loopActive = true
+        }
+        try {
+            runCatching { recorder.startRecording() }
+                .onFailure { L.w(TAG, "startRecording 失败: ${it.message}"); return }
+            val bytesPerFrame = a.bytesPerSample * a.channelCount
+            val buf = ByteArray(bytesPerFrame * readFrames)
+            var totalFramesRead = 0L
+            var lastTsNanos = -1L
+            var lastChunkFrames = 0
+            while (running) {
+                val n = try {
+                    recorder.read(buf, 0, buf.size)
+                } catch (t: Throwable) {
+                    if (!running) break
+                    L.w(TAG, "AudioRecord.read 异常: ${t.message}")
                     break
                 }
-                continue
+                if (n <= 0) {
+                    if (n == AudioRecord.ERROR_INVALID_OPERATION || n == AudioRecord.ERROR_DEAD_OBJECT) {
+                        L.w(TAG, "AudioRecord 失效，停止采集")
+                        break
+                    }
+                    continue
+                }
+                val frames = n / bytesPerFrame
+                val chunkStartFrame = totalFramesRead
+                totalFramesRead += frames
+                val tsNanos = sampleTimestampNanos(
+                    recorder = recorder,
+                    sampleRate = a.sampleRate,
+                    chunkStartFrame = chunkStartFrame,
+                    chunkFrames = frames,
+                    lastTsNanos = lastTsNanos,
+                    lastChunkFrames = lastChunkFrames,
+                )
+                lastTsNanos = tsNanos
+                lastChunkFrames = frames
+                val pcm = buf.copyOf(n)
+                listener.onAudio(pcm, frames, tsNanos)
             }
-            val frames = n / bytesPerFrame
-            val chunkStartFrame = totalFramesRead
-            totalFramesRead += frames
-            val tsNanos = sampleTimestampNanos(
-                sampleRate = a.sampleRate,
-                chunkStartFrame = chunkStartFrame,
-                chunkFrames = frames,
-                lastTsNanos = lastTsNanos,
-                lastChunkFrames = lastChunkFrames,
-            )
-            lastTsNanos = tsNanos
-            lastChunkFrames = frames
-            val pcm = buf.copyOf(n)
-            listener.onAudio(pcm, frames, tsNanos)
+        } finally {
+            synchronized(releaseLock) {
+                loopActive = false
+                running = false
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+                if (record === recorder) {
+                    record = null
+                    actual = null
+                }
+            }
         }
     }
 
     private fun sampleTimestampNanos(
+        recorder: AudioRecord,
         sampleRate: Int,
         chunkStartFrame: Long,
         chunkFrames: Int,
         lastTsNanos: Long,
         lastChunkFrames: Int,
     ): Long {
-        val recorder = record
         val nowBoot = SystemClock.elapsedRealtimeNanos()
         val nowMono = System.nanoTime()
         var hasHal = false
         var halPos = 0L
         var halNano = 0L
-        if (recorder != null) {
-            runCatching {
-                val ok = recorder.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
-                if (ok == AudioRecord.SUCCESS && timestamp.nanoTime > 0L) {
-                    hasHal = true
-                    halPos = timestamp.framePosition
-                    halNano = timestamp.nanoTime
-                }
+        runCatching {
+            val ok = recorder.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
+            if (ok == AudioRecord.SUCCESS && timestamp.nanoTime > 0L) {
+                hasHal = true
+                halPos = timestamp.framePosition
+                halNano = timestamp.nanoTime
             }
         }
         return computeAudioTimestampNanos(
@@ -252,10 +279,17 @@ class InternalAudioCapture(
 
     fun stop() {
         running = false
-        runCatching { record?.stop() }
-        runCatching { record?.release() }
-        record = null
-        actual = null
+        synchronized(releaseLock) {
+            val r = record
+            // 先 stop() 打断可能阻塞在 read() 的采集线程；若 readLoop 正在运行，
+            // 由 readLoop 的 finally 负责 release()，避免并发 release 踩到原生 AudioRecord。
+            runCatching { r?.stop() }
+            if (!loopActive) {
+                runCatching { r?.release() }
+                record = null
+                actual = null
+            }
+        }
         L.i(TAG, "内部音频采集已停止")
     }
 

@@ -57,13 +57,14 @@ object LanAddress {
                         val private = isPrivateV4(addr)
                         // 没命中命名接口时，只接受私有网段，避免把公网地址广播出去。
                         if (!named && !private) continue
-                        val score = nameScore(name) + if (private) 10 else 0
+                        val score = nameScore(name) + (if (up) 50 else 0) + (if (private) 10 else 0)
                         candidates.add(addr to score)
                     }
                     is Inet6Address -> {
                         // 站点本地/唯一本地 IPv6；链路本地地址跨设备需要 scope，跳过。
                         if (!named) continue
-                        candidates.add(addr to 40)
+                        val score = 40 + (if (up) 20 else 0)
+                        candidates.add(addr to score)
                     }
                 }
             }

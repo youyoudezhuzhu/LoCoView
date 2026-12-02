@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -17,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 架构要点（需求 11"多人分发"）：
  * - **一次编码**：编码器只有一个，同一份 `FramePacket` 分发给所有观看者；
  * - **每观看者独立有界队列**：慢速端只会丢自己的包，不影响别人；
- * - **队列满时丢最旧的帧**（丢到关键帧就补一个 IDR 请求）：实时场景宁可花屏一瞬
+ * - **队列满时丢最旧的帧**（丢掉任何视频帧都会补一个 IDR 请求并标记断层）：实时场景宁可花屏一瞬
  *   也不要延迟累积；
  * - **关键帧优先**：新加入者用 `requestKeyFrame()` 让编码器立即出 IDR。
  *
@@ -55,8 +56,13 @@ class MediaSender(
          */
         internal val videoFragmenter = Fragmenter(MediaEnvelope.TRACK_VIDEO)
         internal val audioFragmenter = Fragmenter(MediaEnvelope.TRACK_AUDIO)
+        /** 队列丢过视频帧后置位：下一帧非关键视频帧会带上 discontinuity 标志通知接收端停解等 IDR。 */
+        internal val videoDiscontinuity = AtomicBoolean(false)
         val dropped = AtomicLong(0)
+        /** 已发送的 UDP 分片包数（不是帧数）。 */
         val sent = AtomicLong(0)
+        /** 已发送的完整帧数（与 dropped 同量纲，供 ABR 计算丢帧率）。 */
+        val framesSent = AtomicLong(0)
         val bytesSent = AtomicLong(0)
         /** 队列中待发帧数；用计数维护，避免读队列时把帧取出来。 */
         val queued = java.util.concurrent.atomic.AtomicInteger(0)
@@ -111,16 +117,22 @@ class MediaSender(
         if (old.isSuccess) {
             v.queued.decrementAndGet()
             v.dropped.incrementAndGet()
-            // 仅丢掉视频关键帧时才请求 IDR（音频包每帧 keyFrame=true，不应触发视频关键帧风暴）。
+            // 丢掉任意非配置视频帧（I 帧或 P 帧）都会破坏参考链，必须请求 IDR 并标记断层；
+            // 音频包每帧 keyFrame=true，不应触发视频关键帧风暴。
             val droppedPacket = old.getOrNull()
-            if (droppedPacket?.track == MediaEnvelope.TRACK_VIDEO && droppedPacket.keyFrame) {
+            if (droppedPacket?.track == MediaEnvelope.TRACK_VIDEO && !droppedPacket.config) {
                 keyFrameRequested = true
+                v.videoDiscontinuity.set(true)
             }
         }
         if (v.queue.trySend(frame).isSuccess) {
             v.queued.incrementAndGet()
         } else {
             v.dropped.incrementAndGet()
+            if (frame.track == MediaEnvelope.TRACK_VIDEO && !frame.config) {
+                keyFrameRequested = true
+                v.videoDiscontinuity.set(true)
+            }
         }
     }
 
@@ -148,6 +160,12 @@ class MediaSender(
             v.queued.decrementAndGet()
             if (!scope.isActive) break
             val frag = if (frame.track == MediaEnvelope.TRACK_VIDEO) v.videoFragmenter else v.audioFragmenter
+            val wasDiscontinuous = if (frame.track == MediaEnvelope.TRACK_VIDEO && !frame.config) {
+                v.videoDiscontinuity.compareAndSet(true, false)
+            } else {
+                false
+            }
+            val discontinuity = frame.discontinuity || (wasDiscontinuous && !frame.keyFrame)
             val parts = frag.fragment(
                 data = frame.data,
                 offset = 0,
@@ -155,9 +173,10 @@ class MediaSender(
                 captureNanos = frame.captureNanos,
                 keyFrame = frame.keyFrame,
                 config = frame.config,
-                discontinuity = frame.discontinuity,
+                discontinuity = discontinuity,
             )
             val paceBurst = parts.size > BURST_PACING_CHUNK
+            var allSent = true
             for (i in parts.indices) {
                 val bytes = parts[i].datagram
                 if (bytes.size > outBuf.size) outBuf = ByteArray(bytes.size)
@@ -169,12 +188,22 @@ class MediaSender(
                     v.bytesSent.addAndGet(bytes.size.toLong())
                 } catch (t: Throwable) {
                     L.d(TAG, "发送失败(${v.id}): ${t.message}")
+                    allSent = false
                     break
                 }
                 // 超大关键帧（150–400KB，上百个 UDP 包）分小批发送，避免瞬间冲爆
                 // 接收端内核 SO_RCVBUF（受 rmem_max 与 sk_buff truesize 限制）。
                 if (paceBurst && (i + 1) % BURST_PACING_CHUNK == 0 && i + 1 < parts.size) {
                     kotlinx.coroutines.delay(BURST_PACING_MS)
+                }
+            }
+            if (allSent) {
+                v.framesSent.incrementAndGet()
+            } else {
+                v.dropped.incrementAndGet()
+                if (frame.track == MediaEnvelope.TRACK_VIDEO && !frame.config) {
+                    keyFrameRequested = true
+                    v.videoDiscontinuity.set(true)
                 }
             }
         }
@@ -201,6 +230,7 @@ class MediaSender(
             dropped = it.dropped.get(),
             sent = it.sent.get(),
             bytesSent = it.bytesSent.get(),
+            framesSent = it.framesSent.get(),
         )
     }
 
@@ -210,6 +240,7 @@ class MediaSender(
         val dropped: Long,
         val sent: Long,
         val bytesSent: Long,
+        val framesSent: Long = sent,
     )
 
     fun stop() {

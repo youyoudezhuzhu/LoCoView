@@ -60,6 +60,8 @@ class MdnsPortalResponder(
 
     @Volatile
     private var address: Inet4Address? = currentAddress()
+    @Volatile
+    private var lastAddrAtMs: Long = System.currentTimeMillis()
 
     fun start(): String? {
         if (!running.compareAndSet(false, true)) return hostname
@@ -215,9 +217,19 @@ class MdnsPortalResponder(
             offset += 4
             questions.add(parsed.first to type)
         }
-        val ip = address ?: currentAddress() ?: return
+        val now = System.currentTimeMillis()
+        val ip = if (address == null || now - lastAddrAtMs >= ADDR_REFRESH_MS) {
+            currentAddress().also {
+                address = it
+                lastAddrAtMs = now
+            }
+        } else {
+            address
+        } ?: return
         val records = ByteArrayOutputStream()
         var answers = 0
+        val fqdnLower = instanceFqdn.lowercase()
+        val instanceLower = instanceName.lowercase()
         questions.forEach { (rawName, type) ->
             val name = rawName.trimEnd('.').lowercase()
             when {
@@ -231,7 +243,7 @@ class MdnsPortalResponder(
                     writeA(records, ip)
                     answers += 4
                 }
-                (name == instanceFqdn || name == instanceName) &&
+                (name == fqdnLower || name == instanceLower) &&
                     (type == TYPE_SRV || type == TYPE_TXT || type == TYPE_ANY) -> {
                     writeSrv(records, ip)
                     writeTxt(records)
@@ -375,7 +387,7 @@ class MdnsPortalResponder(
     // ── 环境 ───────────────────────────────────────────
 
     private fun currentAddress(): Inet4Address? = runCatching {
-        val host = LanAddress.primaryHostAddress().orEmpty()
+        val host = LanAddress.primaryHostAddress()?.takeIf { it.isNotBlank() } ?: return null
         InetAddress.getByName(host) as? Inet4Address
     }.getOrNull()
 
@@ -416,6 +428,7 @@ class MdnsPortalResponder(
         const val TAG = "MdnsPortal"
         const val GROUP = "224.0.0.251"
         const val ANNOUNCE_INTERVAL_MS = 60_000L
+        const val ADDR_REFRESH_MS = 5_000L
         /** 重名探测窗口。 */
         const val PROBE_WINDOW_MS = 700L
         const val TYPE_A = 1

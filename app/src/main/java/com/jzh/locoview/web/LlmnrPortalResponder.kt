@@ -42,11 +42,14 @@ class LlmnrPortalResponder(
     /** 查询很稀疏，地址按需刷新即可（开热点/换 Wi-Fi 后要跟着变）。 */
     @Volatile
     private var address: Inet4Address? = null
+    @Volatile
+    private var lastAddrAtMs: Long = 0L
 
     fun start(): String? {
         if (!running.compareAndSet(false, true)) return name
         acquireMulticastLock()
         address = currentAddress()
+        lastAddrAtMs = System.currentTimeMillis()
         val sock = try {
             MulticastSocket(null as InetSocketAddress?).apply {
                 reuseAddress = true
@@ -95,7 +98,15 @@ class LlmnrPortalResponder(
     }
 
     private fun handleQuery(sock: MulticastSocket, packet: DatagramPacket) {
-        val ip = address ?: currentAddress()?.also { address = it } ?: return
+        val now = System.currentTimeMillis()
+        val ip = if (address == null || now - lastAddrAtMs >= ADDR_REFRESH_MS) {
+            currentAddress().also {
+                address = it
+                lastAddrAtMs = now
+            }
+        } else {
+            address
+        } ?: return
         val response = LlmnrAnswer.answer(
             query = packet.data,
             length = packet.length,
@@ -109,7 +120,8 @@ class LlmnrPortalResponder(
     }
 
     private fun currentAddress(): Inet4Address? = runCatching {
-        InetAddress.getByName(LanAddress.primaryHostAddress().orEmpty()) as? Inet4Address
+        val host = LanAddress.primaryHostAddress()?.takeIf { it.isNotBlank() } ?: return null
+        InetAddress.getByName(host) as? Inet4Address
     }.getOrNull()
 
     private fun joinGroups(sock: MulticastSocket) {
@@ -146,5 +158,6 @@ class LlmnrPortalResponder(
         private const val TAG = "LlmnrPortal"
         const val DEFAULT_NAME = "locoview"
         private const val GROUP = "224.0.0.252"
+        private const val ADDR_REFRESH_MS = 5_000L
     }
 }

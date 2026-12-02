@@ -63,7 +63,9 @@ class RoomScanner(
     private var listenJob: Job? = null
     private var listenJobV6: Job? = null
     private var sweepJob: Job? = null
-    private val lastSeen = HashMap<String, Long>()
+    private val lastSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val roomsById = java.util.concurrent.ConcurrentHashMap<String, RoomSummary>()
+    private val byeAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val mdns: NsdRoomScanner? = context?.let { ctx ->
         NsdRoomScanner(
@@ -85,7 +87,7 @@ class RoomScanner(
                 val listenPort = port
                 DatagramSocket(null).apply {
                     reuseAddress = true
-                    broadcast = false
+                    broadcast = true
                     bind(InetSocketAddress(listenPort))
                 }
             } catch (t: Throwable) {
@@ -161,15 +163,25 @@ class RoomScanner(
         socket = null
         socketV6 = null
         lastSeen.clear()
+        roomsById.clear()
+        byeAtMs.clear()
         _rooms.value = emptyList()
         _status.value = ScanStatus()
     }
 
     /** 手动 IP / 二维码加入时，把已知房间塞进列表（避免"扫了码但列表里没有"）。 */
     fun upsertLocal(summary: RoomSummary) {
-        lastSeen[summary.roomId] = System.nanoTime() / 1_000_000
-        _rooms.value = (_rooms.value.filterNot { it.roomId == summary.roomId } + summary)
+        byeAtMs.remove(summary.roomId)
+        lastSeen[summary.roomId] = nowMs()
+        roomsById[summary.roomId] = summary
+        publishRooms()
     }
+
+    private fun publishRooms() {
+        _rooms.value = roomsById.values.sortedBy { it.name }
+    }
+
+    private fun nowMs(): Long = System.nanoTime() / 1_000_000
 
     private fun sendQuery() {
         val bytes = RoomBeacon.encode(RoomBeacon.TYPE_QUERY, null)
@@ -197,7 +209,7 @@ class RoomScanner(
 
     private fun handle(pkt: DatagramPacket, buf: ByteArray) {
         val decoded = RoomBeacon.decode(buf, pkt.length) ?: return
-        _status.value = _status.value.copy(lastPacketAtMs = System.nanoTime() / 1_000_000)
+        _status.value = _status.value.copy(lastPacketAtMs = nowMs())
         when (decoded.type) {
             RoomBeacon.TYPE_ANNOUNCE -> {
                 val s = decoded.summary ?: return
@@ -209,38 +221,57 @@ class RoomScanner(
             }
             RoomBeacon.TYPE_BYE -> {
                 val s = decoded.summary ?: return
+                byeAtMs[s.roomId] = nowMs()
                 lastSeen.remove(s.roomId)
-                _rooms.value = _rooms.value.filterNot { it.roomId == s.roomId }
+                roomsById.remove(s.roomId)
+                mdns?.evictRoom(s.roomId)
+                publishRooms()
             }
         }
     }
 
     /** 把任一通道发现的房间合并进列表；mDNS 结果也走这里以统一去重。 */
     private fun ingest(summary: RoomSummary, fromMdns: Boolean) {
-        lastSeen[summary.roomId] = System.nanoTime() / 1_000_000
-        _rooms.value = (_rooms.value.filterNot { it.roomId == summary.roomId } + summary)
-            .sortedBy { it.name }
+        val now = nowMs()
+        if (fromMdns) {
+            val byeAt = byeAtMs[summary.roomId]
+            if (byeAt != null && now - byeAt < expiryMs) return
+        } else {
+            byeAtMs.remove(summary.roomId)
+        }
+        lastSeen[summary.roomId] = now
+        roomsById[summary.roomId] = summary
+        publishRooms()
         if (fromMdns) {
             _status.value = _status.value.copy(
                 mdnsRunning = true,
-                lastPacketAtMs = System.nanoTime() / 1_000_000,
+                lastPacketAtMs = now,
             )
         }
     }
 
     private fun sweep() {
-        val now = System.nanoTime() / 1_000_000
+        val now = nowMs()
+        var changed = false
         // NsdManager 不会周期回调 onServiceFound，这里用已解析快照续期，
-        // 直到 onServiceLost 把它从快照里移除、再由正常过期逻辑清掉。
+        // 但绝不覆盖已有的更新 UDP 摘要，也不复活已收到 BYE 的房间。
         mdns?.resolvedRooms()?.forEach { summary ->
+            val byeAt = byeAtMs[summary.roomId]
+            if (byeAt != null && now - byeAt < expiryMs) return@forEach
             lastSeen[summary.roomId] = now
-            _rooms.value = (_rooms.value.filterNot { it.roomId == summary.roomId } + summary)
-                .sortedBy { it.name }
+            if (roomsById.putIfAbsent(summary.roomId, summary) == null) {
+                changed = true
+            }
         }
-        val expired = lastSeen.filterValues { now - it > expiryMs }.keys.toList()
-        if (expired.isEmpty()) return
-        expired.forEach { lastSeen.remove(it) }
-        _rooms.value = _rooms.value.filterNot { it.roomId in expired }
+        val expired = lastSeen.entries.filter { now - it.value > expiryMs }.map { it.key }
+        if (expired.isNotEmpty()) {
+            expired.forEach { id ->
+                lastSeen.remove(id)
+                if (roomsById.remove(id) != null) changed = true
+            }
+        }
+        byeAtMs.entries.removeIf { now - it.value > expiryMs * 2 }
+        if (changed) publishRooms()
     }
 
     private companion object { const val TAG = "RoomScanner" }

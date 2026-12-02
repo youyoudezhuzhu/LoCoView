@@ -43,8 +43,10 @@ class MediaHub(
     private var job: Job? = null
     private var sender: MediaSender? = null
 
-    /** 已订阅者：userId → viewer。 */
+    /** 已订阅者：userId（或兜底 ip:port）→ viewer。 */
     private val viewers = java.util.concurrent.ConcurrentHashMap<String, MediaSender.Viewer>()
+    /** 反向索引：ip:port → viewerKey，供不含 userId 的 UNSUBSCRIBE 定位观看者。 */
+    private val viewerByAddr = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile private var running = false
 
     val isRunning: Boolean get() = running
@@ -102,20 +104,41 @@ class MediaHub(
             L.d(TAG, "非法票据订阅请求 from ${pkt.address?.hostAddress}")
             return
         }
-        // 观看者身份用"源地址:源端口"而不是票据：同一房间的令牌对所有成员相同，
-        // 若用令牌做 key，多个观看者会被合并成一个人。
-        val viewerKey = "${pkt.address?.hostAddress}:${pkt.port}"
+        val addrKey = "${pkt.address?.hostAddress}:${pkt.port}"
+        val trailingLen = len - (8 + ticketLen)
+        val explicitUserId = if (trailingLen > 0) {
+            String(buf, 8 + ticketLen, trailingLen, Charsets.UTF_8).trim()
+        } else {
+            ""
+        }
         when (type) {
-            TYPE_SUBSCRIBE -> subscribe(viewerKey, pkt.address, pkt.port)
-            TYPE_UNSUBSCRIBE -> unsubscribe(viewerKey)
+            TYPE_SUBSCRIBE -> {
+                // 优先用订阅包携带的 userId，重连/换端口时能顶掉旧端口避免幽灵观众；
+                // 旧版不含 userId 的包兜底使用 "ip:port"。
+                val viewerKey = explicitUserId.ifBlank { addrKey }
+                subscribe(viewerKey, pkt.address, pkt.port)
+            }
+            TYPE_UNSUBSCRIBE -> {
+                val viewerKey = explicitUserId.ifBlank { viewerByAddr[addrKey] ?: addrKey }
+                unsubscribe(viewerKey)
+            }
             TYPE_KEYFRAME_REQUEST -> onNeedKeyFrame()
         }
     }
 
     private fun subscribe(userId: String, address: InetAddress, viewerPort: Int) {
         val s = sender ?: return
-        // 端口变化（换网/重连）时先移除旧的
-        viewers.remove(userId)?.let { s.removeViewer(it.id) }
+        val addrKey = "${address.hostAddress}:$viewerPort"
+        // 同一 userId 换端口/换网重连时先移除旧订阅，避免留下幽灵观众。
+        viewers.remove(userId)?.let { old ->
+            viewerByAddr.remove("${old.address.hostAddress}:${old.port}", userId)
+            s.removeViewer(old.id)
+        }
+        viewerByAddr.put(addrKey, userId)?.let { prevId ->
+            if (prevId != userId) {
+                viewers.remove(prevId)?.let { s.removeViewer(it.id) }
+            }
+        }
         val v = s.addViewer(userId, address, viewerPort)
         viewers[userId] = v
         L.i(TAG, "观看者订阅 $userId → ${address.hostAddress}:$viewerPort（共 ${viewers.size} 人）")
@@ -132,6 +155,7 @@ class MediaHub(
 
     private fun unsubscribe(userId: String) {
         val v = viewers.remove(userId) ?: return
+        viewerByAddr.remove("${v.address.hostAddress}:${v.port}", userId)
         sender?.removeViewer(v.id)
         L.i(TAG, "观看者取消订阅 $userId（剩 ${viewers.size} 人）")
     }
@@ -169,13 +193,15 @@ class MediaHub(
 
     fun stop() {
         running = false
+        // 先关 socket 立刻打断阻塞在 receive() 的协程，再 cancel 与清理状态。
+        runCatching { socket?.close() }
+        socket = null
         job?.cancel()
         job = null
         viewers.keys.toList().forEach { unsubscribe(it) }
+        viewerByAddr.clear()
         runCatching { sender?.stop() }
         sender = null
-        runCatching { socket?.close() }
-        socket = null
         L.i(TAG, "媒体枢纽已停止")
     }
 
@@ -186,16 +212,17 @@ class MediaHub(
         const val TYPE_KEYFRAME_REQUEST = 3
         const val TYPE_SUBSCRIBE_ACK = 4
 
-        /** 构造订阅请求包。 */
+        /** 构造订阅请求包（票据后附带可选 UTF-8 userId，供重连去重）。 */
         fun buildSubscribe(userId: String, ticket: String): ByteArray {
             val t = ticket.toByteArray(Charsets.US_ASCII)
+            val u = userId.trim().toByteArray(Charsets.UTF_8)
             val head = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
                 .put("LCVS".toByteArray(Charsets.US_ASCII))
                 .put(TYPE_SUBSCRIBE.toByte())
                 .put(0)
                 .putShort(t.size.toShort())
                 .array()
-            return head + t
+            return head + t + u
         }
 
         fun buildUnsubscribe(ticket: String): ByteArray {

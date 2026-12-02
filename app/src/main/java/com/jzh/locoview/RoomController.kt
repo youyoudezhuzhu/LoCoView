@@ -439,7 +439,7 @@ class RoomController(
             maxBitrateBps = ceiling,
         )
         val samples = stats.associate {
-            it.id to com.jzh.locoview.media.encoder.AdaptiveQuality.Sample(it.sent, it.dropped)
+            it.id to com.jzh.locoview.media.encoder.AdaptiveQuality.Sample(it.framesSent, it.dropped)
         }
         when (val decision = adaptive.update(container.clock.millis(), settings, samples)) {
             is com.jzh.locoview.media.encoder.AdaptiveQuality.Decision.Keep -> Unit

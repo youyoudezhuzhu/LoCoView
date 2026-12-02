@@ -152,17 +152,29 @@ private fun CameraScanner(onDecoded: (String) -> Unit) {
     }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val found = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
     var camera by remember { mutableStateOf<Camera?>(null) }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var torchOn by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
-        onDispose { executor.shutdown() }
+        onDispose {
+            disposed.set(true)
+            runCatching { camera?.cameraControl?.enableTorch(false) }
+            runCatching { cameraProvider?.unbindAll() }
+            camera = null
+            cameraProvider = null
+            executor.shutdown()
+        }
     }
 
     LaunchedEffect(Unit) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
+            if (disposed.get()) return@addListener
             val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+            if (disposed.get()) return@addListener
+            cameraProvider = provider
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
@@ -180,10 +192,12 @@ private fun CameraScanner(onDecoded: (String) -> Unit) {
             }
             analysis.setAnalyzer(executor) { proxy ->
                 try {
-                    if (!found.get()) {
+                    if (!disposed.get() && !found.get()) {
                         val text = decodeQr(proxy, reader)
                         if (text != null && text.startsWith("locoview://") && found.compareAndSet(false, true)) {
-                            ContextCompat.getMainExecutor(context).execute { onDecoded(text) }
+                            ContextCompat.getMainExecutor(context).execute {
+                                if (!disposed.get()) onDecoded(text)
+                            }
                         }
                     }
                 } catch (_: Throwable) {
@@ -194,6 +208,7 @@ private fun CameraScanner(onDecoded: (String) -> Unit) {
                 reader.reset()
             }
             runCatching {
+                if (disposed.get()) return@addListener
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
                     lifecycleOwner,
@@ -251,26 +266,25 @@ private fun decodeQr(
     val height = image.height
     val rowStride = plane.rowStride
     val pixelStride = plane.pixelStride
-    val buffer = plane.buffer
-    if (rowStride <= 0 || buffer.remaining() <= 0) return null
+    val dup = plane.buffer.duplicate()
+    val limit = dup.limit()
+    if (rowStride <= 0 || limit <= 0) return null
 
     val luminance = ByteArray(width * height)
-    var out = 0
     for (row in 0 until height) {
+        val rowOut = row * width
         var index = row * rowStride
+        if (index >= limit) break
         if (pixelStride == 1) {
-            val count = minOf(width, buffer.remaining() - index)
-            if (count <= 0) break
-            buffer.position(index)
-            buffer.get(luminance, out, count)
-            out += count
+            val count = minOf(width, limit - index)
+            dup.position(index)
+            dup.get(luminance, rowOut, count)
         } else {
             for (col in 0 until width) {
-                if (index >= buffer.remaining()) break
-                luminance[out + col] = buffer.get(index)
+                if (index >= limit) break
+                luminance[rowOut + col] = dup.get(index)
                 index += pixelStride
             }
-            out += width
         }
     }
     val source = PlanarYUVLuminanceSource(luminance, width, height, 0, 0, width, height, false)

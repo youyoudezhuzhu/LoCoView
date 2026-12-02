@@ -52,11 +52,15 @@ class FrameOrderer(
             pending.remove(frame.frameId)
             val ready = ArrayList<Reassembler.Frame>(4)
             ready.add(frame)
-            deliveredMax = maxOf(deliveredMax ?: Long.MIN_VALUE, frame.frameId)
+            val prevMax = deliveredMax
+            // 若新帧已经先于该 IDR 交付，IDR 之后跳过的中间 P 帧会造成参考链缺口，
+            // 需通知上层尽快补一个新 IDR 恢复连续性。
+            val lateIdrGap = frame.keyFrame && !frame.config && prevMax != null && frame.frameId < prevMax
+            deliveredMax = maxOf(prevMax ?: Long.MIN_VALUE, frame.frameId)
             // 基准不能低于已交付的帧：迟到的 IDR 仍然要交付，但不应让它后面的
             // 帧重新回到"等待"。
             nextId = (deliveredMax ?: frame.frameId) + 1
-            return drainLocked(nowMs, ready)
+            return drainLocked(nowMs, ready, initialGap = lateIdrGap)
         }
         val next = nextId
         if (next == null) {
@@ -76,8 +80,9 @@ class FrameOrderer(
     private fun drainLocked(
         nowMs: Long,
         ready: MutableList<Reassembler.Frame>,
+        initialGap: Boolean = false,
     ): Output {
-        var gap = false
+        var gap = initialGap
         while (pending.isNotEmpty()) {
             val first = pending.firstEntry()
             val next = nextId ?: first.key.also { nextId = it }

@@ -67,7 +67,7 @@ class MediaReceiver(
     private val packetsReceived = AtomicLong(0)
     private val packetsLost = AtomicLong(0)
     private val bytesReceived = AtomicLong(0)
-    private var lastSeq = -1
+    private var highestSeq = -1
     private var lastKeyFrameAtMs = 0L
     @Volatile private var running = false
 
@@ -113,8 +113,10 @@ class MediaReceiver(
             detectLoss(parsed.header.seq)
             val frame = videoReassembler.onPacket(parsed, now) ?: return
             val out = videoOrderer.push(frame, now / 1_000_000)
-            if (out.gap) {
-                // 丢了参考帧：先让上层请求 IDR 并暂停解码，避免花屏/拖影扩散。
+            val senderBroken = (frame.discontinuity && !frame.keyFrame && !frame.config) ||
+                out.frames.any { it.discontinuity && !it.keyFrame && !it.config }
+            if (out.gap || senderBroken) {
+                // 丢了参考帧（本地空洞或发送端队列丢帧标记）：先让上层请求 IDR 并暂停解码，避免花屏/拖影扩散。
                 lastKeyFrameAtMs = clock.millis()
                 listener.onVideoStreamBroken()
             }
@@ -140,15 +142,26 @@ class MediaReceiver(
         listener.onVideoFrame(frame)
     }
 
-    private fun detectLoss(seq: Int) {
-        if (lastSeq >= 0) {
-            val expected = (lastSeq + 1) and 0xFFFF
-            if (seq != expected) {
-                val gap = (seq - expected) and 0xFFFF
-                if (gap in 1..100) packetsLost.addAndGet(gap.toLong())
+    internal fun detectLoss(seq: Int) {
+        if (highestSeq >= 0) {
+            val diff = ((seq - highestSeq) and 0xFFFF).let { d -> if (d >= 0x8000) d - 0x10000 else d }
+            when {
+                diff > 0 -> {
+                    val gap = diff - 1
+                    if (gap in 1..100) packetsLost.addAndGet(gap.toLong())
+                    highestSeq = seq
+                }
+                diff < 0 -> {
+                    // 乱序迟到的包：之前被当成丢失计入过，这里扣回（下限 0），避免误报高丢包。
+                    val back = -diff
+                    if (back in 1..100) {
+                        packetsLost.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                    }
+                }
             }
+        } else {
+            highestSeq = seq
         }
-        lastSeq = seq
     }
 
     fun stats(): Stats {
@@ -183,6 +196,7 @@ class MediaReceiver(
         // 接收线程的 recv 与关闭并发踩到同一个 fd。
         if (sharedSocket == null) runCatching { socket?.close() }
         socket = null
+        highestSeq = -1
         videoReassembler.reset()
         audioReassembler.reset()
         videoOrderer.reset()
