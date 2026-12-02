@@ -3,6 +3,7 @@ package com.jzh.locoview.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -216,6 +217,7 @@ private fun HomeHeader(
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     CircleShape,
                 )
+                .clickable(onClick = onOpenProfile)
                 .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

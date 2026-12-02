@@ -60,9 +60,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class RoomClient(
     private val clock: MonotonicClock,
-    val profile: UserProfile,
+    initialProfile: UserProfile,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
+    @Volatile
+    var profile: UserProfile = initialProfile
+        private set
+
     private val chatStore = ChatStore()
     val chat: StateFlow<List<ChatMessage>> = chatStore.messages
 
@@ -85,9 +89,10 @@ class RoomClient(
     private var port: Int = 0
     private var password: String? = null
 
-    private var socket: Socket? = null
+    private val sendDispatcher = Dispatchers.IO.limitedParallelism(1)
+    @Volatile private var socket: Socket? = null
     private val outLock = Any()
-    private var out: java.io.OutputStream? = null
+    @Volatile private var out: java.io.OutputStream? = null
 
     /**
      * 加入阶段和读循环必须共用同一个缓冲输入流。
@@ -98,10 +103,11 @@ class RoomClient(
      * 就落在帧中间，把 "avatar" 之类的字符串当成帧长度（1635017074）——
      * 客户端报"帧过大"并重连，成员列表/状态随之错乱。
      */
-    private var input: java.io.BufferedInputStream? = null
+    @Volatile private var input: java.io.BufferedInputStream? = null
     private var readerJob: Job? = null
     private var heartbeatJob: Job? = null
     private var clockJob: Job? = null
+    private var reconnectJob: Job? = null
     private val closing = AtomicBoolean(false)
 
     /** 重连计数（诊断用）。 */
@@ -126,32 +132,51 @@ class RoomClient(
             startLoops()
         } else {
             _connection.value = ConnectionState.DISCONNECTED
-            runCatching { socket?.close() }
+            closeCurrentSocket()
         }
         return outcome
     }
 
+    private fun closeCurrentSocket() {
+        val old = socket
+        socket = null
+        out = null
+        input = null
+        runCatching { old?.close() }
+    }
+
     private suspend fun connectAndJoin(): JoinOutcome = withContext(Dispatchers.IO) {
+        closeCurrentSocket()
+        var s: Socket? = null
         try {
-            val s = Socket()
-            s.tcpNoDelay = true
-            s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-            socket = s
-            out = s.getOutputStream()
-            val buffered = s.getInputStream().buffered()
+            val created = Socket()
+            s = created
+            created.tcpNoDelay = true
+            created.keepAlive = true
+            created.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            // 握手阶段加读超时，避免对端挂起时永久卡死
+            created.soTimeout = CONNECT_TIMEOUT_MS
+            socket = created
+            val streamOut = created.getOutputStream()
+            out = streamOut
+            val buffered = created.getInputStream().buffered()
             input = buffered
+            val currentProfile = profile
             // 先发 join，再同步等第一个响应（不等 reader 协程，避免竞态）
-            sendText(Msg.JOIN_REQUEST, buildJsonObject {
+            sendTextSync(Msg.JOIN_REQUEST, buildJsonObject {
                 put("user", buildJsonObject {
-                    put("id", JsonPrimitive(profile.id.value))
-                    put("nickname", JsonPrimitive(profile.nickname))
-                    put("avatar", JsonPrimitive(profile.avatar))
+                    put("id", JsonPrimitive(currentProfile.id.value))
+                    put("nickname", JsonPrimitive(currentProfile.nickname))
+                    put("avatar", JsonPrimitive(currentProfile.avatar))
                 })
                 password?.let { put("password", JsonPrimitive(it)) }
             })
             // 读直到 join_result（期间可能先收到别的广播，忽略）
             while (true) {
-                val frame = FrameCodec.read(buffered) ?: return@withContext JoinOutcome.Failed("连接被关闭")
+                val frame = FrameCodec.read(buffered) ?: run {
+                    closeCurrentSocket()
+                    return@withContext JoinOutcome.Failed("连接被关闭")
+                }
                 if (frame.type != WireProtocol.TYPE_TEXT) continue
                 val (type, payload) = parseEnvelope(frame.payloadAsString()) ?: continue
                 if (type != Msg.JOIN_RESULT) continue
@@ -159,11 +184,17 @@ class RoomClient(
                     val roomJson = payload["room"] as? JsonObject
                     val selfJson = payload["self"] as? JsonObject
                     val state = roomJson?.let { decodeRoomState(it) }
-                        ?: return@withContext JoinOutcome.Failed("房间状态解析失败")
+                        ?: run {
+                            closeCurrentSocket()
+                            return@withContext JoinOutcome.Failed("房间状态解析失败")
+                        }
                     val self = selfJson?.let { decodeMember(it) }
+                    // 握手完成：取消读超时，进入长连接读循环
+                    created.soTimeout = 0
                     _room.value = state
                     return@withContext JoinOutcome.Success(state, self ?: state.members.first())
                 }
+                closeCurrentSocket()
                 val code = payload.str("code") ?: "failed"
                 return@withContext when (code) {
                     "wrong_password" -> JoinOutcome.WrongPassword
@@ -176,6 +207,8 @@ class RoomClient(
             @Suppress("UNREACHABLE_CODE")
             JoinOutcome.Failed("未知状态")
         } catch (t: Throwable) {
+            runCatching { s?.close() }
+            closeCurrentSocket()
             L.w(TAG, "连接房主失败: ${t.message}")
             JoinOutcome.Failed("无法连接到房主，请确认在同一局域网")
         }
@@ -188,7 +221,7 @@ class RoomClient(
         heartbeatJob = scope.launch {
             while (isActive) {
                 delay(HEARTBEAT_MS)
-                runCatching { sendText(Msg.HEARTBEAT, buildJsonObject {}) }
+                runCatching { sendTextSync(Msg.HEARTBEAT, buildJsonObject {}) }
             }
         }
         clockJob?.cancel()
@@ -202,28 +235,36 @@ class RoomClient(
                 delay(CLOCK_INTERVAL_MS)
                 measureClock()
                 // 定期重新申请票据（过期才会真正换新）
-                runCatching { sendText(Msg.MEDIA_TICKET_REQUEST, buildJsonObject {}) }
+                runCatching { sendTextSync(Msg.MEDIA_TICKET_REQUEST, buildJsonObject {}) }
             }
         }
     }
 
+    private fun cancelAuxLoops() {
+        heartbeatJob?.cancel(); heartbeatJob = null
+        clockJob?.cancel(); clockJob = null
+    }
+
     private suspend fun measureClock() {
         val t1 = clockSync.beginPing()
+        val stream = out ?: return
         runCatching {
-            FrameCodec.write(
-                out ?: return,
-                WireProtocol.TYPE_PING,
-                buildJsonObject { put("t1", JsonPrimitive(t1)) }.toString().toByteArray(),
-            )
+            synchronized(outLock) {
+                FrameCodec.write(
+                    stream,
+                    WireProtocol.TYPE_PING,
+                    buildJsonObject { put("t1", JsonPrimitive(t1)) }.toString().toByteArray(),
+                )
+            }
         }
     }
 
     private suspend fun readLoop() {
         // 必须复用 join 阶段建立的同一个缓冲流（见 input 字段注释）。
-        val input = input ?: return
+        val buffered = input ?: return
         try {
             while (scope.isActive) {
-                val frame = FrameCodec.read(input) ?: break
+                val frame = FrameCodec.read(buffered) ?: break
                 when (frame.type) {
                     WireProtocol.TYPE_TEXT -> handleText(frame.payloadAsString())
                     WireProtocol.TYPE_PONG -> handlePong(frame.payloadAsString())
@@ -281,24 +322,26 @@ class RoomClient(
                 )
             }
             Msg.MEMBER_JOINED, Msg.MEMBER_LEFT -> { /* room_state 会带来完整信息 */ }
-            Msg.KICKED -> {
+            Msg.KICKED, Msg.ROOM_CLOSED -> {
+                cancelAuxLoops()
                 _connection.value = ConnectionState.CLOSED
-                runCatching { socket?.close() }
-            }
-            Msg.ROOM_CLOSED -> {
-                _connection.value = ConnectionState.CLOSED
-                runCatching { socket?.close() }
+                _room.value = null
+                _ticket.value = null
+                closeCurrentSocket()
             }
             Msg.ERROR -> L.d(TAG, "服务端错误: ${payload.str("code")} ${payload.str("message")}")
         }
     }
 
     private fun onDisconnected() {
+        cancelAuxLoops()
+        closeCurrentSocket()
         if (closing.get()) return
         if (_connection.value == ConnectionState.CLOSED) return
         _connection.value = ConnectionState.RECONNECTING
         // 重连：指数退避
-        scope.launch {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
             var attempt = 0
             while (scope.isActive && !closing.get()) {
                 val backoff = minOf(8_000L, 500L shl minOf(attempt, 4))
@@ -314,8 +357,13 @@ class RoomClient(
                     L.i(TAG, "重连成功（尝试 $attempt 次）")
                     return@launch
                 }
-                if (outcome is JoinOutcome.RoomClosed || outcome is JoinOutcome.Rejected) {
+                if (outcome is JoinOutcome.RoomClosed ||
+                    outcome is JoinOutcome.Rejected ||
+                    outcome is JoinOutcome.WrongPassword
+                ) {
                     _connection.value = ConnectionState.CLOSED
+                    _room.value = null
+                    _ticket.value = null
                     return@launch
                 }
             }
@@ -324,22 +372,30 @@ class RoomClient(
 
     // ---------------- 发送 ----------------
 
-    private fun sendText(type: String, payload: JsonObject) {
+    private fun sendTextSync(type: String, payload: JsonObject) {
         val stream = out ?: return
+        val text = textFrame(type, payload).toString()
         runCatching {
-            FrameCodec.writeText(stream, textFrame(type, payload).toString())
+            synchronized(outLock) {
+                FrameCodec.writeText(stream, text)
+            }
         }.onFailure { L.d(TAG, "发送失败: ${it.message}") }
+    }
+
+    /** UI 线程可安全调用：所有对外控制消息在串行 IO 调度器上写出，避免 NetworkOnMainThreadException 与乱序。 */
+    private fun sendTextAsync(type: String, payload: JsonObject) {
+        scope.launch(sendDispatcher) { sendTextSync(type, payload) }
     }
 
     fun sendChat(text: String): Boolean {
         val clean = ChatMessage.sanitizeText(text) ?: return false
-        sendText(Msg.CHAT_SEND, buildJsonObject { put("text", JsonPrimitive(clean)) })
+        sendTextAsync(Msg.CHAT_SEND, buildJsonObject { put("text", JsonPrimitive(clean)) })
         return true
     }
 
-    fun requestShare() = sendText(Msg.SHARE_REQUEST, buildJsonObject {})
+    fun requestShare() = sendTextAsync(Msg.SHARE_REQUEST, buildJsonObject {})
 
-    fun respondShare(applicantId: UserId, accept: Boolean) = sendText(
+    fun respondShare(applicantId: UserId, accept: Boolean) = sendTextAsync(
         Msg.SHARE_RESPONSE,
         buildJsonObject {
             put("userId", JsonPrimitive(applicantId.value))
@@ -351,7 +407,7 @@ class RoomClient(
         width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
         sharerAddress: String = "",
-    ) = sendText(Msg.SHARE_START, buildJsonObject {
+    ) = sendTextAsync(Msg.SHARE_START, buildJsonObject {
         put("width", JsonPrimitive(width))
         put("height", JsonPrimitive(height))
         put("fps", JsonPrimitive(fps))
@@ -364,20 +420,26 @@ class RoomClient(
         put("sharerAddress", JsonPrimitive(sharerAddress))
     })
 
-    fun stopSharing() = sendText(Msg.SHARE_STOP, buildJsonObject {})
+    fun stopSharing() = sendTextAsync(Msg.SHARE_STOP, buildJsonObject {})
 
-    fun updateProfile(nickname: String, avatar: String) = sendText(Msg.PROFILE_UPDATE, buildJsonObject {
-        put("nickname", JsonPrimitive(nickname))
-        put("avatar", JsonPrimitive(avatar))
-    })
+    fun updateProfile(nickname: String, avatar: String) {
+        val clean = UserProfile.sanitizeNickname(nickname) ?: return
+        val safeAvatar = avatar.trim().ifBlank { profile.avatar }
+        // 同步更新本地 profile，确保后续断线重连不会回退到旧昵称/头像。
+        profile = profile.copy(nickname = clean, avatar = safeAvatar)
+        sendTextAsync(Msg.PROFILE_UPDATE, buildJsonObject {
+            put("nickname", JsonPrimitive(clean))
+            put("avatar", JsonPrimitive(safeAvatar))
+        })
+    }
 
-    fun kick(userId: UserId) = sendText(Msg.KICK_MEMBER, buildJsonObject {
+    fun kick(userId: UserId) = sendTextAsync(Msg.KICK_MEMBER, buildJsonObject {
         put("userId", JsonPrimitive(userId.value))
     })
 
-    fun closeRoom() = sendText(Msg.CLOSE_ROOM, buildJsonObject {})
+    fun closeRoom() = sendTextAsync(Msg.CLOSE_ROOM, buildJsonObject {})
 
-    fun requestTicket() = sendText(Msg.MEDIA_TICKET_REQUEST, buildJsonObject {})
+    fun requestTicket() = sendTextAsync(Msg.MEDIA_TICKET_REQUEST, buildJsonObject {})
 
     /**
      * 当前票据文本（观看者用它向共享者的 MediaHub 订阅）。
@@ -387,10 +449,39 @@ class RoomClient(
 
     suspend fun leave() {
         closing.set(true)
-        runCatching { FrameCodec.write(out ?: return, WireProtocol.TYPE_BYE, ByteArray(0)) }
-        runCatching { socket?.close() }
+        withContext(Dispatchers.IO) {
+            out?.let { stream ->
+                runCatching {
+                    synchronized(outLock) {
+                        FrameCodec.write(stream, WireProtocol.TYPE_BYE, ByteArray(0))
+                    }
+                }
+            }
+            closeCurrentSocket()
+        }
+        reconnectJob?.cancel(); reconnectJob = null
+        readerJob?.cancel(); readerJob = null
+        cancelAuxLoops()
+        _connection.value = ConnectionState.DISCONNECTED
+        _room.value = null
+        _ticket.value = null
+        chatStore.clear()
+        scope.cancel()
+    }
+
+    /** 非挂起强制关闭（用于门户超时回收或强制销毁，立即关闭 socket 解除读线程阻塞）。 */
+    fun closeNow() {
+        closing.set(true)
+        reconnectJob?.cancel(); reconnectJob = null
+        readerJob?.cancel(); readerJob = null
+        cancelAuxLoops()
+        val old = socket
+        socket = null
+        out = null
         input = null
-        readerJob?.cancel(); heartbeatJob?.cancel(); clockJob?.cancel()
+        if (old != null) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { old.close() } }
+        }
         _connection.value = ConnectionState.DISCONNECTED
         _room.value = null
         _ticket.value = null

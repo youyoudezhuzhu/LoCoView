@@ -48,6 +48,9 @@ class ScreenShareService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 L.i(TAG, "收到停止指令")
+                val cb = onStopRequested
+                onStopRequested = null
+                runCatching { cb?.invoke() }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -108,6 +111,7 @@ class ScreenShareService : Service() {
 
     override fun onDestroy() {
         foreground.value = false
+        onStopRequested = null
         L.i(TAG, "前台服务销毁")
         super.onDestroy()
     }
@@ -124,6 +128,10 @@ class ScreenShareService : Service() {
         /** 前台服务是否已真正 startForeground（MediaProjection 的前置条件）。 */
         val foreground = kotlinx.coroutines.flow.MutableStateFlow(false)
 
+        /** 通知栏「停止共享」按钮回调，由 RoomController 绑定以真正停止采集与推流。 */
+        @Volatile
+        var onStopRequested: (() -> Unit)? = null
+
         fun start(context: Context, quality: String = "1080P60") {
             val intent = Intent(context, ScreenShareService::class.java)
                 .putExtra(EXTRA_QUALITY, quality)
@@ -131,8 +139,9 @@ class ScreenShareService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, ScreenShareService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            onStopRequested = null
+            // 用 stopService 而非 startService：后台调用 startService 在 Android 8+ 会抛 IllegalStateException。
+            runCatching { context.stopService(Intent(context, ScreenShareService::class.java)) }
         }
     }
 }

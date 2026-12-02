@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -166,7 +167,9 @@ class RoomController(
             c.connection.collect { st ->
                 _reconnecting.value = st == com.jzh.locoview.room.client.RoomClient.ConnectionState.RECONNECTING
                 if (st == com.jzh.locoview.room.client.RoomClient.ConnectionState.CLOSED) {
+                    stopSharing()
                     _error.value = "与房主的连接已断开"
+                    _room.value = null
                 }
             }
         }
@@ -208,7 +211,7 @@ class RoomController(
         config: SourceConfig,
         start: (ScreenSharePipeline, SourceConfig) -> SourceInfo,
     ) {
-        val ctx = container.let { com.jzh.locoview.LoCoViewApp.instance }
+        val ctx = container.appContext
         // 诊断计数器按「本次共享」计，避免上一次观看留下的计数混进共享端报告。
         container.diagnostics.reset()
         val pipeline = ScreenSharePipeline(
@@ -240,6 +243,7 @@ class RoomController(
             if (pipeline.isTestPattern) {
                 _shareWarning.value = "当前共享的是测试图样（诊断用），不是屏幕内容。"
             } else {
+                ScreenShareService.onStopRequested = { stopSharing() }
                 observeBlackScreen(pipeline)
             }
 
@@ -286,10 +290,13 @@ class RoomController(
         } catch (t: Throwable) {
             L.w(TAG, "启动共享失败: ${t.message}", t)
             _shareError.value = t.message ?: "无法开始共享"
+            ScreenShareService.onStopRequested = null
             runCatching { pipeline.stop() }
             runCatching { mediaHub?.stop() }
             mediaHub = null
             sharePipeline = null
+            _shareInfo.value = null
+            ScreenShareService.stop(ctx)
         }
     }
 
@@ -461,6 +468,7 @@ class RoomController(
     }
 
     fun stopSharing() {
+        ScreenShareService.onStopRequested = null
         qualityJob?.cancel()
         qualityJob = null
         statsJob?.cancel()
@@ -479,7 +487,7 @@ class RoomController(
         session?.let { s ->
             if (s.isHost) s.server?.hostSelfStopSharing() else s.client?.stopSharing()
         }
-        ScreenShareService.stop(com.jzh.locoview.LoCoViewApp.instance)
+        ScreenShareService.stop(container.appContext)
     }
 
     fun requestKeyFrame() {
@@ -525,24 +533,34 @@ class RoomController(
     }
 
     fun closeRoom() {
+        val s = session
+        if (s != null && !s.isHost) {
+            leave()
+            return
+        }
         stopSharing()
-        session?.server?.close("房主关闭了房间")
-        session?.client?.closeRoom()
-        container.endSession()
-        session = null
-        _room.value = null
-        _createdRoom.value = null
-    }
-
-    fun leave() {
-        stopSharing()
-        session?.client?.let { c -> scope.launch { c.leave() } }
-        runCatching { session?.server?.close("所有人已离开") }
+        s?.server?.close("房主关闭了房间")
         container.endSession()
         session = null
         _room.value = null
         _chat.value = emptyList()
         _createdRoom.value = null
+        scope.cancel()
+        mediaScope.cancel()
+    }
+
+    fun leave() {
+        stopSharing()
+        val s = session
+        session = null
+        runCatching { s?.server?.close("所有人已离开") }
+        // container.endSession() 会调用 RoomSession.close()，在独立 IO 协程里安全执行 client.leave() 和 advertiser.stop()。
+        container.endSession()
+        _room.value = null
+        _chat.value = emptyList()
+        _createdRoom.value = null
+        scope.cancel()
+        mediaScope.cancel()
     }
 
     fun clearError() {
