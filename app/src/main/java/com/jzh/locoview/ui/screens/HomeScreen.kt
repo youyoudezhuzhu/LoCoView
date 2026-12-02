@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -206,8 +207,18 @@ private fun HomeHeader(
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        BrandWordmark(modifier = Modifier.weight(1f))
+    // 第一行只放品牌与设置，第二行把身份居中——昵称不再挤在右上角被截断。
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BrandWordmark(modifier = Modifier.weight(1f))
+            CircleIconButton(
+                icon = Icons.Rounded.Settings,
+                contentDescription = "设置",
+                onClick = onOpenSettings,
+                background = Color.Transparent,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier
                 .clip(CircleShape)
@@ -218,32 +229,25 @@ private fun HomeHeader(
                     CircleShape,
                 )
                 .clickable(onClick = onOpenProfile)
-                .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                .padding(start = 5.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Avatar(
                 emoji = profile.avatar,
                 seed = profile.id.value,
-                size = 32.dp,
+                size = 36.dp,
                 ring = false,
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(9.dp))
             Text(
                 text = profile.nickname,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(84.dp),
+                modifier = Modifier.widthIn(max = 240.dp),
             )
         }
-        Spacer(Modifier.width(8.dp))
-        CircleIconButton(
-            icon = Icons.Rounded.Settings,
-            contentDescription = "设置",
-            onClick = onOpenSettings,
-            background = Color.Transparent,
-        )
     }
 }
 

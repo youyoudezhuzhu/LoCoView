@@ -7,8 +7,10 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -50,6 +52,7 @@ import com.jzh.locoview.core.model.UserId
 import com.jzh.locoview.core.network.LanAddress
 import com.jzh.locoview.media.capture.ScreenCaptureController
 import com.jzh.locoview.service.ScreenShareService
+import com.jzh.locoview.ui.ChatOverlay
 import com.jzh.locoview.ui.QrPayload
 import com.jzh.locoview.ui.SessionViewModel
 import com.jzh.locoview.ui.UiEvent
@@ -102,9 +105,20 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     val scanStatus by viewModel.scanStatus.collectAsState()
     val webPortal by viewModel.webPortal.collectAsState()
 
-    var routeName by rememberSaveable { mutableStateOf(Route.HOME.name) }
-    val route = runCatching { Route.valueOf(routeName) }.getOrDefault(Route.HOME)
-    fun go(target: Route) { routeName = target.name }
+    // 简单返回栈：进入房间/观看/设置/诊断/扫码都压栈，返回只弹一层。
+    // 以前用单个 route 变量，房间页返回会直接落到桌面；压栈后层级可预期。
+    var routeStack by rememberSaveable { mutableStateOf(ArrayList(listOf(Route.HOME.name))) }
+    val route = runCatching { Route.valueOf(routeStack.lastOrNull() ?: Route.HOME.name) }
+        .getOrDefault(Route.HOME)
+    fun go(target: Route) {
+        if (routeStack.lastOrNull() != target.name) {
+            routeStack = ArrayList(routeStack + target.name)
+        }
+    }
+    fun goBack() {
+        if (routeStack.size > 1) routeStack = ArrayList(routeStack.dropLast(1))
+    }
+    fun goHome() { routeStack = ArrayList(listOf(Route.HOME.name)) }
 
     var showCreate by rememberSaveable { mutableStateOf(false) }
     var showJoin by rememberSaveable { mutableStateOf(false) }
@@ -112,7 +126,6 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     var showInvite by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
     var showDanmakuSettings by rememberSaveable { mutableStateOf(false) }
-    var diagnosticsReturn by rememberSaveable { mutableStateOf(Route.ROOM.name) }
 
     // ---------- 投屏授权链路 ----------
     val shareLauncher = rememberLauncherForActivityResult(
@@ -138,6 +151,47 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val granted = Settings.canDrawOverlays(context)
+        viewModel.setChatOverlay(granted)
+        if (!granted) {
+            scope.launch { snackbar.showSnackbar("未授予悬浮窗权限，聊天悬浮窗保持关闭") }
+        }
+    }
+
+    fun requestChatOverlay(enabled: Boolean) {
+        if (!enabled) {
+            viewModel.setChatOverlay(false)
+            return
+        }
+        if (Settings.canDrawOverlays(context)) {
+            viewModel.setChatOverlay(true)
+            return
+        }
+        runCatching {
+            overlayPermissionLauncher.launch(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+            )
+        }.onFailure {
+            scope.launch { snackbar.showSnackbar("无法打开悬浮窗权限设置") }
+        }
+    }
+
+    // 共享时把浏览器发来的聊天/弹幕浮在屏幕上；停止共享或关闭开关即移除。
+    val chatOverlay = remember { ChatOverlay(context) }
+    val sharingSelf = ui.room?.summary?.sharing?.active == true &&
+        ui.room?.sharerId?.value == viewModel.selfId
+    LaunchedEffect(prefs.chatOverlay, sharingSelf, ui.chat.lastOrNull()?.id) {
+        chatOverlay.update(prefs.chatOverlay && sharingSelf, ui.chat)
+    }
+    DisposableEffect(Unit) {
+        onDispose { chatOverlay.hide() }
+    }
 
     fun beginShare() {
         if (ui.room == null) return
@@ -163,11 +217,11 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                 }
                 UiEvent.LeftRoom -> {
                     showInvite = false
-                    go(Route.HOME)
+                    goHome()
                 }
                 UiEvent.RoomClosed -> {
                     showInvite = false
-                    go(Route.HOME)
+                    goHome()
                     snackbar.showSnackbar("房间已关闭")
                 }
                 is UiEvent.NeedsPassword -> {
@@ -180,7 +234,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     // 房间丢失时回到首页，避免停在空白页。
     LaunchedEffect(ui.room, route) {
         if (ui.room == null && (route == Route.ROOM || route == Route.PLAYER)) {
-            go(Route.HOME)
+            goHome()
         }
     }
 
@@ -213,15 +267,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
     }
 
     BackHandler(enabled = route == Route.SETTINGS || route == Route.DIAGNOSTICS || route == Route.SCANNER) {
-        when (route) {
-            Route.SETTINGS -> go(Route.HOME)
-            Route.DIAGNOSTICS -> {
-                val back = runCatching { Route.valueOf(diagnosticsReturn) }.getOrDefault(Route.HOME)
-                go(if (ui.room != null) back else Route.HOME)
-            }
-            Route.SCANNER -> go(Route.HOME)
-            else -> Unit
-        }
+        goBack()
     }
 
     fun exportDiagnostics(report: String) {
@@ -252,35 +298,6 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("LoCoView 诊断报告", report))
         scope.launch { snackbar.showSnackbar("诊断报告已复制") }
-    }
-
-    /** 分享最近一次接收端录音（设置里的调试开关生成）。 */
-    fun shareLatestRecording() {
-        runCatching {
-            val dir = viewModel.recordingsDir()
-            val latest = dir.listFiles { f -> f.isFile && f.extension.equals("wav", ignoreCase = true) }
-                ?.maxByOrNull { it.lastModified() }
-            if (latest == null || latest.length() <= 44L) {
-                scope.launch {
-                    snackbar.showSnackbar("还没有录音：开启「录制接收音频（调试）」后观看一次即可生成")
-                }
-                return
-            }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", latest)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/wav"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "LoCoView 接收音频录音")
-                clipData = ClipData.newUri(context.contentResolver, "LoCoView 接收音频录音", uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(
-                Intent.createChooser(send, "分享接收音频录音")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            )
-        }.onFailure {
-            scope.launch { snackbar.showSnackbar("分享失败：${it.message ?: "未知错误"}") }
-        }
     }
 
     LoCoViewTheme(themeMode = prefs.themeMode) {
@@ -319,7 +336,6 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             onLeave = viewModel::leaveRoom,
                             onInvite = { showInvite = true },
                             onStartShare = ::beginShare,
-                            onStartTestShare = viewModel::startTestSharing,
                             onStopShare = viewModel::stopSharing,
                             onRequestShare = viewModel::requestShare,
                             onRespondShare = { id, accept -> viewModel.respondShare(id, accept) },
@@ -329,10 +345,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             },
                             onSendChat = viewModel::sendChat,
                             onKick = viewModel::kick,
-                            onOpenDiagnostics = {
-                                diagnosticsReturn = Route.ROOM.name
-                                go(Route.DIAGNOSTICS)
-                            },
+                            onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
                             onCloseRoom = viewModel::closeRoom,
                         )
 
@@ -343,18 +356,15 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             metricsProvider = { viewModel.mediaMetrics() },
                             onStop = {
                                 viewModel.stopWatching()
-                                go(Route.ROOM)
+                                goBack()
                             },
                             onAttachSurface = viewModel::attachSurface,
                             onSetVolume = viewModel::setVolume,
                             onSetMuted = viewModel::setMuted,
                             onSetDisplayMode = viewModel::setDisplayMode,
                             onSendChat = viewModel::sendChat,
-                            onOpenDiagnostics = {
-                                // 不停止观看会话，让诊断页能看到实时的接收端同步与解码指标。
-                                diagnosticsReturn = Route.PLAYER.name
-                                go(Route.DIAGNOSTICS)
-                            },
+                            // 不停止观看会话，让诊断页能看到实时的接收端同步与解码指标。
+                            onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
                         )
 
                         Route.SETTINGS -> SettingsScreen(
@@ -363,19 +373,15 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             addressLabel = viewModel.localAddressLabel(),
                             version = viewModel.appVersion(),
                             webPortal = webPortal,
-                            onBack = { go(Route.HOME) },
+                            onBack = { goBack() },
                             onEditProfile = { showProfile = true },
-                            onOpenDiagnostics = {
-                                diagnosticsReturn = Route.HOME.name
-                                go(Route.DIAGNOSTICS)
-                            },
+                            onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
                             onOpenQuality = { showQuality = true },
                             onOpenDanmaku = { showDanmakuSettings = true },
                             onSetSyncMode = viewModel::setSyncMode,
                             onSetTheme = viewModel::setThemeMode,
                             onSetCaptureAudio = viewModel::setCaptureAudio,
-                            onSetRecordReceivedAudio = viewModel::setRecordReceivedAudio,
-                            onShareRecording = ::shareLatestRecording,
+                            onSetChatOverlay = ::requestChatOverlay,
                             onSetCodec = viewModel::setVideoCodec,
                             onSetDisplayMode = viewModel::setDisplayMode,
                             onSetWebPortal = viewModel::setWebPortalEnabled,
@@ -397,9 +403,7 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                                 metricsProvider = { viewModel.mediaMetrics() },
                                 reportProvider = { viewModel.diagnosticsReport() },
                                 onBack = {
-                                    val back = runCatching { Route.valueOf(diagnosticsReturn) }
-                                        .getOrDefault(Route.HOME)
-                                    go(if (ui.room != null) back else Route.HOME)
+                                    if (routeStack.size > 1) goBack() else goHome()
                                 },
                                 onExport = ::exportDiagnostics,
                                 onCopy = ::copyDiagnostics,
@@ -407,10 +411,10 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                         }
 
                         Route.SCANNER -> QrScannerScreen(
-                            onClose = { go(Route.HOME) },
+                            onClose = { goBack() },
                             onDecoded = { raw ->
                                 viewModel.joinFromQr(raw)
-                                go(Route.HOME)
+                                goBack()
                             },
                         )
                     }

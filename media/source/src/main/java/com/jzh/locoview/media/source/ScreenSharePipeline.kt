@@ -3,6 +3,9 @@ package com.jzh.locoview.media.source
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.MonotonicClock
@@ -43,11 +46,25 @@ class ScreenSharePipeline(
     private val onVideoFrame: (data: ByteArray, captureNanos: Long, keyFrame: Boolean, config: Boolean) -> Unit,
     private val onAudioFrame: (pcm: ByteArray, frameCount: Int, timestampNanos: Long) -> Unit,
     private val onStopped: (reason: String) -> Unit,
+    /** 屏幕旋转/尺寸变化并重建编码器后回调，让房间与浏览器拿到新的宽高。 */
+    private val onInfoChanged: (SourceInfo) -> Unit = {},
 ) {
     private val capture = ScreenCaptureController(context)
     private var encoder: ScreenVideoEncoder? = null
     private var audio: InternalAudioCapture? = null
     private var audioThread: Thread? = null
+
+    // ---- 屏幕旋转：横竖屏切换时必须重配 VirtualDisplay/编码器 ----
+    // 否则原画共享会一直按启动时的方向采集：手机转横屏后画面被缩进竖屏画布，
+    // PC 端看到的就是"中间一小块"。
+    private val displayManager: DisplayManager? by lazy {
+        context.getSystemService(DisplayManager::class.java)
+    }
+    private val rotationHandler = Handler(Looper.getMainLooper())
+    @Volatile private var rotationExecutor: java.util.concurrent.ExecutorService? = null
+    @Volatile private var displayListener: DisplayManager.DisplayListener? = null
+    @Volatile private var lastDisplayWidth = 0
+    @Volatile private var lastDisplayHeight = 0
 
     // ---- 测试图样（诊断）：不经过屏幕采集，画面/声音都由本机合成 ----
     private var pattern: TestPatternRenderer? = null
@@ -126,8 +143,16 @@ class ScreenSharePipeline(
         })
 
         // 2) 编码器
+        // 固定档位（720P/1080P/1440P）默认按横屏写死；竖屏启动时先交换长短边，
+        // 否则会把竖屏画面塞进横屏画布。旋转后由 DisplayListener 再次按方向重配。
+        val (targetW, targetH) = RotationSizing.target(config, metrics.width, metrics.height)
+        val startConfig = if (targetW > 0 && targetH > 0) {
+            config.copy(targetWidth = targetW, targetHeight = targetH)
+        } else {
+            config
+        }
         val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
-        val negotiated = enc.start(config, metrics.width, metrics.height)
+        val negotiated = enc.start(startConfig, metrics.width, metrics.height)
         blackHeuristic?.updateSize(negotiated.width, negotiated.height)
         encoder = enc
         val surface: Surface = enc.surface
@@ -141,6 +166,7 @@ class ScreenSharePipeline(
             height = negotiated.height,
             densityDpi = metrics.densityDpi,
         )
+        registerDisplayListener()
 
         // 4) 音频（可选；失败不阻断视频）；上报硬件实际采样的参数而非写死的配置值
         val audioActual = if (config.captureAudio) tryStartAudio(config) else null
@@ -315,16 +341,68 @@ class ScreenSharePipeline(
         config = config?.copy(videoBitrateBps = bps)
     }
 
+    private fun registerDisplayListener() {
+        if (displayListener != null) return
+        val dm = displayManager ?: return
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+                // 等旋转动画结束再读尺寸，避免拿到旋转过程中的中间值。
+                rotationHandler.removeCallbacks(rotationCheck)
+                rotationHandler.postDelayed(rotationCheck, ROTATION_DEBOUNCE_MS)
+            }
+        }
+        dm.registerDisplayListener(listener, rotationHandler)
+        displayListener = listener
+        val m = capture.screenMetrics()
+        lastDisplayWidth = m.width
+        lastDisplayHeight = m.height
+        rotationExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "locoview-rotation")
+        }
+    }
+
+    private fun unregisterDisplayListener() {
+        rotationHandler.removeCallbacksAndMessages(null)
+        displayListener?.let { listener ->
+            runCatching { displayManager?.unregisterDisplayListener(listener) }
+        }
+        displayListener = null
+        rotationExecutor?.shutdownNow()
+        rotationExecutor = null
+    }
+
+    /** 旋转稳定后检查尺寸；只有真的变了才重建，避免无谓打断编码。 */
+    private val rotationCheck = Runnable {
+        val executor = rotationExecutor ?: return@Runnable
+        executor.execute {
+            if (!started || patternMode) return@execute
+            val m = capture.screenMetrics()
+            if (m.width == lastDisplayWidth && m.height == lastDisplayHeight) return@execute
+            val base = config ?: return@execute
+            val (targetW, targetH) = RotationSizing.target(base, m.width, m.height)
+            val info = changeQuality(targetW, targetH, base.targetFps, base.videoBitrateBps)
+            if (info != null) {
+                L.i(TAG, "屏幕旋转，采集已重配为 ${info.width}x${info.height}")
+                onInfoChanged(info)
+            }
+        }
+    }
+
     /**
      * 动态切换分辨率/帧率/码率。
      *
      * 与 [reconfigure] 的区别：**不重新申请授权**。MediaProjection 与音频采集
-     * 都保留，只重建编码器和 VirtualDisplay（一个 projection 同一时刻只能有一个显示，
-     * 所以必须先释放旧的）。
+     * 都保留，只重建编码器；VirtualDisplay 原地 `resize` 并换绑新 Surface。
+     * 不释放显示：Android 14 上释放唯一的 VirtualDisplay 会让整个
+     * MediaProjection 被系统撤销，之后无法再次采集。
      *
      * @return 实际生效的参数；失败时已尽量回退到原参数并返回 null。
      *         如果连回退都失败，会停止管线并回调 [onStopped]。
      */
+    @Synchronized
     fun changeQuality(width: Int, height: Int, fps: Int, bitrateBps: Int): SourceInfo? {
         if (!started) return null
         if (patternMode) {
@@ -341,7 +419,8 @@ class ScreenSharePipeline(
             videoBitrateBps = bitrateBps,
         )
 
-        runCatching { capture.releaseDisplay() }
+        // 不释放 VirtualDisplay：Android 14 上释放唯一显示会让 MediaProjection
+        // 失效，之后既不能重建也不能继续采集。改为原地 resize + 换 Surface。
         val old = encoder
         encoder = null
         runCatching { old?.stop() }
@@ -371,6 +450,8 @@ class ScreenSharePipeline(
             L.w(TAG, "切换画质失败: ${t.message}", t)
         }
         result.getOrNull()?.let { (_, n) ->
+            lastDisplayWidth = metrics.width
+            lastDisplayHeight = metrics.height
             L.i(TAG, "画质已切换 ${n.width}x${n.height}@${n.fps} ${n.bitrate / 1000}kbps")
             return SourceInfo(
                 width = n.width,
@@ -420,6 +501,7 @@ class ScreenSharePipeline(
     }
 
     fun stop() {
+        unregisterDisplayListener()
         if (!started) {
             releaseAll()
             return
@@ -448,6 +530,7 @@ class ScreenSharePipeline(
     }
 
     private fun releaseAll() {
+        unregisterDisplayListener()
         blackHeuristic = null
         audioEnabled = false
         actualAudioSampleRate = 0
@@ -491,5 +574,8 @@ class ScreenSharePipeline(
         val audioRoute: String,
     )
 
-    private companion object { const val TAG = "ScreenSharePipeline" }
+    private companion object {
+        const val TAG = "ScreenSharePipeline"
+        const val ROTATION_DEBOUNCE_MS = 650L
+    }
 }

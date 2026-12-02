@@ -50,8 +50,8 @@ data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val captureAudio: Boolean = true,
     val videoCodec: String = "AUTO",
-    /** 调试：观看时把收到的 PCM 原样录成 WAV。 */
-    val recordReceivedAudio: Boolean = false,
+    /** 共享时用悬浮窗显示浏览器端聊天/弹幕。 */
+    val chatOverlay: Boolean = false,
 ) {
     val qualityPreset: VideoEncoderConfig.Quality
         get() = runCatching { VideoEncoderConfig.Quality.valueOf(quality) }
@@ -173,9 +173,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             userStore.captureAudio.collect { _prefs.value = _prefs.value.copy(captureAudio = it) }
         }
         viewModelScope.launch {
-            userStore.recordReceivedAudio.collect {
-                _prefs.value = _prefs.value.copy(recordReceivedAudio = it)
-            }
+            userStore.chatOverlay.collect { _prefs.value = _prefs.value.copy(chatOverlay = it) }
         }
         viewModelScope.launch {
             userStore.videoCodec.collect { _prefs.value = _prefs.value.copy(videoCodec = it) }
@@ -403,19 +401,6 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * 用测试图样开始共享（诊断）：不申请投屏授权、不采集屏幕，
-     * 画面/声音由本机合成，其余链路与真实共享一致。
-     */
-    fun startTestSharing() {
-        val c = controller ?: return
-        runCatching {
-            c.startTestSharing(_prefs.value.toSourceConfig())
-        }.onFailure {
-            _events.tryEmit(UiEvent.Message(it.message ?: "无法开始测试图样共享"))
-        }
-    }
-
     /** 开关应用级浏览器门户（涉及 socket 绑定与 mDNS 700ms 探测，必须在 IO 线程执行）。 */
     fun setWebPortalEnabled(enabled: Boolean) {
         val id = selfId.orEmpty()
@@ -452,8 +437,6 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             // MediaSession 内部已通过 subscriber（UDP 直达共享者）在 IO 线程请求关键帧；
             // 这里仅保留房主本地共享回退，避免空调用。
             onNeedKeyFrame = { c.requestKeyFrame() },
-            recordingsDir = container.recordingsDir,
-            recordReceivedAudio = _prefs.value.recordReceivedAudio,
         )
         session.onError = { msg -> _events.tryEmit(UiEvent.Message(msg)) }
         mediaSession = session
@@ -544,13 +527,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { userStore.setCaptureAudio(enabled) }
     }
 
-    /** 调试开关：观看时录制接收音频；正在观看时立即生效。 */
-    fun setRecordReceivedAudio(enabled: Boolean) {
-        viewModelScope.launch { userStore.setRecordReceivedAudio(enabled) }
-        mediaSession?.setRecordingEnabled(enabled)
+    fun setChatOverlay(enabled: Boolean) {
+        viewModelScope.launch { userStore.setChatOverlay(enabled) }
     }
-
-    fun recordingsDir(): java.io.File = container.recordingsDir
 
     fun setVideoCodec(codec: VideoCodecPreference) {
         viewModelScope.launch { userStore.setVideoCodec(codec.name) }

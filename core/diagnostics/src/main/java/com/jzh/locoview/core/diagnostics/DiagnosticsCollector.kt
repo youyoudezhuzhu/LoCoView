@@ -181,7 +181,6 @@ class DiagnosticsCollector(
         const val DRIFT_PPM = "sync.driftPpm"
         const val E2E_LATENCY_MS = "sync.e2eLatencyMs"
         /** 接收端 PCM 录音已写入的字节数（调试开关开启时才有）。 */
-        const val WAV_BYTES = "wav.bytes"
 
         // 计数器
         const val DROPPED_FRAMES = "count.droppedFrames"
@@ -195,6 +194,5 @@ class DiagnosticsCollector(
         const val KEYFRAME_REQUESTS = "count.keyframeRequests"
         const val RECONNECTS = "count.reconnects"
         /** 接收端录音因停止/超时/队列溢出丢弃的字节数。 */
-        const val WAV_DROPPED = "count.wavDroppedBytes"
     }
 }

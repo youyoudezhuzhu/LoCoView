@@ -54,17 +54,21 @@ class ScreenCaptureController(private val context: Context) {
     data class ScreenMetrics(val width: Int, val height: Int, val densityDpi: Int)
 
     fun screenMetrics(): ScreenMetrics {
-        val wm = context.getSystemService(WindowManager::class.java)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            val dpi = context.resources.displayMetrics.densityDpi
-            ScreenMetrics(bounds.width(), bounds.height(), dpi)
-        } else {
-            val dm = DisplayMetrics()
+        val dm = DisplayMetrics()
+        val display = context.getSystemService(DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        if (display != null) {
+            // getRealMetrics 会按当前旋转返回宽高（横屏时宽高互换）。
+            // 不能用 application context 的 currentWindowMetrics：它在部分
+            // 系统/模拟器上始终返回自然方向，导致旋转后检测不到尺寸变化。
             @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(dm)
-            ScreenMetrics(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+            display.getRealMetrics(dm)
+            return ScreenMetrics(dm.widthPixels, dm.heightPixels, dm.densityDpi)
         }
+        val wm = context.getSystemService(WindowManager::class.java)
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(dm)
+        return ScreenMetrics(dm.widthPixels, dm.heightPixels, dm.densityDpi)
     }
 
     /**
@@ -129,7 +133,17 @@ class ScreenCaptureController(private val context: Context) {
         displayName: String = "locoview-capture",
     ): VirtualDisplay {
         val p = projection ?: throw UserFacingException("屏幕共享尚未授权")
-        releaseDisplayOnly()
+        val existing = virtualDisplay
+        if (existing != null) {
+            // Android 14 起，释放唯一的 VirtualDisplay 会让整个 MediaProjection
+            // 失效（系统随即撤销授权），再次 createVirtualDisplay 会抛
+            // SecurityException。旋转/切画质必须原地改尺寸并换 Surface。
+            existing.resize(width, height, densityDpi)
+            existing.surface = surface
+            currentSurface = surface
+            L.i(TAG, "VirtualDisplay 已重配 ${width}x$height@${densityDpi}dpi")
+            return existing
+        }
         val vd = p.createVirtualDisplay(
             displayName,
             width,
@@ -141,6 +155,7 @@ class ScreenCaptureController(private val context: Context) {
             handler,
         ) ?: throw UserFacingException("无法创建屏幕镜像，请重试")
         virtualDisplay = vd
+        currentSurface = surface
         L.i(TAG, "VirtualDisplay 已创建 ${width}x$height@${densityDpi}dpi")
         return vd
     }

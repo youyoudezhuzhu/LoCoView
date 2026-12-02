@@ -22,12 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FiberSmartRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Subtitles
@@ -70,8 +70,7 @@ fun SettingsScreen(
     onSetSyncMode: (SyncMode) -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onSetCaptureAudio: (Boolean) -> Unit,
-    onSetRecordReceivedAudio: (Boolean) -> Unit,
-    onShareRecording: () -> Unit,
+    onSetChatOverlay: (Boolean) -> Unit,
     onSetCodec: (VideoCodecPreference) -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetWebPortal: (Boolean) -> Unit,
@@ -187,25 +186,6 @@ fun SettingsScreen(
                             )
                         },
                     )
-                    LcDivider(Modifier.padding(horizontal = 18.dp))
-                    SettingRow(
-                        title = "录制接收音频（调试）",
-                        subtitle = "把收到的 PCM 原样写成 WAV，用于离线对比音质 · 约 11.5MB/分钟，最长 5 分钟",
-                        icon = Icons.Rounded.GraphicEq,
-                        trailing = {
-                            Switch(
-                                checked = prefs.recordReceivedAudio,
-                                onCheckedChange = onSetRecordReceivedAudio,
-                            )
-                        },
-                    )
-                    LcDivider(Modifier.padding(horizontal = 18.dp))
-                    SettingRow(
-                        title = "分享最近的接收录音",
-                        subtitle = "WAV 保存在应用专属目录，卸载即清除",
-                        icon = Icons.Rounded.IosShare,
-                        onClick = onShareRecording,
-                    )
                 }
             }
 
@@ -227,6 +207,18 @@ fun SettingsScreen(
                         subtitle = "${prefs.danmaku.fontSizeSp} sp · ${prefs.danmaku.opacityPercent}% 不透明度",
                         icon = Icons.Rounded.Subtitles,
                         onClick = onOpenDanmaku,
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "共享时显示聊天悬浮窗",
+                        subtitle = "需要「显示在其他应用上层」权限；浏览器发来的弹幕会浮在屏幕上",
+                        icon = Icons.Rounded.ChatBubbleOutline,
+                        trailing = {
+                            Switch(
+                                checked = prefs.chatOverlay,
+                                onCheckedChange = onSetChatOverlay,
+                            )
+                        },
                     )
                 }
             }

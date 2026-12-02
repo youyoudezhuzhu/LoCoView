@@ -85,14 +85,18 @@ data class SharingState(
 ) {
     /** 用于 UI 展示的档位标签（根据实际参数推断，而不是配置值）。 */
     val qualityLabel: String
-        get() = when {
-            !active -> "未共享"
-            captureHeight >= 1440 -> "极清 ${captureHeight}P"
-            captureHeight >= 1080 && captureFps >= 50 -> "超清 1080P60"
-            captureHeight >= 1080 -> "高清 1080P"
-            captureHeight >= 720 -> "流畅 720P"
-            captureHeight > 0 -> "${captureHeight}P"
-            else -> "准备中"
+        get() {
+            // 竖屏共享时 height 是长边（例如 1080×1920），档位应按短边判断。
+            val shortSide = minOf(captureWidth, captureHeight)
+            return when {
+                !active -> "未共享"
+                shortSide >= 1440 -> "极清 ${shortSide}P"
+                shortSide >= 1080 && captureFps >= 50 -> "超清 1080P60"
+                shortSide >= 1080 -> "高清 1080P"
+                shortSide >= 720 -> "流畅 720P"
+                shortSide > 0 -> "${shortSide}P"
+                else -> "准备中"
+            }
         }
 }
 

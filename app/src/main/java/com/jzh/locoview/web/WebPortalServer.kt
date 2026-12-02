@@ -505,6 +505,7 @@ class WebPortalServer(
   @keyframes breath{0%,100%{opacity:1}50%{opacity:.3}}
   .section-head{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 12px}
   .section-head h2{font-size:15px;margin:0;font-weight:600}
+  .section-head .auto{font-size:10.5px;color:var(--faint);font-weight:400;margin-left:7px}
   .section-head button{font-size:12px;color:var(--accent2)}
   .rooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
   .room{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius);
@@ -516,12 +517,13 @@ class WebPortalServer(
   .room .t{flex:1;min-width:0}
   .room .t b{display:block;font-size:14.5px;font-weight:600;white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis}
-  .room .t span{font-size:11.5px;color:var(--faint)}
+  .room .t span{display:block;font-size:11.5px;color:var(--faint);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
   .room .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
   .tag{padding:3px 8px;border-radius:999px;background:var(--high);border:1px solid var(--hairline)}
   .tag.live{color:#FFB4B6;background:rgba(229,72,77,.12);border-color:rgba(229,72,77,.25)}
   .tag.quality{color:var(--mint);background:rgba(127,214,176,.1);border-color:rgba(127,214,176,.2)}
-  .room .go{margin-top:2px;padding:10px;border-radius:12px;background:var(--accent);
+  .room .go{margin-top:auto;padding:10px;border-radius:12px;background:var(--accent);
     color:#26190A;font-weight:650;font-size:13px;text-align:center}
   .room .go.off{background:var(--high);color:var(--faint)}
   .empty{padding:36px 18px;text-align:center;color:var(--faint);font-size:13px;
@@ -535,18 +537,27 @@ class WebPortalServer(
   .manual button{padding:0 16px;border-radius:12px;background:var(--accent);color:#26190A;
     font-weight:650;font-size:13px}
   .note{margin-top:16px;font-size:11.5px;color:var(--faint);line-height:1.6}
-  /* room */
-  #view-room{display:none;position:fixed;inset:0;background:#000;z-index:30}
-  #stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
-  #stage video{width:100%;height:100%;object-fit:contain;background:#000}
+  /* room：播放器在上、聊天在下（B 站式布局） */
+  #view-room{display:none;position:fixed;inset:0;background:var(--bg);z-index:30;overflow-y:auto}
+  .room-shell{max-width:1080px;min-height:100%;margin:0 auto;
+    padding:calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 14px);
+    display:flex;flex-direction:column;gap:12px}
+  .player-card{position:relative;width:100%;aspect-ratio:16/9;flex:none;background:#000;
+    border:1px solid var(--hairline);border-radius:16px;overflow:hidden}
+  .player-card:fullscreen{aspect-ratio:auto;width:100vw;height:100vh;border:0;border-radius:0}
+  #stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  #stage video{width:100%;height:100%;object-fit:contain;background:#000;
+    transform-origin:center center;transition:transform .12s ease-out}
+  #stage video.fit-cover{object-fit:cover}
+  #stage video.fit-fill{object-fit:fill}
   #roomtop{position:absolute;top:0;left:0;right:0;z-index:12;display:flex;align-items:center;
     gap:10px;padding:calc(env(safe-area-inset-top) + 12px) 14px 12px;
     background:linear-gradient(180deg,rgba(0,0,0,.78),transparent);transition:.2s}
   #roomtop .back{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.08);
-    display:grid;place-items:center;font-size:18px;color:#fff}
+    display:grid;place-items:center;font-size:18px;color:#fff;flex:none}
   #roomtop .rt{flex:1;min-width:0}
   #roomtop .rt b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;
-    text-overflow:ellipsis}
+    text-overflow:ellipsis;color:#fff}
   #roomtop .rt span{font-size:11px;color:#B9C0CA}
   #roomtop .tools{display:flex;gap:6px}
   #roomtop .tools button{width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.08);
@@ -554,24 +565,50 @@ class WebPortalServer(
   #danmaku{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:8}
   .dm{position:absolute;left:100%;white-space:nowrap;color:#fff;font-weight:500;
     text-shadow:0 1px 3px rgba(0,0,0,.9);will-change:transform;animation:dm linear forwards}
-  @keyframes dm{to{transform:translateX(calc(-100vw - 100%))}}
-  #chatpanel{position:absolute;left:0;right:0;bottom:0;z-index:11;padding:10px 14px
-    calc(env(safe-area-inset-bottom) + 10px);background:linear-gradient(0deg,rgba(0,0,0,.8),transparent)}
-  #chatlist{max-height:34vh;overflow:auto;display:flex;flex-direction:column;gap:5px;
-    padding:4px 0 8px;scrollbar-width:none}
-  #chatlist::-webkit-scrollbar{display:none}
+  @keyframes dm{to{transform:translateX(calc(-100% - 100vw))}}
+  .room-info{background:var(--surface);border:1px solid var(--hairline);border-radius:16px;
+    padding:13px 16px;display:flex;flex-direction:column;gap:11px;flex:none}
+  .room-info .line{display:flex;align-items:center;gap:10px;min-width:0}
+  .room-info .grow{flex:1;min-width:0}
+  .room-info b{display:block;font-size:16px;color:var(--text);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .room-info .sub{font-size:12px;color:var(--muted)}
+  .player-bar{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .pbtn{padding:7px 12px;border-radius:999px;background:var(--high);
+    border:1px solid var(--hairline);font-size:12px;color:var(--muted);white-space:nowrap}
+  .pbtn.on{background:rgba(224,163,77,.16);border-color:rgba(224,163,77,.45);color:var(--accent2)}
+  .zoom-wrap{display:flex;align-items:center;gap:6px;margin-left:2px}
+  #zoomRange{width:104px;accent-color:var(--accent)}
+  .zoom-val{font-size:11px;color:var(--faint);min-width:36px;text-align:right}
+  .chat-panel{background:var(--surface);border:1px solid var(--hairline);border-radius:16px;
+    display:flex;flex-direction:column;flex:1;min-height:260px;overflow:hidden}
+  .chat-head{display:flex;align-items:center;gap:8px;padding:11px 14px;
+    border-bottom:1px solid var(--hairline);font-size:12px;color:var(--muted)}
+  .chat-head b{font-size:13.5px;color:var(--text)}
+  #chatlist{flex:1;min-height:170px;max-height:46vh;overflow:auto;display:flex;
+    flex-direction:column;gap:6px;padding:12px 14px;scrollbar-width:thin}
+  #chatlist::-webkit-scrollbar{width:6px}
+  #chatlist::-webkit-scrollbar-thumb{background:var(--hairline);border-radius:3px}
   .msg{font-size:12.5px;line-height:1.5;word-break:break-word;
-    background:rgba(20,23,28,.72);backdrop-filter:blur(6px);border-radius:12px;padding:6px 10px;
+    background:rgba(20,23,28,.72);border-radius:12px;padding:7px 11px;
     align-self:flex-start;max-width:88%}
   .msg .who{color:var(--accent2);font-size:11px;margin-right:6px}
-  #composer{display:flex;gap:8px}
-  #composer input{flex:1;background:rgba(23,26,32,.9);border:1px solid rgba(255,255,255,.1);
-    border-radius:999px;color:#fff;padding:11px 16px;font-size:13px;outline:none}
-  #composer button{width:44px;height:44px;border-radius:50%;background:var(--accent);
-    color:#26190A;font-size:17px;font-weight:700}
+  #composer{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--hairline)}
+  #composer input{flex:1;min-width:0;background:var(--high);border:1px solid var(--hairline);
+    border-radius:999px;color:var(--text);padding:10px 15px;font-size:13px;outline:none}
+  #composer button{padding:0 18px;border-radius:999px;background:var(--accent);
+    color:#26190A;font-size:13px;font-weight:650}
   #roomoverlay{position:absolute;inset:0;z-index:15;display:none;place-items:center;
     background:rgba(8,9,12,.88);text-align:center;padding:30px}
   #roomoverlay.show{display:grid}
+  @media (max-width:700px){
+    .room-shell{padding:calc(env(safe-area-inset-top) + 6px) 10px
+      calc(env(safe-area-inset-bottom) + 10px);gap:10px}
+    .player-card{border-radius:12px}
+    .room-info{padding:12px}
+    #chatlist{max-height:42vh}
+    #zoomRange{width:84px}
+  }
   #roomoverlay .box{max-width:340px}
   #roomoverlay h2{font-size:17px;margin:14px 0 6px;font-weight:550}
   #roomoverlay p{font-size:13px;color:var(--muted);line-height:1.6;margin:0}
@@ -637,7 +674,7 @@ class WebPortalServer(
     <p>选择附近房间加入观看。浏览器只负责观看，不能发起共享；改昵称、发表情、看弹幕都可以。</p>
     <span class="pill"><span class="dot"></span>仅同一局域网 · 无账号 · 无云端</span>
   </section>
-  <div class="section-head"><h2>附近房间</h2><button id="refreshBtn">刷新</button></div>
+  <div class="section-head"><h2>附近房间<span class="auto">每 3 秒自动刷新</span></h2><button id="refreshBtn">刷新</button></div>
   <div class="rooms" id="rooms"></div>
   <div class="manual">
     <h3>手动加入</h3>
@@ -650,27 +687,49 @@ class WebPortalServer(
 </div>
 
 <div id="view-room">
-  <div id="stage"><video id="video" playsinline controls muted></video></div>
-  <div id="danmaku"></div>
-  <div id="roomtop">
-    <button class="back" id="backBtn">‹</button>
-    <div class="rt"><b id="roomName">放映厅</b><span id="roomMeta">正在连接…</span></div>
-    <div class="tools">
-      <button id="fullBtn" title="全屏">⛶</button>
-      <button id="pipBtn" title="画中画">▣</button>
-      <button id="moreBtn" title="设置">⋯</button>
+  <div class="room-shell">
+    <div class="player-card" id="playerCard">
+      <div id="stage"><video id="video" playsinline controls muted></video></div>
+      <div id="danmaku"></div>
+      <div id="roomtop">
+        <button class="back" id="backBtn">‹</button>
+        <div class="rt"><b id="roomNameTop">放映厅</b><span id="roomMetaTop">正在连接…</span></div>
+        <div class="tools">
+          <button id="moreBtn" title="设置">⋯</button>
+        </div>
+      </div>
+      <div id="roomoverlay" class="show">
+        <div class="box"><div class="spinner" id="waitSpin"></div>
+          <h2 id="waitTitle">正在进入放映厅</h2><p id="waitText">等待共享者开始共享…</p></div>
+      </div>
     </div>
-  </div>
-  <div id="chatpanel">
-    <div id="chatlist"></div>
-    <div id="composer">
-      <input id="chatInput" maxlength="200" placeholder="说点什么…" autocomplete="off">
-      <button id="sendBtn">↑</button>
+
+    <div class="room-info">
+      <div class="line">
+        <div class="grow"><b id="roomName">放映厅</b><span class="sub" id="roomMeta">正在连接…</span></div>
+        <span class="tag live" id="liveTag">● 正在共享</span>
+      </div>
+      <div class="player-bar">
+        <button class="pbtn on" id="fitBtn">适应</button>
+        <button class="pbtn" id="fillBtn">填充</button>
+        <button class="pbtn" id="stretchBtn">拉伸</button>
+        <div class="zoom-wrap">
+          <input type="range" id="zoomRange" min="100" max="200" step="5" value="100">
+          <span class="zoom-val" id="zoomVal">100%</span>
+        </div>
+        <button class="pbtn" id="roomFullBtn">全屏</button>
+        <button class="pbtn" id="roomPipBtn">画中画</button>
+      </div>
     </div>
-  </div>
-  <div id="roomoverlay" class="show">
-    <div class="box"><div class="spinner" id="waitSpin"></div>
-      <h2 id="waitTitle">正在进入放映厅</h2><p id="waitText">等待共享者开始共享…</p></div>
+
+    <div class="chat-panel" id="chatpanel">
+      <div class="chat-head"><b>聊天</b><span>手机与浏览器观众同步</span></div>
+      <div id="chatlist"></div>
+      <div id="composer">
+        <input id="chatInput" maxlength="200" placeholder="说点什么…" autocomplete="off">
+        <button id="sendBtn">发送</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -728,6 +787,7 @@ var LS_MODE='lv_dm_mode', LS_OPACITY='lv_dm_opacity', LS_FONT='lv_dm_font';
 var AVATARS=['🐼','🦊','🐱','🐶','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐰','🦉','🦄','🐙','🐳','🍿','🎬','🎧','🎮','☕','🍜','🌙','⭐️'];
 var S={joined:false, sid:'', streamGen:0, inRoomSettings:false, room:null, self:null, video:null, chat:[], mode:'live',
   opacity:80, fontSize:22, myAvatar:'🐼', myName:'浏览器观众', uid:'', lastChat:'',
+  fit:'contain', zoom:100, roomsKey:'',
   started:false, starting:false, pendingJoin:null, pollTimer:null, dmTimers:[]};
 var video=document.getElementById('video');
 var stage=document.getElementById('stage');
@@ -804,10 +864,8 @@ function renderSettings(){
   danmaku.style.fontSize=S.fontSize+'px';
 }
 function applyDanmakuMode(){
+  // 聊天面板始终保留；显示方式只控制画面上的弹幕浮层。
   danmaku.style.display=(S.mode==='danmaku')?'block':'none';
-  chatlist.style.display=(S.mode==='off')?'none':'flex';
-  document.getElementById('chatpanel').style.opacity=(S.mode==='off')?'0':'1';
-  document.getElementById('chatpanel').style.pointerEvents=(S.mode==='off')?'none':'auto';
 }
 function saveIdentity(){
   S.myName=$('nickInput').value.trim()||S.myName;
@@ -823,10 +881,14 @@ function api(path,body){
   });
 }
 
-// ── 房间列表 ─────────────────────────────────────────
-function loadRooms(){
+// ── 房间列表（自动刷新，列表没变就不重绘） ─────────────
+function loadRooms(force){
   api('/api/rooms').then(function(j){
-    var list=(j&&j.rooms)||[]; var box=$('rooms');
+    var list=(j&&j.rooms)||[];
+    var key=JSON.stringify(list);
+    if(!force&&key===S.roomsKey)return;
+    S.roomsKey=key;
+    var box=$('rooms');
     if(!list.length){box.innerHTML='<div class="empty">还没有发现房间。确认房主已开房、设备在同一 Wi-Fi / 热点。</div>';return}
     box.innerHTML='';
     list.forEach(function(r){
@@ -843,6 +905,12 @@ function loadRooms(){
     });
   }).catch(function(){});
 }
+// 首页每 3 秒自动发现新房间；切到后台或进入房间后暂停。
+setInterval(function(){
+  if(S.joined||document.hidden)return;
+  var home=document.getElementById('view-home');
+  if(home&&home.style.display!=='none')loadRooms(false);
+},3000);
 function beginJoin(r){
   if(!r.hostAddress||!r.controlPort){alert('没有拿到这个房间的地址，请手动输入 IP:端口');return}
   if(r.hasPassword){
@@ -893,6 +961,7 @@ function enterRoom(){
   S.started=false; S.lastChat=''; chatlist.innerHTML=''; danmaku.innerHTML='';
   overlay.classList.add('show'); waitTitle.textContent='正在进入放映厅'; waitText.textContent='等待共享者开始共享…';
   waitSpin.style.display='block';
+  applyFit(S.fit); setZoom(S.zoom);
   poll();
   if(S.pollTimer)clearInterval(S.pollTimer);
   S.pollTimer=setInterval(poll,1500);
@@ -904,7 +973,7 @@ function leaveRoom(){
   S.joined=false;S.inRoomSettings=false;S.room=null;S.self=null;S.started=false;S.streamGen=0;
   stopPlayer(); document.getElementById('view-room').style.display='none';
   document.getElementById('tabs').style.display='flex';
-  showTab('home'); loadRooms();
+  showTab('home'); loadRooms(true);
 }
 function showTab(tab){
   document.getElementById('view-home').style.display=tab==='home'?'block':'none';
@@ -912,15 +981,19 @@ function showTab(tab){
   document.getElementById('tabs').querySelectorAll('button').forEach(function(b){
     b.classList.toggle('on',b.dataset.tab===tab);
   });
-  if(tab==='home') loadRooms();
+  if(tab==='home') loadRooms(true);
 }
 function poll(){
   api('/api/session').then(function(j){
     if(!j.ok||!j.joined){leaveRoom();return}
     S.room=j.room;S.self=j.self;
-    $('roomName').textContent=j.room.name||'放映厅';
-    $('roomMeta').textContent=(j.room.memberCount||1)+' 人在线'+(j.sharing&&j.sharing.quality?' · '+j.sharing.quality:'')+
+    var title=j.room.name||'放映厅';
+    var meta=(j.room.memberCount||1)+' 人在线'+(j.sharing&&j.sharing.quality?' · '+j.sharing.quality:'')+
       (j.sharing&&j.sharing.hasAudio?' · 有声':'');
+    $('roomName').textContent=title; $('roomNameTop').textContent=title;
+    $('roomMeta').textContent=meta; $('roomMetaTop').textContent=meta;
+    var live=$('liveTag');
+    if(live) live.style.display=(j.sharing&&j.sharing.active)?'':'none';
     renderChat(j.chat||[]);
     updateVideo(j);
   }).catch(function(){});
@@ -931,6 +1004,9 @@ function updateVideo(j){
   if(v.status==='playing'){
     if((S.started||S.starting)&&S.streamGen!==gen) stopPlayer();
     if(!S.started&&!S.starting) startPlayer(v.mime||'', sharing.hasAudio===true, gen);
+    // 共享刚启动时状态可能在 connecting/playing 之间跳变；一旦确认在播，
+    // 主动收起等待层，避免 playing 事件已经错过、遮罩却一直盖在画面上。
+    if(S.started&&!S.needTap) overlay.classList.remove('show');
   }else{
     if(S.started||S.starting) stopPlayer();
     if(v.status==='unsupported'||v.status==='error'){
@@ -1211,11 +1287,26 @@ function stopPlayer(){
   S.started=false;
 }
 function fullscreen(){
-  var el=document.getElementById('view-room');
+  // 只全屏播放器区域，聊天栏留在页面里；退出全屏后聊天仍在。
+  var el=document.getElementById('playerCard');
   if(document.fullscreenElement){document.exitFullscreen().catch(function(){})}
   else if(el.requestFullscreen){el.requestFullscreen().then(function(){
     if(screen.orientation&&screen.orientation.lock){screen.orientation.lock('landscape').catch(function(){})}
   }).catch(function(){})}
+}
+function applyFit(mode){
+  S.fit=mode;
+  video.classList.toggle('fit-cover',mode==='cover');
+  video.classList.toggle('fit-fill',mode==='fill');
+  $('fitBtn').classList.toggle('on',mode==='contain');
+  $('fillBtn').classList.toggle('on',mode==='cover');
+  $('stretchBtn').classList.toggle('on',mode==='fill');
+}
+function setZoom(value){
+  S.zoom=Math.max(100,Math.min(200,value||100));
+  video.style.transform='scale('+(S.zoom/100)+')';
+  $('zoomVal').textContent=S.zoom+'%';
+  $('zoomRange').value=S.zoom;
 }
 function pip(){
   if(document.pictureInPictureElement){document.exitPictureInPicture().catch(function(){})}
@@ -1237,7 +1328,7 @@ document.getElementById('settingsBack').onclick=function(){
   }
 };
 document.getElementById('saveProfile').onclick=saveIdentity;
-document.getElementById('refreshBtn').onclick=loadRooms;
+document.getElementById('refreshBtn').onclick=function(){loadRooms(true)};
 document.getElementById('manualBtn').onclick=manualJoin;
 $('manualAddr').addEventListener('keydown',function(e){if(e.key==='Enter')manualJoin()});
 document.getElementById('modeSeg').querySelectorAll('button').forEach(function(b){
@@ -1256,8 +1347,12 @@ document.getElementById('moreBtn').onclick=function(){
   document.getElementById('view-settings').style.display='block';
   document.getElementById('tabs').style.display='none';
 };
-document.getElementById('fullBtn').onclick=fullscreen;
-document.getElementById('pipBtn').onclick=pip;
+document.getElementById('roomFullBtn').onclick=fullscreen;
+document.getElementById('roomPipBtn').onclick=pip;
+document.getElementById('fitBtn').onclick=function(){applyFit('contain')};
+document.getElementById('fillBtn').onclick=function(){applyFit('cover')};
+document.getElementById('stretchBtn').onclick=function(){applyFit('fill')};
+document.getElementById('zoomRange').oninput=function(){setZoom(parseInt(this.value,10))};
 document.getElementById('sendBtn').onclick=sendChat;
 $('chatInput').addEventListener('keydown',function(e){if(e.key==='Enter')sendChat()});
 document.getElementById('modalGo').onclick=function(){
@@ -1273,7 +1368,7 @@ stage.addEventListener('click',function(){
   t.style.pointerEvents=t.style.opacity==='0'?'none':'auto';
 });
 // 仅在当前标签页已有 sessionStorage 会话 ID 时恢复（避免新标签页劫持其他标签页的会话，也保证 F5 刷新可重连）。
-loadIdentity(); loadRooms();
+loadIdentity(); loadRooms(true);
 if(S.sid){
   api('/api/session').then(function(j){
     if(j&&j.ok&&j.joined){S.joined=true;S.room=j.room;S.self=j.self;enterRoom()}

@@ -194,19 +194,6 @@ class RoomController(
         }
     }
 
-    /**
-     * 用**测试图样**开始共享（诊断用，不采集屏幕）。
-     *
-     * 画面与声音由 `ScreenSharePipeline.startTestPattern()` 本机合成，其余链路
-     * （编码、UDP、解码、渲染、浏览器门户）与真实共享完全一致，用来判断卡顿
-     * 是否来自屏幕采集。不需要投屏授权，也不会启动前台服务。
-     */
-    fun startTestSharing(config: SourceConfig) {
-        startSharingInternal(config) { pipeline, effective ->
-            pipeline.startTestPattern(effective)
-        }
-    }
-
     private fun startSharingInternal(
         config: SourceConfig,
         start: (ScreenSharePipeline, SourceConfig) -> SourceInfo,
@@ -225,6 +212,12 @@ class RoomController(
                 _shareError.value = reason
                 stopSharing()
             },
+            onInfoChanged = { info ->
+                // 横竖屏切换会重建编码器/VirtualDisplay；宽高必须立刻同步给
+                // 房间成员和浏览器，否则它们仍按旧方向解码，PC 端画面会变小。
+                _shareInfo.value = info
+                if (mediaPort > 0) notifyShareStarted(info, mediaPort)
+            },
         )
         sharePipeline = pipeline
         // 应用级浏览器门户开启时，浏览器端只能看 H.264。共享开始后无法再改
@@ -240,12 +233,8 @@ class RoomController(
             _shareInfo.value = info
             _shareError.value = null
             _shareWarning.value = null
-            if (pipeline.isTestPattern) {
-                _shareWarning.value = "当前共享的是测试图样（诊断用），不是屏幕内容。"
-            } else {
-                ScreenShareService.onStopRequested = { stopSharing() }
-                observeBlackScreen(pipeline)
-            }
+            ScreenShareService.onStopRequested = { stopSharing() }
+            observeBlackScreen(pipeline)
 
             // 启动媒体枢纽：观看者凭票据向这里订阅
             val hub = com.jzh.locoview.media.transport.MediaHub(

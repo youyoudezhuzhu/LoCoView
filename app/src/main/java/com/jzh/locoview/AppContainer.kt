@@ -31,17 +31,6 @@ class AppContainer(context: Context) {
     val userStore = UserStore(appContext)
     val diagnostics = DiagnosticsCollector(clock)
 
-    /**
-     * 接收端 PCM 录音目录（调试开关用）。
-     *
-     * 放在应用专属外部目录：不需要任何存储权限，`adb pull` 可直接取走，
-     * 文件管理器也能看到；卸载应用时随目录一起清除（不残留个人数据）。
-     */
-    val recordingsDir: java.io.File by lazy {
-        appContext.getExternalFilesDir("recordings")
-            ?: java.io.File(appContext.filesDir, "recordings")
-    }
-
     /** 发现相关：应用级常驻（首页需要一直扫）。 */
     val discoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val scanner = RoomScanner(discoveryScope, appContext)

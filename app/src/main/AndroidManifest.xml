@@ -23,6 +23,8 @@
     <!-- 共享时保持屏幕常亮（可选但强烈建议） -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 共享时把浏览器聊天/弹幕显示在悬浮窗（用户手动授权，非无障碍服务） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Android 13+ 附近的 Wi-Fi 设备（NSD/mDNS 需要；广播发现本身不需要） -->
     <uses-permission
