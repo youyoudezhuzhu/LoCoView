@@ -690,3 +690,61 @@ InputSurface，并用 `TestPattern` 合成 440Hz 底噪 + 每秒 80ms 的「滴�
 - 真实共享会话中的录音内容：模拟器无法同时扮演共享端与观看端；
 - 用 Audacity 分析真实爆音来源（需要用户两台真机复测并回传 WAV）；
 - 5 分钟上限仅由单测以 10ms 上限等价覆盖，未跑满真实时长。
+
+## 23. 浏览器网页端卡顿修复与系统缺陷修复（alpha.9）
+
+### 23.1 背景
+
+用户实测「网页端看手机分享录屏视频依然卡」，按现象与代码路径整理为
+issue #1（阻塞式推流写卡住 UDP 收包、无 ABR、MSE 追帧策略、fMP4 分段与
+缓冲裁剪）。修复分支 `fix/system-wide-bugs` 包含 5 个 commit、
+55 个文件（+3179 / −784），覆盖 issue #1 与一批房间/同步/媒体缺陷。
+本版以 fast-forward 合入 `main`（`7efddee`）后构建发布。
+
+### 23.2 改动
+
+- **浏览器推流**：每流独立有界队列（24 段）+ 写线程，慢浏览器不再阻塞 UDP
+  接收线程；AAC 编码移到独立线程 `locoview-web-aac`；队列溢出按完整 fMP4
+  段丢最旧；区分 `onNeedKeyFrame` 与 `onVideoStreamBroken`，普通丢帧不再
+  拆掉完好的参考链。
+- **多观看者**：`MediaSender` 为每个观看者独立持有 video/audio Fragmenter，
+  修复并发发送时 frameId/seq 串号与 `FrameOrderer` 空洞；音频队列溢出不再
+  误触发视频 IDR。
+- **fMP4 时间轴**：音频 `mdhd` 改用采样率作 timescale、每帧严格 1024 ticks；
+  视频用 1 帧前瞻拼接 VFR 时间轴；音视频各自独立切段窗口，消除段间空洞/
+  重叠与跨轨时差击穿 100ms 窗口。
+- **MSE 播放器**：按 `moof`+`mdat` 重组完整段后再 append、按完整段丢弃；
+  裁剪至少保留播放头前 5 秒；`QuotaExceededError` 先裁剪再重试；中度落后
+  用 `playbackRate=1.08` 平滑追帧；新增 `window.__lvStats` 诊断。
+- 另修 `StreamClient.close` 死锁、origin 前迟到音频漂移、High Profile
+  avcC、MSE flush 卡死、门户开启时 H.264 配置未传入管线的死代码，以及
+  主线程网络 IO、鉴权绕过/冒充房主/重连自踢、`leave` 非局部 return、丢 P 帧
+  不补 IDR、ABR 单位错配、迟到 IDR 缺口、音频时钟时基错配、A/V 锚点语义、
+  `VideoDecoder` 崩溃/泄漏、诊断刷新线程安全、幽灵观众、NSD 并发解析/BYE
+  复活、门户多标签会话、重开共享冻帧、扫码 Y 平面与相机泄漏等。
+
+### 23.3 验证
+
+- `./gradlew testDebugUnitTest :app:lintDebug :app:assembleDebug`：
+  **169 项单测 / 0 失败（23 个测试类）**，Lint **0 error / 35 warning**。
+  alpha.8 为 142 项 / 18 个测试类，本版新增 27 项；新增 `MediaSenderTest`、
+  `WebStreamClientTest`、`InternalAudioCaptureTest`、`RoomProtocolTest`、
+  `JsonExtTest` 等测试类，并扩充 fMP4 合流、`AudioClock`、`ClockSync`、
+  `FrameOrderer`、`AdaptiveQuality` 用例。
+- release 构建与 APK 核对见 §23.4。
+
+### 23.4 构建（alpha.9）
+
+| 项 | 结果 |
+|---|---|
+| release 产物 | `app-release.apk`，7,322,491 字节，`versionCode=9` / `versionName=0.1.0-alpha.9` |
+| SHA-256 | `2b4c97996578cafb706ab5edae5d4fcf99064b01351c7e142cf41555910a920c` |
+| 签名 | 与 alpha.8 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
+| 内容核对 | 解包 `classes.dex` 后能搜到 `locoview-web-aac`（AAC 线程名）与 `__lvStats`（MSE 诊断脚本），确认打进去的是本版代码 |
+
+### 23.5 未验证
+
+- 浏览器网页端卡顿是否消除——需按 issue #1 的方法用真机 + PC 浏览器复测，
+  并观察 `window.__lvStats`（缓冲、追帧、丢段）；
+- 多观看者并发、长时间稳定性、真机音视频合流同步；
+- 本版房间/同步/媒体修复多数只有单测，未重新做双机联调。

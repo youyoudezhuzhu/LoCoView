@@ -2,6 +2,47 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.0-alpha.9] - 2026-12-02
+
+### 修复（浏览器网页端卡顿，issue #1）
+- **推流不再阻塞 UDP 收包**：浏览器 HTTP 推流改为每流独立有界队列（24 段）+
+  写线程，溢出按完整 fMP4 段丢最旧；AAC 编码移到独立线程
+  `locoview-web-aac`；区分 `onNeedKeyFrame` 与 `onVideoStreamBroken`，
+  普通丢帧不再拆掉完好的参考链。
+- **多观看者分片串号**：`MediaSender` 为每个观看者独立持有 video/audio
+  Fragmenter，修复并发发送时 frameId/seq 串号与 FrameOrderer 空洞；
+  音频队列溢出不再误触发视频 IDR。
+- **fMP4 时间轴**：音频 `mdhd` 改用采样率作 timescale、每帧严格 1024 ticks；
+  视频用 1 帧前瞻拼接 VFR 时间轴；音视频各自独立切段窗口，消除段间
+  空洞/重叠与跨轨时差击穿 100ms 窗口。
+- **MSE 播放器**：按 `moof`+`mdat` 重组完整段后再 append、按完整段丢弃；
+  裁剪至少保留播放头前 5 秒；`QuotaExceededError` 先裁剪再重试；中度落后
+  用 `playbackRate=1.08` 平滑追帧；新增 `window.__lvStats` 诊断。
+- 修复 `StreamClient.close` 死锁、origin 前迟到音频漂移、High Profile
+  avcC、MSE flush 卡死，以及门户开启时 H.264 配置未传入管线的死代码。
+
+### 修复（房间、同步与媒体）
+- 主线程网络 IO；鉴权绕过、冒充房主、重连自踢；`leave` 非局部 return；
+  前台服务与 UI 绑定缺陷。
+- 丢 P 帧不补 IDR、迟到 IDR 缺口、ABR 单位错配、乱序误判丢包、
+  编码器尺寸协商。
+- 音频时钟时基错配、A/V 锚点语义偏差、`VideoDecoder` 崩溃/泄漏、
+  诊断刷新线程安全。
+- 幽灵观众、NSD 并发解析/BYE 复活、门户多标签会话、重开共享冻帧、
+  扫码 Y 平面与相机泄漏。
+
+### 测试
+- 新增 27 项单测：**169 项 / 23 个测试类 / 0 失败**；新增 `MediaSender`、
+  `WebStreamClient`、`InternalAudioCapture` 时间戳、Room 协议、`JsonExt`
+  等 5 个测试类，并扩充 fMP4 合流、`AudioClock`、`ClockSync`、
+  `FrameOrderer`、`AdaptiveQuality` 用例；Lint **0 error / 35 warning**。
+- **未在真机上验证**：浏览器网页端卡顿是否消除，需要按 issue #1 的复测方法
+  用两台真机确认。
+
+### 说明
+- 本版包含针对 issue #1 的网页端修复与一批房间/同步/媒体修复；
+  alpha.8 的接收端 WAV 录音开关保持不变。
+
 ## [0.1.0-alpha.8] - 2026-12-02
 
 ### 新增（接收端 PCM 录音，音质调试）

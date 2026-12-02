@@ -74,7 +74,7 @@
 | K-ENG-2 | ~~UI 仅骨架~~ **已重做**：首页 / 房间 / 观看 / 设置 / 诊断 / 扫码 + 弹层 | ✅ 模拟器验证 | — | 观看页真实画面仍待双机 |
 | K-ENG-3 | 媒体链路已接线：采集 → 编码 → `MediaHub` → 接收 → 解码 → Surface | 🔵 | 真机侧编码与浏览器 MSE 播放已验；Android 接收端仍未验（K-MEDIA-13） | 双真机联调 |
 | K-ENG-4 | 前台投影服务：真机（Android 16）上 `dumpsys` 可见 `foregroundId=1001, types=0x20 (mediaProjection)`，Android 14+ 时序无异常 | ✅ 真机验证 | — | — |
-| K-ENG-5 | 142 项单测，集中在 sync / transport / 地址 / 二维码 / fMP4 / 帧排序 / LLMNR 报文 / 测试图样音源 / 诊断采集器 / PCM 录音写盘；另有 3 项 instrumented 测试（测试图样出帧 1 项、音频写队列 2 项）；`room:*`、`web`、`app` UI 无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答 | 补 loopback 集成测试与门户 HTTP 测试 |
+| K-ENG-5 | 169 项单测，集中在 sync / transport（含多观看者发送与浏览器推流队列）/ 地址 / 二维码 / fMP4 时间轴 / 帧排序 / LLMNR 报文 / 测试图样音源 / 诊断采集器 / PCM 录音写盘 / 房间协议 / 采集时间戳；另有 3 项 instrumented 测试（测试图样出帧 1 项、音频写队列 2 项）；`web` HTTP 与会话生命周期、`app` UI 仍无测试 | 🟡 | 协议、门户与采集逻辑回归风险；LLMNR 只测报文，未测真机应答；浏览器 MSE 行为只能真机/浏览器验证 | 补 loopback 集成测试、门户 HTTP 测试与浏览器端自动化 |
 | K-ENG-6 | 无 Compose UI 测试 | 🟡 | 布局回归不可见 | 二期 |
 | K-ENG-7 | 无性能基线（benchmark） | 🟡 | 无法检测性能回退 | 二期 |
 | K-ENG-8 | i18n 未接线：文案硬编码在 Compose 中，只有简体中文 | 🟡 | 英文界面缺失 | 抽到 `strings.xml` |
@@ -85,7 +85,7 @@
 | K-ENG-13 | 云端 CI 在本轮重做后未重新执行 | 🔵 | 不知道 CI 是否仍全绿 | 推送后查看 Actions |
 | K-ENG-14 | ~~浏览器模式无 UI 入口~~ **已改为应用级门户并在真机验证画面链路**：设置页开关，PC Edge 找房间、加入、`readyState=4`、1920×1080、聊天与改资料；音视频合流在模拟器验证 | ✅ 画面真机验证 / 合流待真机复测 | 延迟、长时间稳定性、多真机节点未测 | 见 `docs/BROWSER_MODE.md` §8 |
 | K-ENG-17 | R8 优化版在浏览器关闭页面时会于 `locoview-portal` 线程原生崩溃（SIGSEGV，优化版可复现） | 🟡 `-dontoptimize` 规避 | release 体积 7.2MB 而非 4.6MB | 根因未定位；当前优先稳定性，后续用定向 keep/优化规则恢复 |
-| K-ENG-18 | 门户没有单元测试；验证依赖真机 + headless Edge 脚本 | 🟡 | 协议回归不可见 | 抽 HTTP 处理层做 JVM 测试 |
+| K-ENG-18 | 门户 HTTP 处理层仍无单测；推流侧已补 `WebStreamClientTest`（慢浏览器阻塞写、按整段丢最旧）与 `MediaSenderTest`（多观看者独立分片），浏览器 MSE 行为仍依赖真机 + headless Edge 脚本验证 | 🟡 | HTTP 路由/会话协议回归不可见 | 抽 HTTP 处理层做 JVM 测试、补浏览器端自动化 |
 | K-ENG-15 | debug 构建含 `PlayerPreviewActivity`（仅布局预览，合成状态） | ⚪ | 不会进入 release | 保留用于无第二设备时检查观看页布局 |
 | K-ENG-16 | ~~测试机 Android 9 无法安装~~ **已换机**：OnePlus GM1911（Android 16 / API 36）安装运行成功，完成 §16 所列验证 | ✅ | 只剩第二台 Android 设备用于观看端 | 双真机联调（不为此下调 minSdk，内部音频采集依赖 API 29） |
 
