@@ -83,4 +83,43 @@ class WebStreamClientTest {
             assertTrue(closedLatch.await(2, TimeUnit.SECONDS))
         }
     }
+
+    @Test
+    fun `BufferedOutputStream 阻塞写时 close 不会死锁`() {
+        val writeStarted = CountDownLatch(1)
+        val allowWrite = CountDownLatch(1)
+        val blockingRaw = object : OutputStream() {
+            override fun write(b: Int) {
+                writeStarted.countDown()
+                allowWrite.await(5, TimeUnit.SECONDS)
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                writeStarted.countDown()
+                allowWrite.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val buffered = java.io.BufferedOutputStream(blockingRaw, 64)
+        val closedLatch = CountDownLatch(1)
+        val client = WebRoomSession.StreamClient(
+            socket = Socket(),
+            out = buffered,
+            onSegmentDropped = {},
+            onClosed = { closedLatch.countDown() },
+            queueCapacity = 4,
+        )
+
+        try {
+            client.enqueue(ByteArray(128) { 0x41 })
+            assertTrue(writeStarted.await(2, TimeUnit.SECONDS), "写线程应阻塞在 BufferedOutputStream.flush/write")
+
+            val t0 = System.nanoTime()
+            client.close()
+            val closeMs = (System.nanoTime() - t0) / 1_000_000L
+            assertTrue(closeMs < 300, "close() 必须立刻返回，不能与 BufferedOutputStream 互锁（耗时 ${closeMs}ms）")
+        } finally {
+            allowWrite.countDown()
+            assertTrue(closedLatch.await(2, TimeUnit.SECONDS))
+        }
+    }
 }

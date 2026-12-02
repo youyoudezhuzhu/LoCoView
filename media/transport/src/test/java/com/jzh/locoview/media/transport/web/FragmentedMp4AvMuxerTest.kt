@@ -445,6 +445,59 @@ class FragmentedMp4AvMuxerTest {
         assertFalse(bad.codecMime.contains("mp4a"))
     }
 
+    @Test
+    fun `Segmenter 丢弃早于已锁定原点的迟到音频帧，避免音画永久偏移`() {
+        val segments = ArrayList<ByteArray>()
+        val timeline = MediaTimeline()
+        val seg = FragmentedMp4AvSegmenter(
+            muxer(), timeline, onSegment = { segments.add(it) }, flushSpanMs = 100,
+        )
+        // 视频 IDR 先锁定原点在 2000ms
+        seg.addVideo(ByteArray(16), 2000, true)
+        seg.flush()
+        assertEquals(1, segments.size)
+        assertEquals(2000L, timeline.current)
+
+        // 异步 AAC 编码滞后吐出一批早于 2000ms 的音频帧 + 之后的正常音频帧
+        for (ts in listOf(1500L, 1521L, 1542L, 1980L, 2010L, 2031L)) {
+            seg.addAudio(ByteArray(16), ts)
+        }
+        seg.flush()
+        assertEquals(2, segments.size)
+
+        val audioSeg = segments[1]
+        val traf = parseBoxes(audioSeg)[0].children(audioSeg).first { it.type == "traf" }
+        assertEquals(2, trafTrackId(audioSeg, traf))
+        // 只保留 2010ms 和 2031ms 两帧，tfdt = 10ms = 480 ticks @ 48kHz
+        assertEquals(480L, trafTfdt(audioSeg, traf))
+        val trun = trafTrun(audioSeg, traf)
+        assertEquals(2, readInt(audioSeg, trun.start + 12))
+    }
+
+    @Test
+    fun `High Profile SPS 在 avcC 尾部附加 4 字节扩展`() {
+        val highSps = byteArrayOf(0, 0, 0, 1, 0x67, 0x64, 0x00, 0x2A, 0xAC.toByte())
+        val baseInit = muxer(withAudio = false).buildInitSegment()
+        val highInit = FragmentedMp4AvMuxer(
+            width = 1920, height = 1080, fps = 30, sps = highSps, pps = pps, audio = null,
+        ).buildInitSegment()
+
+        fun findAvcC(data: ByteArray): ByteArray {
+            val idx = data.indexOfAscii("avcC")
+            assertTrue(idx >= 4, "应包含 avcC box")
+            val size = readInt(data, idx - 4)
+            return data.copyOfRange(idx - 4, idx - 4 + size)
+        }
+
+        val baseAvcC = findAvcC(baseInit)
+        val highAvcC = findAvcC(highInit)
+        assertEquals(baseAvcC.size + 4, highAvcC.size, "High Profile avcC 应比同长度 Baseline 多 4 字节")
+        assertEquals(0xFD.toByte(), highAvcC[highAvcC.size - 4])
+        assertEquals(0xF8.toByte(), highAvcC[highAvcC.size - 3])
+        assertEquals(0xF8.toByte(), highAvcC[highAvcC.size - 2])
+        assertEquals(0x00.toByte(), highAvcC[highAvcC.size - 1])
+    }
+
     private fun ByteArray.indexOfAscii(s: String): Int {
         val target = s.toByteArray(Charsets.US_ASCII)
         outer@ for (i in 0..size - target.size) {

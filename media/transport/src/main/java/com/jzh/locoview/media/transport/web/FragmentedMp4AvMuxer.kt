@@ -343,9 +343,10 @@ class FragmentedMp4AvMuxer(
     private fun buildAvcC(): ByteArray {
         val spsPayload = stripStartCode(sps)
         val ppsPayload = stripStartCode(pps)
+        val profileIdc = (if (spsPayload.size >= 4) spsPayload[1].toInt() else 0x42) and 0xFF
         val b = ByteArrayOutputStream(64)
         b.write(byteArrayOf(1))
-        b.write((if (spsPayload.size >= 4) spsPayload[1].toInt() else 0x42) and 0xFF)
+        b.write(profileIdc)
         b.write((if (spsPayload.size >= 4) spsPayload[2].toInt() else 0x00) and 0xFF)
         b.write((if (spsPayload.size >= 4) spsPayload[3].toInt() else 0x1F) and 0xFF)
         b.write(byteArrayOf(0xFF.toByte()))
@@ -355,6 +356,11 @@ class FragmentedMp4AvMuxer(
         b.write(byteArrayOf(1))
         b.write(shortBytes(ppsPayload.size))
         b.write(ppsPayload)
+        // ISO/IEC 14496-15 §5.2.4.1.1：High Profile 需附加 4 字节 chroma/bit-depth/spsExt，
+        // 否则 Safari/Firefox 严格解析器会拒播。
+        if (profileIdc == 100 || profileIdc == 110 || profileIdc == 122 || profileIdc == 144 || profileIdc == 244) {
+            b.write(byteArrayOf(0xFD.toByte(), 0xF8.toByte(), 0xF8.toByte(), 0x00))
+        }
         return box("avcC", b.toByteArray())
     }
 

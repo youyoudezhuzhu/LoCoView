@@ -297,10 +297,11 @@ class FragmentedMp4Muxer(
     private fun buildAvcC(): ByteArray {
         val spsPayload = stripStartCode(sps)
         val ppsPayload = stripStartCode(pps)
+        val profileIdc = (if (spsPayload.size >= 4) spsPayload[1].toInt() else 0x42) and 0xFF
         val b = ByteArrayOutputStream(64)
         b.write(byteArrayOf(1))                       // configurationVersion
         // AVCProfileIndication / profile_compatibility / AVCLevelIndication 从 SPS 里取
-        b.write((if (spsPayload.size >= 4) spsPayload[1].toInt() else 0x42) and 0xFF)
+        b.write(profileIdc)
         b.write((if (spsPayload.size >= 4) spsPayload[2].toInt() else 0x00) and 0xFF)
         b.write((if (spsPayload.size >= 4) spsPayload[3].toInt() else 0x1F) and 0xFF)
         b.write(byteArrayOf(0xFF.toByte()))           // lengthSizeMinusOne = 3（4 字节长度前缀）
@@ -310,8 +311,10 @@ class FragmentedMp4Muxer(
         b.write(byteArrayOf(1))                       // numOfPictureParameterSets
         b.write(shortBytes(ppsPayload.size))
         b.write(ppsPayload)
-        // 若是 High profile 还需要 chroma 信息；Baseline/Main 可省。
-        // 我们的编码器配置为 Baseline（见 VideoEncoderConfig），故省略。
+        // High Profile 需附加 4 字节 chroma/bit-depth/spsExt，兼容 Safari/Firefox。
+        if (profileIdc == 100 || profileIdc == 110 || profileIdc == 122 || profileIdc == 144 || profileIdc == 244) {
+            b.write(byteArrayOf(0xFD.toByte(), 0xF8.toByte(), 0xF8.toByte(), 0x00))
+        }
         return box("avcC", b.toByteArray())
     }
 

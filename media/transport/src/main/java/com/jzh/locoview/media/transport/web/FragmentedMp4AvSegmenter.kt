@@ -38,6 +38,8 @@ class FragmentedMp4AvSegmenter(
     @Synchronized
     fun addAudio(data: ByteArray, captureMs: Long) {
         if (data.isEmpty()) return
+        val lockedOrigin = timeline.current
+        if (lockedOrigin >= 0L && captureMs < lockedOrigin) return
         audio.add(FragmentedMp4AvMuxer.AudioSample(data, captureMs))
         if (audio.size >= 2 && audio.last().captureTimeMs - audio.first().captureTimeMs >= flushSpanMs) {
             flushLocked(forceLoneVideo = false)
@@ -94,14 +96,26 @@ class FragmentedMp4AvSegmenter(
             else -> emitVideo = emptyList()
         }
 
-        val emitAudio = if (audio.isEmpty()) emptyList() else audio.toList().also { audio.clear() }
-        if (emitVideo.isEmpty() && emitAudio.isEmpty()) return
+        val rawAudio = if (audio.isEmpty()) emptyList() else audio.toList().also { audio.clear() }
+        if (emitVideo.isEmpty() && rawAudio.isEmpty()) return
 
-        val earliest = minOf(
-            emitVideo.firstOrNull()?.captureTimeMs ?: Long.MAX_VALUE,
-            emitAudio.firstOrNull()?.captureTimeMs ?: Long.MAX_VALUE,
-        )
-        val origin = timeline.originFor(earliest)
+        val lockedOrigin = timeline.current
+        val emitAudio: List<FragmentedMp4AvMuxer.AudioSample>
+        val origin: Long
+        if (lockedOrigin >= 0L) {
+            origin = lockedOrigin
+            // 异步 AAC 编码滞后到达的早于时间轴原点的音频帧直接丢弃，
+            // 避免被 clamp 到 0 并推高 lastAudioEndTicks 导致后续音画永久延迟。
+            emitAudio = rawAudio.filter { it.captureTimeMs >= origin }
+            if (emitVideo.isEmpty() && emitAudio.isEmpty()) return
+        } else {
+            emitAudio = rawAudio
+            val earliest = minOf(
+                emitVideo.firstOrNull()?.captureTimeMs ?: Long.MAX_VALUE,
+                emitAudio.firstOrNull()?.captureTimeMs ?: Long.MAX_VALUE,
+            )
+            origin = timeline.originFor(earliest)
+        }
 
         var vBase = 0L
         var videoDurations: List<Int>? = null

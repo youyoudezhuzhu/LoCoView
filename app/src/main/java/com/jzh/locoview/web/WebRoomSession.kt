@@ -285,7 +285,9 @@ class WebRoomSession(
             } finally {
                 lock.unlock()
             }
-            runCatching { out.close() }
+            // 先关 socket 打断可能阻塞在 out.write/flush 的写线程；
+            // 不跨线程调用 out.close()（BufferedOutputStream.close 为 synchronized，
+            // 会与阻塞在 write/flush 的写线程互锁导致 ANR/死锁）。
             runCatching { socket.close() }
         }
     }

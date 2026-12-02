@@ -1099,6 +1099,11 @@ function flush(){
         if(cut>s+0.2){try{sb.remove(s,cut);return}catch(e2){}}
       }
       queue.shift();stats.segmentsDropped++;
+      if(queue.length)setTimeout(flush,0);
+    }else{
+      queue.shift();stats.segmentsDropped++;
+      if(!ms||ms.readyState!=='open'){onPlayerError(e)}
+      else if(queue.length){setTimeout(flush,0)}
     }
   }
 }
