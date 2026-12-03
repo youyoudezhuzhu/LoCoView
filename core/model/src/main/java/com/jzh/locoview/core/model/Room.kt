@@ -27,6 +27,8 @@ data class Member(
     val lastSeenMs: Long,
     /** 该成员是否已成功加入媒体分发（用于统计"正在观看人数"）。 */
     val watchingMedia: Boolean = false,
+    /** 该成员是否为浏览器观众（只能观看，且需要 H.264 视频流）。 */
+    val isBrowser: Boolean = false,
 ) {
     val isHost: Boolean get() = role == RoomRole.HOST
     val isSharer: Boolean get() = role == RoomRole.SHARER
@@ -82,6 +84,8 @@ data class SharingState(
      * 端口只对持票据者响应（见 MediaHub）。
      */
     val mediaPort: Int = 0,
+    /** 共享者本机的浏览器门户 HTTP 端口（>0 时浏览器可直连共享者避免三角中转）。 */
+    val sharerPortalPort: Int = 0,
 ) {
     /** 用于 UI 展示的档位标签（根据实际参数推断，而不是配置值）。 */
     val qualityLabel: String
@@ -118,6 +122,23 @@ data class RoomSummary(
     val open: Boolean = true,
     /** 摘要生成时刻（房主单调时钟毫秒），用于判新旧。 */
     val updatedAtMs: Long = 0,
+    /** 房主本机的浏览器门户 HTTP 端口（>0 时浏览器可直接连接房主门户）。 */
+    val portalPort: Int = 0,
+)
+
+/**
+ * 局域网内的在线浏览器门户节点。
+ *
+ * 每个开启门户的 Android 客户端都会广播该轻量报文，用于：
+ * 1. 去中心化确定性选主（决定由谁响应 `locoview.local` / `locoview`）；
+ * 2. 浏览器前端缓存所有在线节点并在当前入口离线时自动故障切换。
+ */
+@Serializable
+data class PortalPeer(
+    val nodeId: String,
+    val hostAddress: String,
+    val portalPort: Int,
+    val startedAtMs: Long = 0,
 )
 
 /** 房间完整状态：只有成功加入后才能拿到。 */
@@ -137,7 +158,11 @@ data class RoomState(
      * 共享者用它在自己的媒体端口校验观看者，从而支持"共享者不是房主"。
      */
     val mediaToken: String = "",
-)
+) {
+    /** 房间内是否存在至少一位浏览器观众（共享者据此按需切换为 H.264）。 */
+    val hasBrowserViewer: Boolean
+        get() = members.any { it.isBrowser }
+}
 
 /** 加入房间的结果。 */
 sealed interface JoinOutcome {

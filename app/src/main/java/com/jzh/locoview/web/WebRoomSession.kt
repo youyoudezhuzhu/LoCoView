@@ -53,7 +53,7 @@ class WebRoomSession(
     val browserAddress: String,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = RoomClient(clock, initialProfile, scope)
+    private val client = RoomClient(clock, initialProfile, scope, isBrowser = true)
 
     @Volatile
     var profile: UserProfile = initialProfile
@@ -712,6 +712,8 @@ class WebRoomSession(
             append("Cache-Control: no-store\r\n")
             append("Connection: keep-alive\r\n")
             append("X-Accel-Buffering: no\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, X-LV-SID\r\n")
             append("\r\n")
         }
         try {

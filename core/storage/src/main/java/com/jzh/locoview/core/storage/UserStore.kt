@@ -50,6 +50,8 @@ class UserStore(private val context: Context) {
         val VIDEO_CODEC = stringPreferencesKey("video_codec")
         /** 最近用过的头像 Emoji，逗号分隔（最多 8 个）。 */
         val RECENT_AVATARS = stringPreferencesKey("recent_avatars")
+        /** 局域网去中心化浏览器门户开关（默认开启，无连接时几乎零开销）。 */
+        val WEB_PORTAL_ENABLED = booleanPreferencesKey("web_portal_enabled")
     }
 
     /** 首次启动时生成身份；之后只读。 */
@@ -150,6 +152,14 @@ class UserStore(private val context: Context) {
 
     suspend fun setVideoCodec(value: String) {
         context.userDataStore.edit { it[Keys.VIDEO_CODEC] = value }
+    }
+
+    /** 浏览器门户是否默认开启（去中心化模式默认开启，无浏览器接入时仅监听端口）。 */
+    val webPortalEnabled: Flow<Boolean> =
+        context.userDataStore.data.map { it[Keys.WEB_PORTAL_ENABLED] ?: true }
+
+    suspend fun setWebPortalEnabled(value: Boolean) {
+        context.userDataStore.edit { it[Keys.WEB_PORTAL_ENABLED] = value }
     }
 
     /**
