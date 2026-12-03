@@ -61,10 +61,17 @@ class VideoDecoder(
         val fmt = MediaFormat.createVideoFormat(mime, safeW, safeH).apply {
             if (csd.isNotEmpty()) {
                 runCatching {
-                    val key = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC)
-                        "csd-0" else "csd-0"
-                    setByteBuffer(key, java.nio.ByteBuffer.wrap(csd.first()))
-                    if (csd.size > 1) setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(csd[1]))
+                    val parts = if (mime == MediaFormat.MIMETYPE_VIDEO_AVC && csd.size == 1) {
+                        splitAvcCsd(csd.first())
+                    } else {
+                        csd
+                    }
+                    if (parts.isNotEmpty()) {
+                        setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(parts[0]))
+                    }
+                    if (parts.size > 1) {
+                        setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(parts[1]))
+                    }
                 }
             }
             // 低延迟：允许解码器输出可丢弃的帧标记
@@ -99,9 +106,15 @@ class VideoDecoder(
     /**
      * 送入一帧 ES 数据（阻塞直到送入成功或超时）。
      * @param presentationNanos 本地呈现时刻（纳秒），会转成 µs 作为 PTS
+     * @param config 是否为 SPS/PPS/VPS 配置帧（需携带 BUFFER_FLAG_CODEC_CONFIG）
      */
     @Synchronized
-    fun submitFrame(data: ByteArray, presentationNanos: Long, keyFrame: Boolean): Boolean {
+    fun submitFrame(
+        data: ByteArray,
+        presentationNanos: Long,
+        keyFrame: Boolean,
+        config: Boolean = false,
+    ): Boolean {
         val c = codec ?: return false
         val idx = try {
             c.dequeueInputBuffer(INPUT_TIMEOUT_US)
@@ -116,7 +129,8 @@ class VideoDecoder(
             errorCount++
             return false
         }
-        val ptsUs = presentationNanos / 1_000
+        val ptsUs = if (config) 0L else presentationNanos / 1_000
+        val flags = if (config) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
         if (data.size > buf.capacity()) {
             L.w(TAG, "编码帧(${data.size}B)超出解码器输入缓冲(${buf.capacity()}B)，跳过该帧")
             runCatching { c.queueInputBuffer(idx, 0, 0, ptsUs, 0) }
@@ -126,7 +140,7 @@ class VideoDecoder(
         buf.clear()
         try {
             buf.put(data)
-            c.queueInputBuffer(idx, 0, data.size, ptsUs, 0)
+            c.queueInputBuffer(idx, 0, data.size, ptsUs, flags)
         } catch (t: Throwable) {
             L.w(TAG, "queueInputBuffer 失败: ${t.message}")
             runCatching { c.queueInputBuffer(idx, 0, 0, ptsUs, 0) }
@@ -224,6 +238,36 @@ class VideoDecoder(
         // 硬件优先（跳过 OMX.google / c2.android 软解）
         return candidates.firstOrNull { !it.name.startsWith("OMX.google") && !it.name.startsWith("c2.android") }?.name
             ?: candidates.firstOrNull()?.name
+    }
+
+    /** 把合并在一起的 Annex-B H.264 CSD 拆成 [SPS, PPS]（含起始码），适配高通 Codec2 csd-0/csd-1 要求。 */
+    private fun splitAvcCsd(raw: ByteArray): List<ByteArray> {
+        val starts = ArrayList<Int>(4)
+        var i = 0
+        while (i + 3 <= raw.size) {
+            if (i + 4 <= raw.size && raw[i] == 0.toByte() && raw[i + 1] == 0.toByte() &&
+                raw[i + 2] == 0.toByte() && raw[i + 3] == 1.toByte()
+            ) {
+                starts.add(i); i += 4; continue
+            }
+            if (raw[i] == 0.toByte() && raw[i + 1] == 0.toByte() && raw[i + 2] == 1.toByte()) {
+                starts.add(i); i += 3; continue
+            }
+            i++
+        }
+        if (starts.size < 2) return listOf(raw)
+        var sps: ByteArray? = null
+        var pps: ByteArray? = null
+        for (idx in starts.indices) {
+            val s = starts[idx]
+            val e = if (idx + 1 < starts.size) starts[idx + 1] else raw.size
+            val hdrLen = if (s + 3 < e && raw[s + 2] == 0.toByte() && raw[s + 3] == 1.toByte()) 4 else 3
+            if (s + hdrLen >= e) continue
+            val nalType = raw[s + hdrLen].toInt() and 0x1F
+            if (nalType == 7 && sps == null) sps = raw.copyOfRange(s, e)
+            else if (nalType == 8 && pps == null) pps = raw.copyOfRange(s, e)
+        }
+        return if (sps != null && pps != null) listOf(sps, pps) else listOf(raw)
     }
 
     /**

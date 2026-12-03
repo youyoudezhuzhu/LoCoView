@@ -72,9 +72,11 @@ class MediaReceiver(
     @Volatile private var running = false
 
     fun start() {
-        val sock = sharedSocket ?: DatagramSocket(port).apply {
-            receiveBufferSize = 1024 * 1024
-            soTimeout = 500
+        val sock = (sharedSocket ?: DatagramSocket(port)).apply {
+            // 无论是否复用订阅 socket，都必须放大内核 UDP 接收缓冲（2MB），
+            // 否则 1440P/28Mbps 大关键帧瞬发上百个分片会直接冲爆默认 ~200KB 缓冲导致丢包花屏。
+            runCatching { receiveBufferSize = 2 * 1024 * 1024 }
+            runCatching { soTimeout = 500 }
         }
         socket = sock
         running = true

@@ -336,6 +336,13 @@ class WebRoomSession(
         return client.sendChat(clean)
     }
 
+    fun requestQuality(preset: String): Boolean {
+        val clean = preset.trim().uppercase()
+        if (clean !in VALID_QUALITY_PRESETS) return false
+        client.requestQuality(clean)
+        return true
+    }
+
     fun updateProfile(nickname: String, avatar: String): Boolean {
         val clean = UserProfile.sanitizeNickname(nickname) ?: return false
         val safeAvatar = sanitizeAvatar(avatar, profile.avatar)
@@ -493,10 +500,12 @@ class WebRoomSession(
                 // 不能让视频一直等音频，超时后先发纯视频。
                 audioTimeoutJob?.cancel()
                 audioTimeoutJob = scope.launch {
-                    delay(1_200)
+                    delay(1_800)
                     if (!isActive || closed || key != sharingKey) return@launch
                     synchronized(muxLock) {
-                        if (muxer == null) {
+                        // 只有在音频配置本身仍未就绪时才降级为纯视频；
+                        // 若音频已就绪而视频 SPS/PPS 尚未到达，不能误杀音轨。
+                        if (muxer == null && audioAsc == null) {
                             forceVideoOnly = true
                             if (audioError == null) {
                                 audioError = "没有收到可编码的音频，当前只播放画面"
@@ -734,6 +743,8 @@ class WebRoomSession(
     // ---------------- 浏览器视频流 ----------------
 
     fun registerStream(socket: Socket) {
+        // 关闭 Nagle 算法，避免 Windows TCP Delayed-ACK 与分块传输叠加造成 40–200ms 间歇性卡顿。
+        runCatching { socket.tcpNoDelay = true }
         val out = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
         val header = buildString {
             append("HTTP/1.1 200 OK\r\n")
@@ -942,6 +953,7 @@ class WebRoomSession(
         private const val LOW_LATENCY_VIDEO_HOLD_MS = 100L
         /** 定时刷出段间隔。 */
         private const val SEGMENT_FLUSH_POLL_MS = 35L
+        private val VALID_QUALITY_PRESETS = setOf("SMOOTH", "HD", "UHD", "EXTREME", "ORIGINAL")
 
         /** 保留完整 ZWJ/肤色组合 Emoji，避免按 UTF-16 `.take(8)` 硬切产生孤代理。 */
         internal fun sanitizeAvatar(raw: String?, fallback: String): String {

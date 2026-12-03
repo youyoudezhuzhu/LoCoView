@@ -143,6 +143,19 @@ class ScreenVideoEncoder(
 
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
                 L.i(TAG, "编码器输出格式: $format")
+                // 部分高通/联发科编码器在 prepend-sps-pps 模式下不单独发 BUFFER_FLAG_CODEC_CONFIG，
+                // 从 outputFormat 的 csd-0/csd-1 兜底缓存配置帧，确保中途加入的观众与浏览器立即可解码。
+                if (codecConfig == null) {
+                    val csd0 = runCatching { format.getByteBuffer("csd-0") }.getOrNull()
+                    val csd1 = runCatching { format.getByteBuffer("csd-1") }.getOrNull()
+                    if (csd0 != null && csd0.remaining() > 0) {
+                        val b0 = ByteArray(csd0.remaining()).also { csd0.duplicate().get(it) }
+                        val b1 = if (csd1 != null && csd1.remaining() > 0) {
+                            ByteArray(csd1.remaining()).also { csd1.duplicate().get(it) }
+                        } else ByteArray(0)
+                        codecConfig = if (b1.isEmpty()) b0 else (b0 + b1)
+                    }
+                }
             }
         }, handler)
         configureWithFallback(c, fmt, n)

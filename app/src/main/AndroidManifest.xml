@@ -51,6 +51,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             android:screenOrientation="unspecified"
             android:theme="@style/Theme.LoCoView"
             android:windowSoftInputMode="adjustResize">

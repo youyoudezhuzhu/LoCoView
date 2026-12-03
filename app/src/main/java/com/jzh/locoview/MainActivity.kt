@@ -2,15 +2,20 @@ package com.jzh.locoview
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Rational
+import android.view.SurfaceView
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -19,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -40,8 +46,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
@@ -79,11 +87,66 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    internal val inPipModeState = mutableStateOf(false)
+    @Volatile private var pipEnabled = false
+    @Volatile private var pipAspect = Rational(16, 9)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            LoCoViewRoot()
+            LoCoViewRoot(inPipMode = inPipModeState.value)
+        }
+    }
+
+    /** 同步当前是否允许切后台自动画中画及目标画幅（Google 官方 PictureInPictureParams API）。 */
+    fun updatePipState(enabled: Boolean, width: Int, height: Int) {
+        pipEnabled = enabled
+        pipAspect = safePipAspect(width, height)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { setPictureInPictureParams(buildPipParams(enabled)) }
+        }
+    }
+
+    fun tryEnterPip() {
+        if (!pipEnabled) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching { enterPictureInPictureMode(buildPipParams(true)) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 10–11 由 onUserLeaveHint 主动进入小窗；Android 12+ 由 setAutoEnterEnabled(true) 无缝接管。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && pipEnabled && !isInPictureInPictureMode) {
+            tryEnterPip()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipModeState.value = isInPictureInPictureMode
+    }
+
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder().setAspectRatio(pipAspect)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    /** Android PiP 要求宽高比严格位于 [1/2.39, 2.39] 之间，超长竖屏需钳制避免抛异常。 */
+    private fun safePipAspect(w: Int, h: Int): Rational {
+        if (w <= 0 || h <= 0) return Rational(16, 9)
+        val ratio = w.toFloat() / h.toFloat()
+        return when {
+            ratio > 2.3f -> Rational(23, 10)
+            ratio < 0.45f -> Rational(9, 20)
+            else -> Rational(w, h)
         }
     }
 }
@@ -91,9 +154,13 @@ class MainActivity : ComponentActivity() {
 private enum class Route { HOME, ROOM, PLAYER, SETTINGS, DIAGNOSTICS, SCANNER }
 
 @Composable
-private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
+private fun LoCoViewRoot(
+    inPipMode: Boolean = false,
+    viewModel: SessionViewModel = viewModel(),
+) {
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val mainActivity = activity as? MainActivity
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -238,6 +305,28 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
         }
     }
 
+    // 点进房间即开始观看：房间内有人共享（且不是本机共享）时自动拉起媒体接收；停止共享则回收。
+    val sharingState = ui.room?.summary?.sharing
+    val canWatchNow = (route == Route.ROOM || route == Route.PLAYER) &&
+        sharingState?.active == true &&
+        !sharingSelf
+    LaunchedEffect(canWatchNow, sharingState?.mediaPort, sharingState?.sharerAddress) {
+        if (canWatchNow) {
+            viewModel.startWatching()
+        } else if (ui.watching) {
+            viewModel.stopWatching()
+        }
+    }
+
+    // 同步后台自动画中画（PiP）状态：正在观看时允许上滑切后台自动进小窗。
+    LaunchedEffect(canWatchNow, sharingState?.captureWidth, sharingState?.captureHeight, mainActivity) {
+        mainActivity?.updatePipState(
+            enabled = canWatchNow,
+            width = sharingState?.captureWidth ?: 16,
+            height = sharingState?.captureHeight ?: 9,
+        )
+    }
+
     // 进入房间时请求通知权限（共享前台服务需要可见通知）。
     LaunchedEffect(route) {
         if (route == Route.ROOM && Build.VERSION.SDK_INT >= 33) {
@@ -248,18 +337,30 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
         }
     }
 
-    // 观看时横屏 + 沉浸；离开后恢复。
+    // 观看时横屏 + 沉浸 + 挖孔屏边到边；离开后恢复。
     DisposableEffect(route, activity) {
         val act = activity
         if (act != null) {
             val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
             if (route == Route.PLAYER) {
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    act.window.attributes = act.window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    act.window.attributes = act.window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    }
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -305,6 +406,36 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
+            if (inPipMode && canWatchNow) {
+                // 画中画小窗模式：只保留纯净视频画面，隐藏顶栏、留言与所有控制条。
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                                        viewModel.attachSurface(holder.surface)
+                                    }
+                                    override fun surfaceChanged(
+                                        holder: android.view.SurfaceHolder,
+                                        format: Int,
+                                        width: Int,
+                                        height: Int,
+                                    ) = Unit
+                                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                                        viewModel.detachSurfaceIfSame(holder.surface)
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                return@Surface
+            }
             Box(Modifier.fillMaxSize()) {
                 Crossfade(targetState = route, label = "route") { current ->
                     when (current) {
@@ -332,7 +463,9 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
 
                         Route.ROOM -> RoomScreen(
                             state = ui,
+                            prefs = prefs,
                             selfId = viewModel.selfId,
+                            metricsProvider = { viewModel.mediaMetrics() },
                             onLeave = viewModel::leaveRoom,
                             onInvite = { showInvite = true },
                             onStartShare = ::beginShare,
@@ -343,6 +476,11 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                                 viewModel.startWatching()
                                 go(Route.PLAYER)
                             },
+                            onAttachSurface = viewModel::attachSurface,
+                            onDetachSurface = viewModel::detachSurfaceIfSame,
+                            onSetMuted = viewModel::setMuted,
+                            onSetDisplayMode = viewModel::setDisplayMode,
+                            onEnterPip = { mainActivity?.tryEnterPip() },
                             onSendChat = viewModel::sendChat,
                             onKick = viewModel::kick,
                             onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
@@ -355,16 +493,19 @@ private fun LoCoViewRoot(viewModel: SessionViewModel = viewModel()) {
                             selfId = viewModel.selfId,
                             metricsProvider = { viewModel.mediaMetrics() },
                             onStop = {
-                                viewModel.stopWatching()
+                                // 返回房间页继续半屏播放，不中断媒体订阅。
                                 goBack()
                             },
                             onAttachSurface = viewModel::attachSurface,
+                            onDetachSurface = viewModel::detachSurfaceIfSame,
                             onSetVolume = viewModel::setVolume,
                             onSetMuted = viewModel::setMuted,
                             onSetDisplayMode = viewModel::setDisplayMode,
                             onSendChat = viewModel::sendChat,
                             // 不停止观看会话，让诊断页能看到实时的接收端同步与解码指标。
                             onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
+                            onEnterPip = { mainActivity?.tryEnterPip() },
+                            onRequestQuality = viewModel::requestQuality,
                         )
 
                         Route.SETTINGS -> SettingsScreen(

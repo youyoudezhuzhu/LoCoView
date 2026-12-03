@@ -132,6 +132,11 @@ class RoomController(
             srv.chat.collect { _chat.value = it }
         }
         scope.launch {
+            srv.qualityRequests.collect { preset ->
+                applyRequestedQuality(preset)
+            }
+        }
+        scope.launch {
             srv.closed.collect { closed ->
                 if (closed) {
                     _error.value = "房间已关闭"
@@ -170,6 +175,11 @@ class RoomController(
             }
         }
         scope.launch { c.chat.collect { _chat.value = it } }
+        scope.launch {
+            c.qualityRequests.collect { preset ->
+                applyRequestedQuality(preset)
+            }
+        }
         scope.launch {
             c.connection.collect { st ->
                 _reconnecting.value = st == com.jzh.locoview.room.client.RoomClient.ConnectionState.RECONNECTING
@@ -523,6 +533,49 @@ class RoomController(
 
     fun requestKeyFrame() {
         sharePipeline?.requestKeyFrame()
+    }
+
+    /**
+     * 播放端（或共享者本人）请求切换清晰度：
+     * - 若本机就是共享者，直接无缝热重建编码器；
+     * - 若本机是观看者，经控制通道把档位发给房主/共享者，免重新授权秒切画质。
+     */
+    fun requestQuality(quality: com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality) {
+        if (sharePipeline != null) {
+            applyRequestedQuality(quality.name)
+            return
+        }
+        val s = session ?: return
+        if (s.isHost) s.server?.hostRequestQuality(quality.name)
+        else s.client?.requestQuality(quality.name)
+    }
+
+    private fun applyRequestedQuality(presetName: String) {
+        val pipeline = sharePipeline ?: return
+        val quality = runCatching {
+            com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality.valueOf(presetName.uppercase())
+        }.getOrNull() ?: return
+        mediaScope.launch {
+            L.i(TAG, "收到播放端画质切换请求 → ${quality.label}")
+            val updated = runCatching {
+                pipeline.changeQuality(
+                    width = quality.width,
+                    height = quality.height,
+                    fps = quality.fps,
+                    bitrateBps = quality.bitrate,
+                )
+            }.getOrNull()
+            if (updated != null && sharePipeline === pipeline) {
+                initialWidth = updated.width
+                initialHeight = updated.height
+                initialBitrate = updated.videoBitrateBps
+                resolutionChangeUnavailable = false
+                adaptive.reset()
+                _shareInfo.value = updated
+                if (mediaPort > 0) notifyShareStarted(updated, mediaPort)
+                L.i(TAG, "画质已切换为 ${updated.width}x${updated.height}@${updated.fps} ${updated.videoBitrateBps / 1000}kbps")
+            }
+        }
     }
 
 

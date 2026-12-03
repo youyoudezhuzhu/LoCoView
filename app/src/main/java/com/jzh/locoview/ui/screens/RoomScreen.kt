@@ -1,15 +1,22 @@
 package com.jzh.locoview.ui.screens
 
+import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,10 +44,15 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -59,19 +72,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.Member
+import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.core.model.RoomRole
+import com.jzh.locoview.sync.multidevice.SyncMetrics
+import com.jzh.locoview.ui.AppPreferences
 import com.jzh.locoview.ui.RoomUiState
 import com.jzh.locoview.ui.components.Avatar
 import com.jzh.locoview.ui.components.CircleIconButton
@@ -91,7 +110,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun RoomScreen(
     state: RoomUiState,
+    prefs: AppPreferences = AppPreferences(),
     selfId: String?,
+    metricsProvider: () -> SyncMetrics? = { null },
     onLeave: () -> Unit,
     onInvite: () -> Unit,
     onStartShare: () -> Unit,
@@ -99,6 +120,11 @@ fun RoomScreen(
     onRequestShare: () -> Unit,
     onRespondShare: (String, Boolean) -> Unit,
     onEnterWatch: () -> Unit,
+    onAttachSurface: (android.view.Surface?) -> Unit = {},
+    onDetachSurface: (android.view.Surface) -> Unit = { onAttachSurface(null) },
+    onSetMuted: (Boolean) -> Unit = {},
+    onSetDisplayMode: (MessageDisplayMode) -> Unit = {},
+    onEnterPip: (() -> Unit)? = null,
     onSendChat: (String) -> Unit,
     onKick: (String) -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -184,24 +210,42 @@ fun RoomScreen(
             }
         }
 
+        // B 站式体验：当其他人在共享时，点进房间即在上方半屏实时播放，下方直接是成员与影厅留言。
+        val inlineWatching = active && !isSharer
+        if (inlineWatching) {
+            InlineVideoPlayer(
+                state = state,
+                prefs = prefs,
+                metricsProvider = metricsProvider,
+                onAttachSurface = onAttachSurface,
+                onDetachSurface = onDetachSurface,
+                onSetMuted = onSetMuted,
+                onSetDisplayMode = onSetDisplayMode,
+                onFullscreen = onEnterWatch,
+                onEnterPip = onEnterPip,
+            )
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item("stage") {
-                StagePanel(
-                    state = state,
-                    isHost = isHost,
-                    isSharer = isSharer,
-                    memberCount = members.size,
-                    onStartShare = onStartShare,
-                    onStopShare = onStopShare,
-                    onRequestShare = onRequestShare,
-                    onEnterWatch = onEnterWatch,
-                    onInvite = onInvite,
-                )
+            if (!inlineWatching) {
+                item("stage") {
+                    StagePanel(
+                        state = state,
+                        isHost = isHost,
+                        isSharer = isSharer,
+                        memberCount = members.size,
+                        onStartShare = onStartShare,
+                        onStopShare = onStopShare,
+                        onRequestShare = onRequestShare,
+                        onEnterWatch = onEnterWatch,
+                        onInvite = onInvite,
+                    )
+                }
             }
 
             if (isHost && applicant != null && !isSharer) {
@@ -367,6 +411,214 @@ private fun RoomTopBar(
             contentDescription = "邀请成员",
             onClick = onInvite,
         )
+    }
+}
+
+/**
+ * 房间页顶部固定的 16:9 实时内嵌播放器（B 站式竖屏半屏观看）。
+ *
+ * 点击画面显隐控制层，点击全屏按钮无缝切换至横屏全屏 [PlayerScreen]，
+ * 支持直播浮层 / 弹幕 / 纯净模式与一键进入画中画（PiP）。
+ */
+@Composable
+private fun InlineVideoPlayer(
+    state: RoomUiState,
+    prefs: AppPreferences,
+    metricsProvider: () -> SyncMetrics?,
+    onAttachSurface: (android.view.Surface?) -> Unit,
+    onDetachSurface: (android.view.Surface) -> Unit,
+    onSetMuted: (Boolean) -> Unit,
+    onSetDisplayMode: (MessageDisplayMode) -> Unit,
+    onFullscreen: () -> Unit,
+    onEnterPip: (() -> Unit)?,
+) {
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
+    val room = state.room
+    val sharing = room?.summary?.sharing
+    val sharer = sharing?.sharerId?.let { id -> room.members.firstOrNull { it.userId == id } }
+    val aspect = remember(sharing?.captureWidth, sharing?.captureHeight) {
+        val w = sharing?.captureWidth ?: 0
+        val h = sharing?.captureHeight ?: 0
+        if (w > 0 && h > 0) w.toFloat() / h.toFloat() else 16f / 9f
+    }
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var muted by remember { mutableStateOf(false) }
+    var framesRendered by remember { mutableLongStateOf(0L) }
+    var latencyMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val m = metricsProvider()
+            framesRendered = m?.framesRendered ?: 0L
+            latencyMs = m?.e2eLatencyMs?.toLong()?.coerceAtLeast(0L) ?: 0L
+            delay(500)
+        }
+    }
+    LaunchedEffect(controlsVisible) {
+        if (controlsVisible) {
+            delay(3_800)
+            controlsVisible = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.Black)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+            ) { controlsVisible = !controlsVisible },
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val cw = maxWidth.value
+            val ch = maxHeight.value
+            val scaled = if (cw / ch > aspect) (ch * aspect) to ch else cw to (cw / aspect)
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                                onAttachSurface(holder.surface)
+                            }
+                            override fun surfaceChanged(
+                                holder: android.view.SurfaceHolder,
+                                format: Int,
+                                width: Int,
+                                height: Int,
+                            ) = Unit
+                            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                                onDetachSurface(holder.surface)
+                            }
+                        })
+                    }
+                },
+                modifier = Modifier
+                    .size(scaled.first.dp, scaled.second.dp)
+                    .clipToBounds(),
+            )
+        }
+
+        if (framesRendered == 0L) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(
+                    color = LcPalette.Amber,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "正在接入 ${sharer?.nickname ?: "共享"} 画面…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                )
+            }
+        }
+
+        if (prefs.displayMode == MessageDisplayMode.DANMAKU) {
+            DanmakuOverlay(
+                messages = state.chat,
+                settings = prefs.danmaku,
+                modifier = Modifier.fillMaxSize().padding(top = 8.dp, bottom = 36.dp),
+            )
+        } else if (prefs.displayMode == MessageDisplayMode.LIVE) {
+            LiveCommentOverlay(
+                messages = state.chat,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = if (controlsVisible) 48.dp else 10.dp)
+                    .fillMaxWidth(0.74f),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent)))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LiveBadge(text = "${sharer?.nickname ?: "共享中"}")
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = buildString {
+                        append(sharing?.qualityLabel.orEmpty())
+                        if (latencyMs > 0) append(" · ${latencyMs}ms")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircleIconButton(
+                    icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (muted) "取消静音" else "静音",
+                    onClick = {
+                        muted = !muted
+                        onSetMuted(muted)
+                    },
+                    tint = Color.White,
+                    background = Color.White.copy(alpha = 0.14f),
+                    size = 34.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                DisplayModePicker(current = prefs.displayMode, onChange = onSetDisplayMode)
+                Spacer(Modifier.weight(1f))
+                if (onEnterPip != null) {
+                    CircleIconButton(
+                        icon = Icons.Rounded.PictureInPictureAlt,
+                        contentDescription = "小窗播放",
+                        onClick = onEnterPip,
+                        tint = Color.White,
+                        background = Color.White.copy(alpha = 0.14f),
+                        size = 34.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                CircleIconButton(
+                    icon = Icons.Rounded.Fullscreen,
+                    contentDescription = "全屏观看",
+                    onClick = onFullscreen,
+                    tint = LcPalette.Amber,
+                    background = Color.White.copy(alpha = 0.14f),
+                    size = 34.dp,
+                )
+            }
+        }
     }
 }
 

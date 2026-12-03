@@ -81,7 +81,7 @@ data class DanmakuSettings(
     var density: Float = 0.6f,
     /** 显示区域：上方 1/4、中间 1/2、全屏 三档。 */
     var area: DanmakuArea = DanmakuArea.MIDDLE_HALF,
-    var showNickname: Boolean = false,
+    var showNickname: Boolean = true,
 ) {
     companion object {
         const val MIN_FONT_SP = 11

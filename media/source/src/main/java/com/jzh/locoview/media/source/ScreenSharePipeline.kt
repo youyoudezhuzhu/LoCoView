@@ -418,13 +418,20 @@ class ScreenSharePipeline(
         }
         val base = config ?: return null
         val metrics = capture.screenMetrics()
-        val target = base.copy(
+        val rawTarget = base.copy(
             targetWidth = width,
             targetHeight = height,
             targetFps = fps,
             videoBitrateBps = bitrateBps,
             codec = codec ?: base.codec,
         )
+        // 保持与当前屏幕横竖屏方向一致（例如竖屏共享时，观众点 1080P60 应切为 1080x1920 而非 1920x1080）。
+        val (orientedW, orientedH) = RotationSizing.target(rawTarget, metrics.width, metrics.height)
+        val target = if (orientedW > 0 && orientedH > 0) {
+            rawTarget.copy(targetWidth = orientedW, targetHeight = orientedH)
+        } else {
+            rawTarget
+        }
 
         // 不释放 VirtualDisplay：Android 14 上释放唯一显示会让 MediaProjection
         // 失效，之后既不能重建也不能继续采集。改为原地 resize + 换 Surface。

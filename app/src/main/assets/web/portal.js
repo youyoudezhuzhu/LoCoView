@@ -556,6 +556,27 @@ function ensureArtplayer(){
         }
       },
       {
+        name:'lv-quality',
+        position:'right',
+        index:12,
+        html:'画质',
+        selector:[
+          {html:'流畅 720P30',value:'SMOOTH'},
+          {html:'高清 1080P30',value:'HD'},
+          {default:true,html:'超清 1080P60',value:'UHD'},
+          {html:'极清 1440P60',value:'EXTREME'},
+          {html:'原画',value:'ORIGINAL'}
+        ],
+        onSelect:function(item){
+          roomApi('/api/quality',{preset:item.value}).then(function(){
+            if(art&&art.notice) art.notice.show='已切换清晰度：'+item.html;
+          }).catch(function(){
+            if(art&&art.notice) art.notice.show='清晰度切换失败';
+          });
+          return item.html;
+        }
+      },
+      {
         name:'lv-fit',
         position:'right',
         index:15,
@@ -725,6 +746,13 @@ function poll(){
     if(roomMetaTopEl) roomMetaTopEl.textContent=meta;
     var live=$('liveTag');
     if(live) live.style.display=(j.sharing&&j.sharing.active)?'':'none';
+    if(art&&j.sharing&&j.sharing.quality){
+      var qBtn=art.controls&&art.controls['lv-quality'];
+      if(qBtn){
+        var lbl=qBtn.querySelector('.art-selector-value')||qBtn;
+        if(lbl&&lbl.textContent!==j.sharing.quality) lbl.textContent=j.sharing.quality;
+      }
+    }
     if(j.latency) S.latency=j.latency;
     renderChat(j.chat||[]);
     updateVideo(j);
@@ -1000,8 +1028,8 @@ function flush(){
     }
   }
 }
-var lastSeekAt=0, KEEP_S=6.0, MIN_BEHIND_S=3.5, TARGET_LAG_S=0.14,
-    MAX_HARD_LAG_S=1.20, FAST_CATCHUP_LAG_S=0.60, CATCHUP_LAG_S=0.28, NORMAL_LAG_S=0.16;
+var lastSeekAt=0, KEEP_S=6.0, MIN_BEHIND_S=3.5, TARGET_LAG_S=0.32,
+    MAX_HARD_LAG_S=1.80, FAST_CATCHUP_LAG_S=1.00, CATCHUP_LAG_S=0.55, NORMAL_LAG_S=0.30;
 function trimBuffer(){
   if(!sb||!video||!video.buffered.length)return;
   var count=video.buffered.length;
@@ -1037,9 +1065,9 @@ function trimBuffer(){
       video.currentTime=Math.max(start,end-TARGET_LAG_S);
       stats.hardSeeks++;
     }else if(lag>FAST_CATCHUP_LAG_S){
-      if(video.playbackRate!==1.15)video.playbackRate=1.15;
+      if(video.playbackRate!==1.10)video.playbackRate=1.10;
     }else if(lag>CATCHUP_LAG_S){
-      if(video.playbackRate!==1.06)video.playbackRate=1.06;
+      if(video.playbackRate!==1.04)video.playbackRate=1.04;
     }else if(lag<NORMAL_LAG_S){
       if(video.playbackRate!==1.0)video.playbackRate=1.0;
     }

@@ -84,6 +84,7 @@ class MediaSession(
     @Volatile private var audioAnchorMediaNs = 0L
     @Volatile private var audioAnchorTrusted = false
     @Volatile private var lastAudioDroppedForAnchor = 0L
+    @Volatile private var lastAudioUnderrunsForAnchor = 0L
 
     private val audioFramesWritten = AtomicLong(0)
     private var renderLoopJob: Job? = null
@@ -373,20 +374,32 @@ class MediaSession(
         val rc = roomClock
         val trusted = rc?.isTrusted == true
         val droppedNow = player.droppedFrameCount()
+        val underrunsNow = player.stats().underruns
+        val captureLocalNs = if (rc != null && frame.captureNanos > 0L) {
+            rc.toLocalPresentationNanos(frame.captureNanos)
+        } else {
+            clock.nanos()
+        }
+        val nextFramePos = player.nextTrackFramePosition()
+        val nextMediaNs = nextFramePos * 1_000_000_000L / audioSampleRate
+        val driftFromAnchorNs = if (audioAnchorLocalNs > 0L) {
+            kotlin.math.abs((audioAnchorLocalNs + (nextMediaNs - audioAnchorMediaNs)) - captureLocalNs)
+        } else {
+            Long.MAX_VALUE
+        }
+        // 首次、时钟刚校准、队列丢帧、AudioTrack 欠载、或音频间隙/漂移超过 80ms 时立即重锚，
+        // 避免音频锚点永久偏离导致视频调度器陷入每 4 秒一次的 RESYNC 死循环。
         val needAnchor = audioAnchorLocalNs == 0L ||
             (!audioAnchorTrusted && trusted) ||
-            droppedNow != lastAudioDroppedForAnchor
+            droppedNow != lastAudioDroppedForAnchor ||
+            underrunsNow != lastAudioUnderrunsForAnchor ||
+            driftFromAnchorNs > 80_000_000L
         if (needAnchor) {
-            val captureLocalNs = if (rc != null && frame.captureNanos > 0L) {
-                rc.toLocalPresentationNanos(frame.captureNanos)
-            } else {
-                clock.nanos()
-            }
-            val nextFramePos = player.nextTrackFramePosition()
-            audioAnchorMediaNs = nextFramePos * 1_000_000_000L / audioSampleRate
+            audioAnchorMediaNs = nextMediaNs
             audioAnchorLocalNs = captureLocalNs
             audioAnchorTrusted = trusted
             lastAudioDroppedForAnchor = droppedNow
+            lastAudioUnderrunsForAnchor = underrunsNow
         }
         val written = player.write(frame.payload, 0, frame.payload.size)
         if (written > 0) {
@@ -420,10 +433,11 @@ class MediaSession(
             }
 
             if (pendingResync) {
-                // 解码器内部积压了过多旧帧（落后超过重锚阈值）：清空重来。
-                // 只丢输出帧是没用的——积压还在，画面会一直卡住。
+                // 解码器内部积压了过多旧帧（落后超过重锚阈值）：清空重来并同步重置音频锚点，
+                // 避免旧的漂移锚点在冷却期结束后再次触发 RESYNC 死循环。
                 pendingResync = false
-                L.w(TAG, "视频严重落后，重置解码器并等待关键帧")
+                audioAnchorLocalNs = 0L
+                L.w(TAG, "视频严重落后，重置解码器与音频锚点并等待关键帧")
                 dec.reset()
                 waitingForKeyFrame = true
                 lastSubmittedPtsNanos = 0
@@ -438,7 +452,7 @@ class MediaSession(
                     initDecoderLocked()
                     if (decoder !== dec) return
                 }
-                decoder?.submitFrame(frame.payload, monotonicPts(targetLocal), keyFrame = true)
+                decoder?.submitFrame(frame.payload, 0L, keyFrame = true, config = true)
                 return
             }
 
@@ -449,8 +463,14 @@ class MediaSession(
             if (frame.keyFrame) waitingForKeyFrame = false
 
             // 所有编码帧都送入解码器（丢 P 帧会破坏参考链）；
-            // 真正的"等待/渲染/丢弃"在解码输出时按音频时钟决定。
-            dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame)
+            // 若送入失败（输入队列满或缓冲不足），必须立即暂停解码等待下一个 IDR，
+            // 否则后续 P 帧引用缺失帧会在硬解器里渲染出方块状花屏。
+            val submitted = dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame, config = false)
+            if (!submitted) {
+                L.w(TAG, "解码器未接收该帧(key=${frame.keyFrame}, ${frame.payload.size}B)，等待下一个关键帧以避免花屏")
+                waitingForKeyFrame = true
+                requestKeyFrameInternal()
+            }
         }
     }
 
@@ -597,6 +617,7 @@ class MediaSession(
         audioAnchorMediaNs = 0L
         audioAnchorTrusted = false
         lastAudioDroppedForAnchor = 0L
+        lastAudioUnderrunsForAnchor = 0L
         audioFramesWritten.set(0)
         L.i(TAG, "媒体接收已停止")
     }

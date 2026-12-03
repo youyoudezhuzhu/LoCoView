@@ -85,6 +85,10 @@ class RoomServer(
     private val chatStore = ChatStore()
     val chat: StateFlow<List<ChatMessage>> = chatStore.messages
 
+    /** 观看端发来的画质切换请求（仅当房主自己是共享者时触发）。 */
+    private val _qualityRequests = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val qualityRequests: kotlinx.coroutines.flow.SharedFlow<String> = _qualityRequests
+
     private val _state = MutableStateFlow(
         RoomState(
             summary = RoomSummary(
@@ -250,6 +254,7 @@ class RoomServer(
             Msg.SHARE_RESPONSE -> handleShareResponse(session, payload)
             Msg.SHARE_START -> handleShareStart(session, payload)
             Msg.SHARE_STOP -> handleShareStop(session)
+            Msg.SHARE_QUALITY -> handleShareQuality(session, payload)
             Msg.PROFILE_UPDATE -> handleProfileUpdate(session, payload)
             Msg.KICK_MEMBER -> handleKick(session, payload)
             Msg.CLOSE_ROOM -> handleClose(session)
@@ -536,6 +541,35 @@ class RoomServer(
             put("expiresAtMs", JsonPrimitive(ticket.expiresAtMs))
             put("mediaPort", JsonPrimitive(_state.value.summary.mediaPort))
         })
+    }
+
+    private fun handleShareQuality(session: Session, payload: JsonObject) {
+        if (session.userId == null) {
+            sendError(session, WireError.NOT_JOINED); return
+        }
+        val preset = (payload["preset"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        if (preset.isEmpty()) return
+        routeQualityRequest(preset)
+    }
+
+    /** 房主作为观众时也可一键调节当前共享者的画质。 */
+    fun hostRequestQuality(preset: String) {
+        val clean = preset.trim()
+        if (clean.isEmpty()) return
+        routeQualityRequest(clean)
+    }
+
+    private fun routeQualityRequest(preset: String) {
+        val sharerId = _state.value.sharerId ?: return
+        if (sharerId == profile.id) {
+            _qualityRequests.tryEmit(preset)
+        } else {
+            val sharerSession = sessions.values.firstOrNull { it.userId == sharerId } ?: return
+            val json = buildJsonObject { put("preset", JsonPrimitive(preset)) }
+            scope.launch(sendDispatcher) {
+                sendText(sharerSession, Msg.SHARE_QUALITY, json)
+            }
+        }
     }
 
     // ---------------- 状态与广播 ----------------

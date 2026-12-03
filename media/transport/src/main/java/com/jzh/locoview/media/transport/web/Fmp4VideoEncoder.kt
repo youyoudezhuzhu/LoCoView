@@ -124,7 +124,11 @@ class Fmp4VideoEncoder(
     @Synchronized
     fun onFrame(data: ByteArray, captureMs: Long, keyFrame: Boolean) {
         if (rawMode) {
-            if (!rawConfigured) return
+            // 部分机型编码器开启 prepend-sps-pps-to-idr-frames 后不会单独发送 BUFFER_FLAG_CODEC_CONFIG，
+            // 而是将 SPS/PPS 直接内嵌在 IDR 帧头部；未就绪时自动从中提取配置，避免浏览器永久卡在 connecting。
+            if (!rawConfigured) {
+                if (!onConfig(data)) return
+            }
             // 必须从 IDR 开始；断流重连后同样要等到新的 IDR。
             if (!keyFrame && (framesPushed == 0L || awaitingKeyFrame)) return
             if (keyFrame) awaitingKeyFrame = false
@@ -132,6 +136,9 @@ class Fmp4VideoEncoder(
             framesPushed++
             onRawSample?.invoke(raw, captureMs, keyFrame)
             return
+        }
+        if (muxer == null) {
+            if (!onConfig(data)) return
         }
         val m = muxer ?: return
         if (!keyFrame && (framesPushed == 0L || awaitingKeyFrame)) return // 必须从 IDR 开始

@@ -80,6 +80,10 @@ class RoomClient(
     private val _ticket = MutableStateFlow<MediaTicketInfo?>(null)
     val ticket: StateFlow<MediaTicketInfo?> = _ticket.asStateFlow()
 
+    /** 房主转发来的观众画质切换请求（仅当本机是共享者时生效）。 */
+    private val _qualityRequests = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val qualityRequests: kotlinx.coroutines.flow.SharedFlow<String> = _qualityRequests
+
     val clockSync = ClockSync(clock)
 
     enum class ConnectionState { DISCONNECTED, CONNECTING, JOINED, RECONNECTING, CLOSED }
@@ -323,6 +327,10 @@ class RoomClient(
                     mediaPort = payload.int("mediaPort") ?: 0,
                 )
             }
+            Msg.SHARE_QUALITY -> {
+                val preset = payload.str("preset")?.trim().orEmpty()
+                if (preset.isNotEmpty()) _qualityRequests.tryEmit(preset)
+            }
             Msg.MEMBER_JOINED, Msg.MEMBER_LEFT -> { /* room_state 会带来完整信息 */ }
             Msg.KICKED, Msg.ROOM_CLOSED -> {
                 cancelAuxLoops()
@@ -425,6 +433,12 @@ class RoomClient(
     })
 
     fun stopSharing() = sendTextAsync(Msg.SHARE_STOP, buildJsonObject {})
+
+    /** 播放端请求切换共享清晰度（如 SMOOTH / HD / UHD / EXTREME / ORIGINAL）。 */
+    fun requestQuality(preset: String) = sendTextAsync(
+        Msg.SHARE_QUALITY,
+        buildJsonObject { put("preset", JsonPrimitive(preset)) },
+    )
 
     fun updateProfile(nickname: String, avatar: String) {
         val clean = UserProfile.sanitizeNickname(nickname) ?: return

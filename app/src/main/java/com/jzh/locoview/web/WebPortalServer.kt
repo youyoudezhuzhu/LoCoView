@@ -383,6 +383,14 @@ class WebPortalServer(
                 sendJson(socket, if (ok) 200 else 400, JSONObject().put("ok", ok).toString())
             }
 
+            method == "POST" && path == "/api/quality" -> {
+                val session = sessionOf(sidHeader, querySid, cookie) ?: return sendJson(socket, 401, err("no_session"))
+                val obj = parseBody(readBody(input, contentLength))
+                val preset = obj.optString("preset")
+                val ok = session.requestQuality(preset)
+                sendJson(socket, if (ok) 200 else 400, JSONObject().put("ok", ok).toString())
+            }
+
             method == "POST" && path == "/api/profile" -> {
                 val session = sessionOf(sidHeader, querySid, cookie) ?: return sendJson(socket, 401, err("no_session"))
                 val obj = parseBody(readBody(input, contentLength))

@@ -299,6 +299,11 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         _events.tryEmit(UiEvent.LeftRoom)
     }
 
+    /** 播放端主动切换清晰度（通过控制通道通知共享端无缝重配编码器）。 */
+    fun requestQuality(quality: VideoEncoderConfig.Quality) {
+        controller?.requestQuality(quality)
+    }
+
     fun leaveRoom() {
         leaving = true
         stopWatching()
@@ -464,6 +469,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 ticket = c.currentTicket(),
                 userId = selfId,
             )
+            activeSurface?.takeIf { it.isValid }?.let { session.attachSurface(it) }
         }
     }
 
@@ -481,10 +487,22 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    @Volatile private var activeSurface: Surface? = null
+
     fun attachSurface(surface: Surface?) {
         if (surface != null) {
+            activeSurface = surface
             mediaSession?.attachSurface(surface)
         } else {
+            activeSurface = null
+            mediaSession?.detachSurface()
+        }
+    }
+
+    /** 仅当销毁的 Surface 仍是当前活跃 Surface 时才解绑，防止半屏/全屏/PiP 切换时旧页面踩死新 Surface。 */
+    fun detachSurfaceIfSame(surface: Surface) {
+        if (activeSurface === surface) {
+            activeSurface = null
             mediaSession?.detachSurface()
         }
     }
