@@ -577,9 +577,20 @@ class WebPortalServer(
         JSONObject().put("ok", false).put("error", code).put("message", message).toString()
 
     private fun sendCorsPreflight(socket: Socket) {
-        val cors = "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-            "Access-Control-Max-Age: 600\r\n"
-        sendBytes(socket, 204, "text/plain; charset=utf-8", ByteArray(0), extraHeaders = cors)
+        runCatching {
+            val head = buildString {
+                append("HTTP/1.1 204 No Content\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+                append("Access-Control-Allow-Headers: Content-Type, X-LV-SID\r\n")
+                append("Access-Control-Max-Age: 600\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            val out = BufferedOutputStream(socket.getOutputStream())
+            out.write(head.toByteArray(Charsets.US_ASCII))
+            out.flush()
+        }
+        runCatching { socket.close() }
     }
 
     private fun sendJson(socket: Socket, code: Int, body: String, extraHeaders: String = "") {
@@ -1063,8 +1074,8 @@ function apiAt(origin,path,body,timeoutMs){
   var base=origin||S.apiOrigin||location.origin;
   var sameOrigin=(base===location.origin);
   var url=sameOrigin?path:(base+path);
-  var opts={method:body?'POST':'GET',credentials:sameOrigin?'same-origin':'omit',
-    headers:authHeaders(body?{'Content-Type':'application/json'}:null)};
+  var headers=path==='/api/rooms'?{}:authHeaders(body?{'Content-Type':'application/json'}:null);
+  var opts={method:body?'POST':'GET',credentials:sameOrigin?'same-origin':'omit',headers:headers};
   if(body){opts.body=JSON.stringify(body)}
   var timer=null;
   if(timeoutMs&&typeof AbortController!=='undefined'){

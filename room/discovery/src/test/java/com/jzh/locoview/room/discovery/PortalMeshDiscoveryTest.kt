@@ -90,4 +90,66 @@ class PortalMeshDiscoveryTest {
         // 所有默认端口节点都离线后，回退到剩余有效节点
         assertEquals(nodeFallbackPort.nodeId, PortalLeaderElection.electLeader(listOf(nodeFallbackPort), 45763)?.nodeId)
     }
+
+    @Test
+    fun `RoomScanner 真实 UDP 收发门户节点公告、BYE 立即摘除与 QUERY 回调`() = kotlinx.coroutines.runBlocking {
+        // 先找两个空闲端口，避免与宿主机端口冲突
+        val portV4 = java.net.DatagramSocket(0).use { it.localPort }
+        val portV6 = java.net.DatagramSocket(0).use { it.localPort }
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        val scanner = RoomScanner(scope, context = null, port = portV4, portV6 = portV6)
+        val querySeen = java.util.concurrent.CountDownLatch(1)
+        scanner.onQuery = { querySeen.countDown() }
+        scanner.start()
+        try {
+            // 等待监听协程绑定完成
+            var waited = 0
+            while (!scanner.status.value.running && waited < 40) {
+                kotlinx.coroutines.delay(50)
+                waited++
+            }
+            assertTrue(scanner.status.value.running, "RoomScanner 应成功绑定测试端口")
+
+            val sender = java.net.DatagramSocket()
+            sender.use { sock ->
+                val loop = java.net.InetAddress.getByName("127.0.0.1")
+                val peerA = PortalPeer("peer-a", "192.168.1.50", 45763)
+                val peerB = PortalPeer("peer-b", "", 45763) // 空地址应由来源 IP 127.0.0.1 兜底
+
+                val pktA = RoomBeacon.encodePortal(RoomBeacon.TYPE_PORTAL_ANNOUNCE, peerA)
+                val pktB = RoomBeacon.encodePortal(RoomBeacon.TYPE_PORTAL_ANNOUNCE, peerB)
+                sock.send(java.net.DatagramPacket(pktA, pktA.size, loop, portV4))
+                sock.send(java.net.DatagramPacket(pktB, pktB.size, loop, portV4))
+
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (scanner.portalPeers.value.size < 2 && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(30)
+                }
+                val peers = scanner.portalPeers.value
+                assertEquals(2, peers.size, "应发现 2 个门户节点: $peers")
+                assertEquals("192.168.1.50", peers.first { it.nodeId == "peer-a" }.hostAddress)
+                assertEquals("127.0.0.1", peers.first { it.nodeId == "peer-b" }.hostAddress)
+
+                // 发送 TYPE_PORTAL_BYE 应立刻摘除 peer-a
+                val byeA = RoomBeacon.encodePortal(RoomBeacon.TYPE_PORTAL_BYE, peerA)
+                sock.send(java.net.DatagramPacket(byeA, byeA.size, loop, portV4))
+                val byeDeadline = System.currentTimeMillis() + 2_000L
+                while (scanner.portalPeers.value.any { it.nodeId == "peer-a" } && System.currentTimeMillis() < byeDeadline) {
+                    kotlinx.coroutines.delay(30)
+                }
+                assertFalse(scanner.portalPeers.value.any { it.nodeId == "peer-a" }, "收到 BYE 后应立即移除 peer-a")
+                assertEquals(1, scanner.portalPeers.value.size)
+
+                // 发送 TYPE_QUERY 应触发 onQuery 回调
+                val q = RoomBeacon.encode(RoomBeacon.TYPE_QUERY, null)
+                sock.send(java.net.DatagramPacket(q, q.size, loop, portV4))
+                assertTrue(querySeen.await(2, java.util.concurrent.TimeUnit.SECONDS), "收到 TYPE_QUERY 应触发 onQuery")
+            }
+        } finally {
+            scanner.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
 }
