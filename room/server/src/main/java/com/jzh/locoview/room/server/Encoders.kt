@@ -33,6 +33,7 @@ fun encodeMember(m: Member): JsonObject = buildJsonObject {
     put("role", JsonPrimitive(m.role.name))
     put("joinedAtMs", JsonPrimitive(m.joinedAtMs))
     put("watchingMedia", JsonPrimitive(m.watchingMedia))
+    put("isBrowser", JsonPrimitive(m.isBrowser))
 }
 
 fun encodeSharing(s: SharingState): JsonObject = buildJsonObject {
@@ -50,6 +51,7 @@ fun encodeSharing(s: SharingState): JsonObject = buildJsonObject {
     put("sharerAddress", JsonPrimitive(s.sharerAddress))
     put("startedAtMs", JsonPrimitive(s.startedAtMs))
     put("mediaPort", JsonPrimitive(s.mediaPort))
+    put("sharerPortalPort", JsonPrimitive(s.sharerPortalPort))
 }
 
 fun encodeRoomState(st: RoomState): JsonObject = buildJsonObject {
@@ -64,6 +66,7 @@ fun encodeRoomState(st: RoomState): JsonObject = buildJsonObject {
     put("hostAddress", JsonPrimitive(st.summary.hostAddress))
     put("controlPort", JsonPrimitive(st.summary.controlPort))
     put("mediaPort", JsonPrimitive(st.summary.mediaPort))
+    put("portalPort", JsonPrimitive(st.summary.portalPort))
     put("open", JsonPrimitive(st.summary.open))
     put("sharing", encodeSharing(st.summary.sharing))
     putJsonArray("members") { st.members.forEach { add(encodeMember(it)) } }
@@ -85,6 +88,7 @@ fun decodeMembers(arr: JsonArray): List<Member> = arr.mapNotNull { el ->
         joinedAtMs = o.long("joinedAtMs") ?: 0L,
         lastSeenMs = o.long("lastSeenMs") ?: 0L,
         watchingMedia = o.bool("watchingMedia") ?: false,
+        isBrowser = o.bool("isBrowser") ?: false,
     )
 }
 

@@ -148,7 +148,18 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            _profile.value = userStore.ensureProfile()
+            val p = userStore.ensureProfile()
+            _profile.value = p
+            userStore.webPortalEnabled.collect { enabled ->
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    if (enabled) {
+                        container.webPortal.start(p.id.value)
+                        container.scanner.start()
+                    } else {
+                        container.webPortal.stop()
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             userStore.displayMode.collect { _prefs.value = _prefs.value.copy(displayMode = it) }
@@ -401,10 +412,11 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** 开关应用级浏览器门户（涉及 socket 绑定与 mDNS 700ms 探测，必须在 IO 线程执行）。 */
+    /** 开关去中心化浏览器门户（持久化偏好，并在 IO 线程启停服务）。 */
     fun setWebPortalEnabled(enabled: Boolean) {
         val id = selfId.orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
+            userStore.setWebPortalEnabled(enabled)
             if (enabled) {
                 container.webPortal.start(id)
                 container.scanner.start()

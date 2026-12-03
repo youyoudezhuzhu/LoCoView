@@ -122,4 +122,14 @@ class WebStreamClientTest {
             assertTrue(closedLatch.await(2, TimeUnit.SECONDS))
         }
     }
+
+    @Test
+    fun `portalOriginOf 正确格式化 IPv4 与 IPv6 并过滤链路本地带 zone 的地址`() {
+        assertEquals("http://192.168.1.25:45763", WebPortalServer.portalOriginOf("192.168.1.25", 45763))
+        assertEquals("http://[fd00::12]:45763", WebPortalServer.portalOriginOf("fd00::12", 45763))
+        assertEquals("", WebPortalServer.portalOriginOf("fe80::1%wlan0", 45763))
+        assertEquals("", WebPortalServer.portalOriginOf("fe80::1234", 45763))
+        assertEquals("", WebPortalServer.portalOriginOf("", 45763))
+        assertEquals("", WebPortalServer.portalOriginOf("192.168.1.25", 0))
+    }
 }

@@ -403,7 +403,13 @@ class ScreenSharePipeline(
      *         如果连回退都失败，会停止管线并回调 [onStopped]。
      */
     @Synchronized
-    fun changeQuality(width: Int, height: Int, fps: Int, bitrateBps: Int): SourceInfo? {
+    fun changeQuality(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateBps: Int,
+        codec: com.jzh.locoview.core.model.VideoCodecPreference? = null,
+    ): SourceInfo? {
         if (!started) return null
         if (patternMode) {
             // 图样模式没有 VirtualDisplay 可重建；码率仍可单独调（setBitrate）。
@@ -417,6 +423,7 @@ class ScreenSharePipeline(
             targetHeight = height,
             targetFps = fps,
             videoBitrateBps = bitrateBps,
+            codec = codec ?: base.codec,
         )
 
         // 不释放 VirtualDisplay：Android 14 上释放唯一显示会让 MediaProjection

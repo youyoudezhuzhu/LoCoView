@@ -1,5 +1,6 @@
 package com.jzh.locoview.room.discovery
 
+import com.jzh.locoview.core.model.PortalPeer
 import com.jzh.locoview.core.model.RoomSummary
 import com.jzh.locoview.core.network.WireProtocol
 import java.net.DatagramPacket
@@ -25,10 +26,11 @@ import java.net.NetworkInterface
  * 报文设计（单包，必须能塞进 512 字节以免分片）：
  * ```
  *  0..3   magic "LCVD"
- *  4      type: 1=ANNOUNCE(房主播), 2=QUERY(客户端查), 3=BYE(房主下线)
+ *  4      type: 1=ANNOUNCE(房主播), 2=QUERY(客户端查), 3=BYE(房主下线),
+ *               4=PORTAL_ANNOUNCE(门户节点在线), 5=PORTAL_BYE(门户节点下线)
  *  5      version
  *  6..7   payloadLength (u16)
- *  8..    payload: JSON(RoomSummary)
+ *  8..    payload: JSON(RoomSummary 或 PortalPeer)
  * ```
  * **注意**：报文里绝对不能有房间密码或其哈希（需求 14），只有 [RoomSummary.hasPassword]。
  */
@@ -39,6 +41,8 @@ object RoomBeacon {
     const val TYPE_ANNOUNCE: Byte = 1
     const val TYPE_QUERY: Byte = 2
     const val TYPE_BYE: Byte = 3
+    const val TYPE_PORTAL_ANNOUNCE: Byte = 4
+    const val TYPE_PORTAL_BYE: Byte = 5
 
     const val DISCOVERY_PORT = 47810
 
@@ -62,6 +66,16 @@ object RoomBeacon {
     fun encode(type: Byte, summary: RoomSummary?): ByteArray {
         val payload = if (summary == null) ByteArray(0)
         else WireProtocol.json.encodeToString(RoomSummary.serializer(), summary).toByteArray(Charsets.UTF_8)
+        return pack(type, payload)
+    }
+
+    fun encodePortal(type: Byte, peer: PortalPeer): ByteArray {
+        require(type == TYPE_PORTAL_ANNOUNCE || type == TYPE_PORTAL_BYE) { "非门户报文类型: $type" }
+        val payload = WireProtocol.json.encodeToString(PortalPeer.serializer(), peer).toByteArray(Charsets.UTF_8)
+        return pack(type, payload)
+    }
+
+    private fun pack(type: Byte, payload: ByteArray): ByteArray {
         require(payload.size + HEADER_BYTES <= MAX_BEACON_BYTES) { "发现报文过大: ${payload.size}" }
         val buf = ByteArray(HEADER_BYTES + payload.size)
         buf[0] = (MAGIC ushr 24).toByte()
@@ -76,7 +90,7 @@ object RoomBeacon {
         return buf
     }
 
-    data class Decoded(val type: Byte, val summary: RoomSummary?)
+    data class Decoded(val type: Byte, val summary: RoomSummary?, val portal: PortalPeer? = null)
 
     fun decode(data: ByteArray, length: Int): Decoded? {
         if (length < HEADER_BYTES || length > MAX_BEACON_BYTES) return null
@@ -89,6 +103,18 @@ object RoomBeacon {
         val type = data[4]
         val plen = ((data[6].toInt() and 0xFF) shl 8) or (data[7].toInt() and 0xFF)
         if (plen + HEADER_BYTES > length) return null
+        if (type == TYPE_PORTAL_ANNOUNCE || type == TYPE_PORTAL_BYE) {
+            if (plen == 0) return null
+            val peer = try {
+                WireProtocol.json.decodeFromString(
+                    PortalPeer.serializer(),
+                    String(data, HEADER_BYTES, plen, Charsets.UTF_8),
+                )
+            } catch (t: Throwable) {
+                return null
+            }
+            return Decoded(type, summary = null, portal = peer)
+        }
         val summary = if (plen == 0) null else try {
             WireProtocol.json.decodeFromString(
                 RoomSummary.serializer(),
@@ -97,6 +123,6 @@ object RoomBeacon {
         } catch (t: Throwable) {
             return null
         }
-        return Decoded(type, summary)
+        return Decoded(type, summary, portal = null)
     }
 }

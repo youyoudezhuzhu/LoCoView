@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LoCoView 图标背景：影院暗场底色 + 暖琥珀放映光晕 + 局域网青绿微光。
+  纯矢量渐变，适配所有分辨率与自适应裁剪形状。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 深墨影院底色渐变 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#1D2432" />
+                <item android:offset="0.55" android:color="#11151D" />
+                <item android:offset="1.0" android:color="#090B0F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 暖琥珀放映机环境光晕 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="50"
+                android:centerY="56"
+                android:gradientRadius="52"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#40FFB45C" />
+                <item android:offset="0.45" android:color="#18E89A3E" />
+                <item android:offset="1.0" android:color="#00000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 右上角局域网同步青绿微光 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="76"
+                android:centerY="38"
+                android:gradientRadius="32"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#2679D7C6" />
+                <item android:offset="1.0" android:color="#00000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -138,6 +138,7 @@ class NsdRoomPublisher(context: Context) {
             append(sh.captureWidth).append('x').append(sh.captureHeight).append('@').append(sh.captureFps)
             append('|').append(sh.codecMime).append('|').append(sh.bitrateBps)
             append('|').append(sh.hasAudio).append('|').append(sh.sharerAddress)
+            append('|').append(s.portalPort).append('|').append(sh.sharerPortalPort)
         }
     }
 

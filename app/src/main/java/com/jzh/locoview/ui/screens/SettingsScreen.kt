@@ -274,24 +274,42 @@ fun SettingsScreen(
                         },
                     )
                     if (webPortal.enabled) {
+                        LcDivider(Modifier.padding(horizontal = 18.dp))
+                        SettingRow(
+                            title = "去中心化节点",
+                            subtitle = when {
+                                webPortal.isLeader ->
+                                    "入口主节点 · 局域网共 ${webPortal.peerCount.coerceAtLeast(1)} 台在线"
+                                webPortal.leaderHost.isNotBlank() ->
+                                    "协同节点（主节点 ${webPortal.leaderHost} 离线后自动接管）· 共 ${webPortal.peerCount} 台"
+                                else -> "正在协同局域网节点…"
+                            },
+                            icon = Icons.Rounded.Wifi,
+                            trailing = {
+                                TagChip(
+                                    text = if (webPortal.isLeader) "主节点" else "协同",
+                                    selected = webPortal.isLeader,
+                                )
+                            },
+                        )
                         if (webPortal.domainUrl.isNotBlank()) {
                             LcDivider(Modifier.padding(horizontal = 18.dp))
                             SettingRow(
-                                title = "局域网域名",
+                                title = "统一局域网域名",
                                 subtitle = webPortal.domainUrl,
                                 icon = Icons.Rounded.Language,
                             )
                         }
                         LcDivider(Modifier.padding(horizontal = 18.dp))
                         SettingRow(
-                            title = "浏览器观众",
+                            title = "本机浏览器观众",
                             subtitle = "${webPortal.sessions} 个会话 · ${webPortal.viewers} 路画面",
                             icon = Icons.Rounded.Wifi,
                         )
                         Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 14.dp)) {
                             Text(
-                                text = "浏览器可以选房间、加入观看、聊天、改昵称头像和弹幕样式，" +
-                                    "但不能发起共享。开启期间屏幕共享会自动使用 H.264，浏览器才能解码。",
+                                text = "同局域网的所有安卓端默认协同提供浏览器入口，并自动选出主节点响应统一域名；" +
+                                    "浏览器可搜索全部房间并直连目标房主/共享者，只能观看不能发起共享。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             )

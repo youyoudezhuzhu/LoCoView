@@ -3,14 +3,15 @@ package com.jzh.locoview.web
 import com.jzh.locoview.AppContainer
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.model.JoinOutcome
+import com.jzh.locoview.core.model.PortalPeer
 import com.jzh.locoview.core.model.RoomSummary
-import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.core.network.LanAddress
+import com.jzh.locoview.room.discovery.PortalAdvertiser
+import com.jzh.locoview.room.discovery.PortalLeaderElection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,14 +33,17 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
- * 应用级 Web 门户：浏览器在局域网内打开 `http://<手机IP>:端口/`，
- * 可以看到附近房间、加入、观看、聊天、改昵称头像和弹幕设置。
+ * 去中心化应用级 Web 门户：每台 Android 端默认启动轻量 HTTP 节点，
+ * 浏览器打开任意节点或局域网统一域名即可发现全部房间并直连观看。
  *
- * 与旧的"房间内浏览器模式"的区别：
- * - 门户属于**应用**，不要求本机正在共享，也不要求本机在房间内；
- * - 浏览器可以加入**任意**发现到的房间（本机作为代理替它建立 RoomClient）；
- * - 浏览器**只能观看**，不提供共享入口；
- * - 播放器使用标准 `<video>` + MSE，支持原生控制条、全屏与画中画。
+ * 去中心化机制：
+ * - **全员平等节点**：每台 Android 端都在监听端口并通过 [PortalAdvertiser] 互相发现；
+ * - **自动选主**：通过 [PortalLeaderElection] 确定性选出唯一 Leader 响应 `locoview.local`，
+ *   Leader 离线后其余节点自动接管，无单点故障；
+ * - **直连去中转**：加入房间时浏览器优先直连共享者或房主的门户节点（同属局域网 HTTP + CORS），
+ *   避免 `B → A → 浏览器` 的三角路由；若目标未开启门户，则透明回退到当前节点代理；
+ * - **前端故障转移**：`/api/rooms` 下发所有在线门户节点，当前入口失联时网页自动切换备用节点；
+ * - **只观看不共享**：浏览器不提供共享入口，且在控制协议层标记 `isBrowser=true`。
  */
 class WebPortalServer(
     private val container: AppContainer,
@@ -52,8 +56,16 @@ class WebPortalServer(
         val sessions: Int = 0,
         val viewers: Int = 0,
         val error: String? = null,
-        /** mDNS 域名（`locoview.local`，重名时为 `locoview-<短ID>.local`），不可用时为空。 */
+        /** mDNS 域名（`locoview.local`，仅在存在入口主节点时非空）。 */
         val domain: String = "",
+        /** 本机当前是否担任局域网统一入口主节点（响应 locoview.local）。 */
+        val isLeader: Boolean = false,
+        /** 当前局域网内在线的去中心化门户节点总数（含本机）。 */
+        val peerCount: Int = 0,
+        /** 当前入口主节点的局域网 IP（协同节点模式下展示给用户）。 */
+        val leaderHost: String = "",
+        /** 当前入口主节点的门户端口。 */
+        val leaderPort: Int = DEFAULT_PORT,
     ) {
         val url: String
             get() = if (enabled && host.isNotBlank() && port > 0) {
@@ -61,21 +73,31 @@ class WebPortalServer(
             } else ""
 
         val domainUrl: String
-            get() = if (enabled && domain.isNotBlank() && port > 0) {
-                "http://$domain:$port/"
-            } else ""
+            get() {
+                val p = if (isLeader) port else leaderPort
+                return if (enabled && domain.isNotBlank() && p > 0) "http://$domain:$p/" else ""
+            }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var ticker: Job? = null
+    private var electionJob: Job? = null
     private var mdns: MdnsPortalResponder? = null
+    private val leaderLock = Any()
+    @Volatile private var leaderActive = false
     @Volatile private var running = false
+    @Volatile private var nodeId: String = ""
+    @Volatile private var startedAtMs: Long = 0L
 
+    private val advertiser = PortalAdvertiser(container.discoveryScope)
     private val sessions = ConcurrentHashMap<String, WebRoomSession>()
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
+
+    /** 当前门户监听端口（未启动时返回 0）。 */
+    fun activePort(): Int = if (running) serverSocket?.localPort ?: 0 else 0
 
     fun start(deviceId: String = ""): State {
         if (running) return _state.value
@@ -95,15 +117,43 @@ class WebPortalServer(
         }
         serverSocket = bound
         running = true
-        // 门户需要持续发现附近房间；即使 App 已进入某个房间也要继续扫描。
+        nodeId = deviceId.trim().ifBlank { randomId() }
+        startedAtMs = System.currentTimeMillis()
+        // 门户需要持续发现附近房间与其它门户节点；即使 App 已进入某个房间也要继续扫描。
         runCatching { container.scanner.start() }
+        container.scanner.onQuery = { advertiser.announceNow() }
         val host = LanAddress.primaryHostAddress().orEmpty()
-        _state.value = State(enabled = true, host = host, port = bound.localPort)
-        // mDNS 域名是可选增强：绑定失败（端口被系统 mdnsd 占用等）时仍然保留 IP 入口。
-        mdns = runCatching {
-            MdnsPortalResponder(container.appContext, deviceId, bound.localPort)
-                .also { if (it.start() != null) _state.value = _state.value.copy(domain = it.hostname) }
-        }.onFailure { L.w(TAG, "mDNS 域名启动失败: ${it.message}") }.getOrNull()
+        _state.value = State(
+            enabled = true,
+            host = host,
+            port = bound.localPort,
+            peerCount = if (host.isNotBlank()) 1 else 0,
+            leaderPort = bound.localPort,
+        )
+        // 若本机当前是房主，立即把门户端口写入房间摘要，方便浏览器直连。
+        runCatching { container.session?.server?.updatePortalPort(bound.localPort) }
+        // 广播本机门户节点，并催促在线邻居立刻回复，加速选主收敛。
+        scope.launch {
+            advertiser.publish(
+                PortalPeer(
+                    nodeId = nodeId,
+                    hostAddress = host,
+                    portalPort = bound.localPort,
+                    startedAtMs = startedAtMs,
+                ),
+                hostSupplier = { LanAddress.primaryHostAddress().orEmpty() },
+            )
+            container.scanner.requestRefresh()
+        }
+        // 去中心化选主：短暂停顿等待邻居响应，随后根据发现集合决定是否启用 mDNS。
+        electionJob = scope.launch {
+            delay(ELECTION_SETTLE_MS)
+            if (!isActive || !running) return@launch
+            reconcileLeadership()
+            container.scanner.portalPeers.collect {
+                if (running) reconcileLeadership()
+            }
+        }
         acceptThread = thread(name = "locoview-portal-accept", isDaemon = true) {
             acceptLoop(bound)
         }
@@ -118,22 +168,21 @@ class WebPortalServer(
                     s.closeNow()
                     L.i(TAG, "回收闲置浏览器会话 ${s.id.take(8)}（${s.browserAddress}）")
                 }
-                _state.value = _state.value.copy(
-                    sessions = sessions.size,
-                    viewers = sessions.values.sumOf { it.streamCount() },
-                    host = LanAddress.primaryHostAddress().orEmpty(),
-                )
+                reconcileLeadership()
             }
         }
-        L.i(TAG, "浏览器门户已启动 ${_state.value.url}")
+        L.i(TAG, "去中心化浏览器门户已启动 ${_state.value.url} (nodeId=${nodeId.take(8)})")
         return _state.value
     }
 
     fun stop() {
         running = false
-        runCatching { mdns?.stop() }
-        mdns = null
+        container.scanner.onQuery = null
+        electionJob?.cancel(); electionJob = null
         ticker?.cancel(); ticker = null
+        stopResponders()
+        runCatching { container.session?.server?.updatePortalPort(0) }
+        scope.launch { runCatching { advertiser.stop() } }
         sessions.values.forEach { it.closeNow() }
         sessions.clear()
         runCatching { serverSocket?.close() }
@@ -141,6 +190,82 @@ class WebPortalServer(
         acceptThread = null
         _state.value = State()
         L.i(TAG, "浏览器门户已停止")
+    }
+
+    private fun selfPeer(host: String = LanAddress.primaryHostAddress().orEmpty()): PortalPeer? {
+        val port = activePort()
+        if (!running || port !in 1..65535 || host.isBlank() || nodeId.isBlank()) return null
+        return PortalPeer(
+            nodeId = nodeId,
+            hostAddress = host,
+            portalPort = port,
+            startedAtMs = startedAtMs,
+        )
+    }
+
+    private fun reconcileLeadership() {
+        val port = activePort()
+        if (!running || port !in 1..65535) return
+        val host = LanAddress.primaryHostAddress().orEmpty()
+        val self = selfPeer(host)
+        val allPeers = PortalLeaderElection.mergePeers(self, container.scanner.portalPeers.value)
+        val leader = PortalLeaderElection.electLeader(allPeers, preferredPort)
+        val shouldLead = self != null && leader?.nodeId == self.nodeId
+
+        var domain = ""
+        synchronized(leaderLock) {
+            if (!running) {
+                stopRespondersLocked()
+                return
+            }
+            if (shouldLead && !leaderActive) {
+                startRespondersLocked(port)
+                leaderActive = true
+                L.i(TAG, "当选局域网门户入口主节点 (${nodeId.take(8)}, 共 ${allPeers.size} 个节点)")
+            } else if (!shouldLead && leaderActive) {
+                stopRespondersLocked()
+                leaderActive = false
+                L.i(TAG, "转为协同节点，当前入口主节点为 ${leader?.hostAddress}:${leader?.portalPort}")
+            }
+            if (shouldLead) {
+                domain = mdns?.hostname.orEmpty()
+            } else if (leader != null) {
+                domain = DEFAULT_DOMAIN
+            }
+        }
+
+        _state.value = _state.value.copy(
+            enabled = true,
+            host = host,
+            port = port,
+            sessions = sessions.size,
+            viewers = sessions.values.sumOf { it.streamCount() },
+            domain = domain,
+            isLeader = shouldLead,
+            peerCount = allPeers.size,
+            leaderHost = leader?.hostAddress.orEmpty(),
+            leaderPort = leader?.portalPort ?: port,
+        )
+    }
+
+    private fun startRespondersLocked(port: Int) {
+        // mDNS 域名是可选增强：绑定失败（端口被系统 mdnsd 占用等）时仍然保留 IP 入口。
+        mdns = runCatching {
+            MdnsPortalResponder(container.appContext, nodeId, port)
+                .takeIf { it.start() != null }
+        }.onFailure { L.w(TAG, "mDNS 域名启动失败: ${it.message}") }.getOrNull()
+    }
+
+    private fun stopResponders() {
+        synchronized(leaderLock) {
+            stopRespondersLocked()
+            leaderActive = false
+        }
+    }
+
+    private fun stopRespondersLocked() {
+        runCatching { mdns?.stop() }
+        mdns = null
     }
 
     private fun acceptLoop(ss: ServerSocket) {
@@ -198,6 +323,9 @@ class WebPortalServer(
             ?.substringAfter('=')
 
         when {
+            method == "OPTIONS" ->
+                sendCorsPreflight(socket)
+
             method == "GET" && (path == "/" || path == "/index.html") ->
                 sendHtml(socket, PORTAL_HTML)
 
@@ -312,15 +440,47 @@ class WebPortalServer(
         }
         if (current != null) list[current.roomId] = current
         val fallbackHost = LanAddress.primaryHostAddress().orEmpty()
+        val self = selfPeer(fallbackHost)
+        val allPeers = PortalLeaderElection.mergePeers(self, container.scanner.portalPeers.value)
+        val peerPortByHost = allPeers.associate { it.hostAddress to it.portalPort }
+        val st = _state.value
+
+        val peersArr = JSONArray()
+        allPeers.forEach { p ->
+            val origin = portalOriginOf(p.hostAddress, p.portalPort)
+            if (origin.isNotEmpty()) {
+                peersArr.put(JSONObject().apply {
+                    put("nodeId", p.nodeId)
+                    put("host", p.hostAddress)
+                    put("port", p.portalPort)
+                    put("origin", origin)
+                })
+            }
+        }
+
         val arr = JSONArray()
         list.values.forEach { r ->
+            val resolvedHost = r.hostAddress.ifBlank { fallbackHost }
+            val resolvedPortalPort = when {
+                r.portalPort in 1..65535 -> r.portalPort
+                else -> peerPortByHost[resolvedHost] ?: 0
+            }
+            val sharerAddr = r.sharing.sharerAddress
+            val resolvedSharerPortalPort = when {
+                r.sharing.sharerPortalPort in 1..65535 -> r.sharing.sharerPortalPort
+                sharerAddr.isNotBlank() -> peerPortByHost[sharerAddr] ?: 0
+                else -> 0
+            }
             arr.put(JSONObject().apply {
                 put("roomId", r.roomId)
                 put("name", r.name)
                 put("host", r.hostNickname)
                 put("hostAvatar", r.hostAvatar)
-                put("hostAddress", r.hostAddress.ifBlank { fallbackHost })
+                put("hostAddress", resolvedHost)
                 put("controlPort", r.controlPort)
+                put("portalPort", resolvedPortalPort)
+                put("sharerAddress", sharerAddr)
+                put("sharerPortalPort", resolvedSharerPortalPort)
                 put("members", r.memberCount)
                 put("maxMembers", r.maxMembers)
                 put("hasPassword", r.hasPassword)
@@ -330,7 +490,17 @@ class WebPortalServer(
                 put("codec", r.sharing.codecMime)
             })
         }
-        return JSONObject().put("rooms", arr)
+        return JSONObject()
+            .put("rooms", arr)
+            .put("peers", peersArr)
+            .put("self", JSONObject().apply {
+                put("nodeId", nodeId)
+                put("host", fallbackHost)
+                put("port", activePort())
+                put("isLeader", st.isLeader)
+                put("peerCount", allPeers.size)
+                put("domain", st.domain)
+            })
     }
 
     private fun sessionOf(sidHeader: String?, querySid: String?, cookie: String?): WebRoomSession? {
@@ -380,6 +550,23 @@ class WebPortalServer(
     private fun err(code: String, message: String = code): String =
         JSONObject().put("ok", false).put("error", code).put("message", message).toString()
 
+    private fun sendCorsPreflight(socket: Socket) {
+        runCatching {
+            val head = buildString {
+                append("HTTP/1.1 204 No Content\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+                append("Access-Control-Allow-Headers: Content-Type, X-LV-SID\r\n")
+                append("Access-Control-Max-Age: 600\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            val out = BufferedOutputStream(socket.getOutputStream())
+            out.write(head.toByteArray(Charsets.US_ASCII))
+            out.flush()
+        }
+        runCatching { socket.close() }
+    }
+
     private fun sendJson(socket: Socket, code: Int, body: String, extraHeaders: String = "") {
         sendBytes(socket, code, "application/json; charset=utf-8", body.toByteArray(), extraHeaders)
     }
@@ -406,6 +593,8 @@ class WebPortalServer(
                 append("Content-Type: $contentType\r\n")
                 append("Content-Length: ${body.size}\r\n")
                 append("X-Content-Type-Options: nosniff\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Headers: Content-Type, X-LV-SID\r\n")
                 if (!cache) append("Cache-Control: no-store\r\n")
                 append(extraHeaders)
                 append("Connection: close\r\n\r\n")
@@ -419,7 +608,7 @@ class WebPortalServer(
     }
 
     private fun reason(code: Int): String = when (code) {
-        200 -> "OK"; 400 -> "Bad Request"; 401 -> "Unauthorized"; 403 -> "Forbidden"
+        200 -> "OK"; 204 -> "No Content"; 400 -> "Bad Request"; 401 -> "Unauthorized"; 403 -> "Forbidden"
         404 -> "Not Found"; 409 -> "Conflict"; 410 -> "Gone"; 429 -> "Too Many Requests"
         502 -> "Bad Gateway"; 503 -> "Service Unavailable"; else -> "OK"
     }
@@ -433,10 +622,21 @@ class WebPortalServer(
     companion object {
         private const val TAG = "WebPortal"
         const val DEFAULT_PORT = 45763
+        private const val DEFAULT_DOMAIN = "locoview.local"
         private const val MAX_SESSIONS = 8
         private val SID_REGEX = Regex("[0-9a-f]{32}")
+        /** 启动后等待邻居回复 TYPE_QUERY 的选主稳定窗口。 */
+        private const val ELECTION_SETTLE_MS = 1_200L
         /** 浏览器关标签页后不再轮询，超过这个时间就回收会话。 */
         private const val SESSION_IDLE_MS = 30_000L
+
+        /** 把局域网地址与端口构造成浏览器可用的 HTTP origin；过滤带 zone id 的 IPv6 链路本地地址。 */
+        internal fun portalOriginOf(host: String, port: Int): String {
+            val clean = host.trim().removePrefix("[").removeSuffix("]")
+            if (clean.isBlank() || port !in 1..65535) return ""
+            if (clean.contains('%') || clean.startsWith("fe80:", ignoreCase = true)) return ""
+            return "http://${LanAddress.formatHostPort(clean, port)}"
+        }
 
         /**
          * 门户页面。单文件、无外部依赖（局域网可能没有外网）。
@@ -451,6 +651,7 @@ class WebPortalServer(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0E1014">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23FFDA9E'/%3E%3Cstop offset='.5' stop-color='%23FFB45C'/%3E%3Cstop offset='1' stop-color='%23DA791C'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='18' y='18' width='72' height='72' rx='18' fill='%2311151D'/%3E%3Crect x='37' y='32' width='44' height='32' rx='9' fill='%232D3648' stroke='%23FFE2BB' stroke-opacity='.35' stroke-width='1.4'/%3E%3Ccircle cx='73.2' cy='39.8' r='2.5' fill='%2379D7C6'/%3E%3Crect x='27.5' y='40.5' width='46' height='34' rx='9.5' fill='url(%23g)'/%3E%3Cpath fill='%2311151D' d='M44,51.3 Q44,48.7 46.25,50 L57.05,56.2 Q59.3,57.5 57.05,58.8 L46.25,65 Q44,66.3 44,63.7 Z'/%3E%3C/svg%3E">
 <title>LoCoView · 局域网同屏</title>
 <style>
   :root{
@@ -655,7 +856,7 @@ class WebPortalServer(
   <section class="hero">
     <h1>局域网一起看</h1>
     <p>选择附近房间加入观看。浏览器只负责观看，不能发起共享；改昵称、发表情、看弹幕都可以。</p>
-    <span class="pill"><span class="dot"></span>仅同一局域网 · 无账号 · 无云端</span>
+    <span class="pill" id="meshPill"><span class="dot"></span>仅同一局域网 · 去中心化 · 无账号</span>
   </section>
   <div class="section-head"><h2>附近房间<span class="auto">每 3 秒自动刷新</span></h2><button id="refreshBtn">刷新</button></div>
   <div class="rooms" id="rooms"></div>
@@ -666,7 +867,7 @@ class WebPortalServer(
       <button id="manualBtn">加入</button>
     </div>
   </div>
-  <p class="note">发现依赖房主手机的 UDP 广播 / mDNS。若列表为空，可让房主在 App 里打开邀请页查看地址，或连接同一热点后再试。</p>
+  <p class="note">发现依赖局域网 UDP 广播 / mDNS，所有在线手机节点协同工作；加入房间时自动直连目标房主/共享者，当前入口离线时自动切换至备用节点。</p>
 </div>
 
 <div id="view-room">
@@ -744,7 +945,7 @@ class WebPortalServer(
     </div>
     <p class="hint">弹幕与直播浮层只影响本浏览器，不会改变其他观众或手机端的设置。</p>
   </div>
-  <p class="note">浏览器只能观看视频，不能共享屏幕；修改昵称头像会同步到当前房间。关闭手机端「浏览器访问」后本页将不再可用。</p>
+  <p class="note">浏览器只能观看视频，不能共享屏幕；修改昵称头像会同步到当前房间。当入口手机离线时，本页会自动切换到局域网内其他在线节点。</p>
 </div>
 
 <nav class="tabs" id="tabs">
@@ -765,10 +966,13 @@ class WebPortalServer(
 <script>
 (function(){
 'use strict';
-var LS_UID='lv_uid', LS_NICK='lv_nick', LS_AV='lv_avatar', SS_SID='lv_tab_sid';
+var LS_UID='lv_uid', LS_NICK='lv_nick', LS_AV='lv_avatar', SS_SID='lv_tab_sid', SS_ORIGIN='lv_tab_origin';
+var LS_PEERS='lv_portal_peers';
 var LS_MODE='lv_dm_mode', LS_OPACITY='lv_dm_opacity', LS_FONT='lv_dm_font';
 var AVATARS=['🐼','🦊','🐱','🐶','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐰','🦉','🦄','🐙','🐳','🍿','🎬','🎧','🎮','☕','🍜','🌙','⭐️'];
-var S={joined:false, sid:'', streamGen:0, inRoomSettings:false, room:null, self:null, video:null, chat:[], mode:'live',
+var S={joined:false, sid:'', apiOrigin:location.origin, roomOrigin:'', directMode:false,
+  peers:[], failoverActive:false, peerCount:1, pollFails:0, failingOver:false,
+  streamGen:0, inRoomSettings:false, room:null, self:null, video:null, chat:[], mode:'live',
   opacity:80, fontSize:22, myAvatar:'🐼', myName:'浏览器观众', uid:'', lastChat:'',
   fit:'contain', zoom:100, roomsKey:'',
   started:false, starting:false, pendingJoin:null, pollTimer:null, dmTimers:[]};
@@ -788,11 +992,24 @@ overlay.addEventListener('click',function(){if(S.needTap)resumePlayback()});
 
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
-function setSid(id){
+function buildOrigin(host,port){
+  if(!host||!port||port<=0)return '';
+  var h=String(host).trim().replace(/^\[|\]$/g,'');
+  if(!h||h.indexOf('%')>=0||/^fe80:/i.test(h))return '';
+  return 'http://'+(h.indexOf(':')>=0?'['+h+']':h)+':'+port;
+}
+function isValidOrigin(o){return typeof o==='string'&&/^https?:\/\/[^\/\s]+$/i.test(o)}
+function setRoomSession(id,origin){
   S.sid=id||'';
+  S.roomOrigin=S.sid?(origin||S.apiOrigin||location.origin):'';
   try{
-    if(S.sid) sessionStorage.setItem(SS_SID,S.sid);
-    else sessionStorage.removeItem(SS_SID);
+    if(S.sid){
+      sessionStorage.setItem(SS_SID,S.sid);
+      sessionStorage.setItem(SS_ORIGIN,S.roomOrigin);
+    }else{
+      sessionStorage.removeItem(SS_SID);
+      sessionStorage.removeItem(SS_ORIGIN);
+    }
   }catch(e){}
 }
 function authHeaders(extra){
@@ -800,6 +1017,30 @@ function authHeaders(extra){
   if(extra){for(var k in extra){if(Object.prototype.hasOwnProperty.call(extra,k))h[k]=extra[k]}}
   if(S.sid) h['X-LV-SID']=S.sid;
   return h;
+}
+function mergePeers(incoming){
+  var seen={}, next=[];
+  function add(o){
+    if(isValidOrigin(o)&&!seen[o]){seen[o]=true;next.push(o)}
+  }
+  add(S.apiOrigin);
+  add(location.origin);
+  (incoming||[]).forEach(function(p){
+    if(typeof p==='string') add(p);
+    else if(p&&p.origin) add(p.origin);
+    else if(p&&p.host&&p.port) add(buildOrigin(p.host,p.port));
+  });
+  (S.peers||[]).forEach(add);
+  S.peers=next.slice(0,16);
+  try{localStorage.setItem(LS_PEERS,JSON.stringify(S.peers))}catch(e){}
+}
+function updateMeshPill(){
+  var el=$('meshPill'); if(!el)return;
+  var n=Math.max(1,S.peerCount||S.peers.length||1);
+  var text=S.failoverActive
+    ?('已切换至备用节点 · 局域网 '+n+' 个在线节点')
+    :('仅同一局域网 · 去中心化 · '+n+' 个在线节点');
+  el.innerHTML='<span class="dot"></span>'+esc(text);
 }
 function randomId(){
   if(window.crypto&&crypto.randomUUID) return crypto.randomUUID();
@@ -809,16 +1050,21 @@ function randomId(){
 function loadIdentity(){
   try{
     S.sid=sessionStorage.getItem(SS_SID)||'';
+    var savedOrigin=sessionStorage.getItem(SS_ORIGIN)||'';
+    S.roomOrigin=isValidOrigin(savedOrigin)?savedOrigin:'';
+    var savedPeers=JSON.parse(localStorage.getItem(LS_PEERS)||'[]');
+    if(Array.isArray(savedPeers)) mergePeers(savedPeers);
+    else mergePeers([]);
     S.uid=localStorage.getItem(LS_UID)||''; if(!S.uid){S.uid=randomId();localStorage.setItem(LS_UID,S.uid)}
     S.myName=localStorage.getItem(LS_NICK)||('浏览器'+(Math.floor(Math.random()*900)+100));
     S.myAvatar=localStorage.getItem(LS_AV)||AVATARS[0];
     S.mode=localStorage.getItem(LS_MODE)||'live';
     S.opacity=parseInt(localStorage.getItem(LS_OPACITY)||'80',10);
     S.fontSize=parseInt(localStorage.getItem(LS_FONT)||'22',10);
-  }catch(e){S.uid=S.uid||randomId()}
+  }catch(e){S.uid=S.uid||randomId();mergePeers([])}
   if(!localStorage.getItem(LS_NICK)){try{localStorage.setItem(LS_NICK,S.myName)}catch(e){}}
   if(!localStorage.getItem(LS_AV)){try{localStorage.setItem(LS_AV,S.myAvatar)}catch(e){}}
-  renderIdentity(); renderSettings(); applyDanmakuMode();
+  renderIdentity(); renderSettings(); applyDanmakuMode(); updateMeshPill();
   $('nickInput').value=S.myName;
 }
 function renderIdentity(){
@@ -854,39 +1100,118 @@ function saveIdentity(){
   S.myName=$('nickInput').value.trim()||S.myName;
   try{localStorage.setItem(LS_NICK,S.myName);localStorage.setItem(LS_AV,S.myAvatar)}catch(e){}
   renderIdentity(); renderSettings();
-  if(S.joined){api('/api/profile',{nickname:S.myName,avatar:S.myAvatar}).catch(function(){})}
+  if(S.joined){roomApi('/api/profile',{nickname:S.myName,avatar:S.myAvatar}).catch(function(){})}
 }
-function api(path,body){
-  var opts={method:body?'POST':'GET',credentials:'same-origin',headers:authHeaders(body?{'Content-Type':'application/json'}:null)};
+function apiAt(origin,path,body,timeoutMs){
+  var base=origin||S.apiOrigin||location.origin;
+  var sameOrigin=(base===location.origin);
+  var url=sameOrigin?path:(base+path);
+  var headers=path==='/api/rooms'?{}:authHeaders(body?{'Content-Type':'application/json'}:null);
+  var opts={method:body?'POST':'GET',credentials:sameOrigin?'same-origin':'omit',headers:headers};
   if(body){opts.body=JSON.stringify(body)}
-  return fetch(path,opts).then(function(r){
+  var timer=null;
+  if(timeoutMs&&typeof AbortController!=='undefined'){
+    var ac=new AbortController();
+    opts.signal=ac.signal;
+    timer=setTimeout(function(){ac.abort()},timeoutMs);
+  }
+  return fetch(url,opts).then(function(r){
+    if(timer)clearTimeout(timer);
     return r.json().catch(function(){return {}}).then(function(j){j.httpStatus=r.status;return j});
+  },function(e){
+    if(timer)clearTimeout(timer);
+    throw e;
   });
 }
+function api(path,body){return apiAt(S.apiOrigin,path,body,5000)}
+function roomApi(path,body){return apiAt(S.roomOrigin||S.apiOrigin,path,body,5000)}
 
-// ── 房间列表（自动刷新，列表没变就不重绘） ─────────────
+// ── 房间列表 & 去中心化故障转移（列表没变就不重绘） ─────────
+function renderRoomsData(j,force){
+  if(j&&Array.isArray(j.peers)) mergePeers(j.peers);
+  if(j&&j.self&&typeof j.self.peerCount==='number') S.peerCount=j.self.peerCount;
+  updateMeshPill();
+  var list=(j&&j.rooms)||[]; var box=$('rooms');
+  var key=JSON.stringify(list);
+  if(!force&&key===S.roomsKey&&box.children.length)return;
+  S.roomsKey=key;
+  if(!list.length){box.innerHTML='<div class="empty">还没有发现房间。确认房主已开房、设备在同一 Wi-Fi / 热点。</div>';return}
+  box.innerHTML='';
+  list.forEach(function(r){
+    var d=document.createElement('div'); d.className='room';
+    var hasDirect=!!(buildOrigin(r.sharerAddress,r.sharerPortalPort)||buildOrigin(r.hostAddress,r.portalPort));
+    d.innerHTML='<div class="top"><div class="av">'+esc(r.hostAvatar||'🎬')+'</div><div class="t"><b>'+esc(r.name)+'</b><span>'+esc(r.host||'房主')+' 的放映厅</span></div></div>'+
+      '<div class="meta"><span class="tag">'+((r.members||1))+'/'+(r.maxMembers||8)+' 人</span>'+
+      (r.sharing?'<span class="tag live">● 正在共享</span>':'<span class="tag">待开始</span>')+
+      (r.sharing?'<span class="tag quality">'+esc(r.quality||'')+'</span>':'')+
+      (hasDirect?'<span class="tag">⚡ 直连</span>':'')+
+      (r.hasPassword?'<span class="tag">🔒 密码</span>':'')+'</div>';
+    var go=document.createElement('button'); go.className='go'+(r.open===false?' off':'');
+    go.textContent=r.open===false?'已关闭':'加入观看';
+    if(r.open!==false) go.onclick=function(){beginJoin(r)};
+    d.appendChild(go); box.appendChild(d);
+  });
+}
+function failoverLobby(){
+  if(S.failingOver)return Promise.resolve(false);
+  var candidates=(S.peers||[]).filter(function(o){return o&&o!==S.apiOrigin});
+  if(S.apiOrigin!==location.origin&&candidates.indexOf(location.origin)<0) candidates.unshift(location.origin);
+  if(!candidates.length)return Promise.resolve(false);
+  S.failingOver=true;
+  var idx=0;
+  function next(){
+    if(idx>=candidates.length){S.failingOver=false;return Promise.resolve(false)}
+    var origin=candidates[idx++];
+    return apiAt(origin,'/api/rooms',null,2200).then(function(j){
+      if(j&&Array.isArray(j.rooms)){
+        S.apiOrigin=origin;
+        S.failoverActive=(origin!==location.origin);
+        S.failingOver=false;
+        renderRoomsData(j);
+        return true;
+      }
+      return next();
+    }).catch(function(){return next()});
+  }
+  return next();
+}
 function loadRooms(force){
-  api('/api/rooms').then(function(j){
-    var list=(j&&j.rooms)||[];
-    var key=JSON.stringify(list);
-    if(!force&&key===S.roomsKey)return;
-    S.roomsKey=key;
-    var box=$('rooms');
-    if(!list.length){box.innerHTML='<div class="empty">还没有发现房间。确认房主已开房、设备在同一 Wi-Fi / 热点。</div>';return}
-    box.innerHTML='';
-    list.forEach(function(r){
-      var d=document.createElement('div'); d.className='room';
-      d.innerHTML='<div class="top"><div class="av">'+esc(r.hostAvatar||'🎬')+'</div><div class="t"><b>'+esc(r.name)+'</b><span>'+esc(r.host||'房主')+' 的放映厅</span></div></div>'+
-        '<div class="meta"><span class="tag">'+((r.members||1))+'/'+(r.maxMembers||8)+' 人</span>'+
-        (r.sharing?'<span class="tag live">● 正在共享</span>':'<span class="tag">待开始</span>')+
-        (r.sharing?'<span class="tag quality">'+esc(r.quality||'')+'</span>':'')+
-        (r.hasPassword?'<span class="tag">🔒 密码</span>':'')+'</div>';
-      var go=document.createElement('button'); go.className='go'+(r.open===false?' off':'');
-      go.textContent=r.open===false?'已关闭':'加入观看';
-      if(r.open!==false) go.onclick=function(){beginJoin(r)};
-      d.appendChild(go); box.appendChild(d);
+  apiAt(S.apiOrigin,'/api/rooms',null,3500).then(function(j){
+    if(j&&Array.isArray(j.rooms)){
+      renderRoomsData(j,force);
+    }else{
+      failoverLobby();
+    }
+  }).catch(function(){
+    failoverLobby().then(function(ok){
+      if(!ok&&!S.joined){
+        var box=$('rooms');
+        if(box&&!box.children.length){
+          box.innerHTML='<div class="empty">当前入口节点暂时不可达，正在等待其他局域网节点上线…</div>';
+        }
+      }
     });
-  }).catch(function(){});
+  });
+}
+function preferredJoinOrigins(room){
+  var out=[], seen={};
+  function add(o,direct){
+    if(isValidOrigin(o)&&!seen[o]){seen[o]=true;out.push({origin:o,direct:direct})}
+  }
+  if(room){
+    // 1) 优先直连当前共享者门户（视频零跳直出，避免三角路由）
+    if(room.sharing&&room.sharerAddress&&room.sharerPortalPort>0){
+      add(buildOrigin(room.sharerAddress,room.sharerPortalPort),true);
+    }
+    // 2) 次优直连房主门户
+    if(room.hostAddress&&room.portalPort>0){
+      add(buildOrigin(room.hostAddress,room.portalPort),true);
+    }
+  }
+  // 3) 兜底：由当前活跃门户节点作为网关代理
+  add(S.apiOrigin||location.origin,false);
+  add(location.origin,false);
+  return out;
 }
 // 首页每 3 秒自动发现新房间；切到后台或进入房间后暂停。
 setInterval(function(){
@@ -902,25 +1227,45 @@ function beginJoin(r){
     $('modalDesc').textContent='这个房间需要密码';
     $('modalInput').value=''; modalErr.textContent=''; modal.classList.add('show');
     setTimeout(function(){$('modalInput').focus()},50);
-  }else doJoin(r.hostAddress,r.controlPort,'');
+  }else doJoin(r.hostAddress,r.controlPort,'',r);
 }
-function doJoin(host,port,password){
+function doJoin(host,port,password,room){
   var payload={host:host,port:port,password:password,nickname:S.myName,avatar:S.myAvatar,userId:S.uid};
+  var candidates=preferredJoinOrigins(room);
   $('modalGo').disabled=true;
-  api('/api/join',payload).then(function(j){
-    $('modalGo').disabled=false;
-    if(j.ok){
-      modal.classList.remove('show');
-      if(j.sid) setSid(j.sid);
-      S.joined=true; S.room=j.room; S.self=j.self;
-      enterRoom();
-    }else{
-      var map={wrong_password:'密码错误',room_full:'房间人数已满',room_closed:'房间已关闭',rejected:'房主拒绝了加入',too_many_sessions:'浏览器会话已满'};
-      var msg=map[j.error]||j.message||'加入失败';
-      if(j.error==='wrong_password'){modalErr.textContent=msg;modal.classList.add('show');}
-      else alert(msg);
+  var idx=0;
+  function tryNext(){
+    if(idx>=candidates.length){
+      $('modalGo').disabled=false;
+      modalErr.textContent='连接失败，确认在同一局域网';
+      if(!modal.classList.contains('show')) alert('连接失败，确认在同一局域网');
+      return;
     }
-  }).catch(function(){ $('modalGo').disabled=false; modalErr.textContent='连接失败，确认在同一局域网'; });
+    var item=candidates[idx++];
+    apiAt(item.origin,'/api/join',payload,4500).then(function(j){
+      if(j.ok){
+        $('modalGo').disabled=false;
+        modal.classList.remove('show');
+        S.directMode=!!item.direct;
+        mergePeers([item.origin]);
+        setRoomSession(j.sid||S.sid,item.origin);
+        S.joined=true; S.room=j.room; S.self=j.self; S.pollFails=0;
+        enterRoom();
+        return;
+      }
+      var fatalErrors={wrong_password:1,room_full:1,room_closed:1,rejected:1,too_many_sessions:1};
+      if(fatalErrors[j.error]||idx>=candidates.length){
+        $('modalGo').disabled=false;
+        var map={wrong_password:'密码错误',room_full:'房间人数已满',room_closed:'房间已关闭',rejected:'房主拒绝了加入',too_many_sessions:'浏览器会话已满'};
+        var msg=map[j.error]||j.message||'加入失败';
+        if(j.error==='wrong_password'){modalErr.textContent=msg;modal.classList.add('show');}
+        else alert(msg);
+      }else{
+        tryNext();
+      }
+    }).catch(function(){ tryNext() });
+  }
+  tryNext();
 }
 function manualJoin(){
   var raw=$('manualAddr').value.trim();
@@ -929,14 +1274,14 @@ function manualJoin(){
   var m=raw.match(/^\[([^\]]+)\]:(\d+)$/);
   if(m){host=m[1];port=parseInt(m[2],10)}
   else { m=raw.match(/^([^:]+):(\d+)$/); if(m){host=m[1];port=parseInt(m[2],10)} }
-  doJoin(host,port,'');
+  doJoin(host,port,'',null);
 }
 
 // ── 房间内 ───────────────────────────────────────────
 function enterRoom(){
   stopPlayer();
   S.inRoomSettings=false;
-  showTab('home'); // reset tab highlight
+  S.pollFails=0;
   document.getElementById('view-home').style.display='none';
   document.getElementById('view-settings').style.display='none';
   document.getElementById('view-room').style.display='block';
@@ -951,9 +1296,9 @@ function enterRoom(){
 }
 function leaveRoom(){
   if(S.pollTimer){clearInterval(S.pollTimer);S.pollTimer=null}
-  api('/api/leave',{}).catch(function(){});
-  setSid('');
-  S.joined=false;S.inRoomSettings=false;S.room=null;S.self=null;S.started=false;S.streamGen=0;
+  if(S.sid) roomApi('/api/leave',{}).catch(function(){});
+  setRoomSession('','');
+  S.joined=false;S.inRoomSettings=false;S.room=null;S.self=null;S.started=false;S.streamGen=0;S.directMode=false;
   stopPlayer(); document.getElementById('view-room').style.display='none';
   document.getElementById('tabs').style.display='flex';
   showTab('home'); loadRooms(true);
@@ -967,19 +1312,29 @@ function showTab(tab){
   if(tab==='home') loadRooms(true);
 }
 function poll(){
-  api('/api/session').then(function(j){
+  roomApi('/api/session').then(function(j){
+    S.pollFails=0;
     if(!j.ok||!j.joined){leaveRoom();return}
     S.room=j.room;S.self=j.self;
     var title=j.room.name||'放映厅';
     var meta=(j.room.memberCount||1)+' 人在线'+(j.sharing&&j.sharing.quality?' · '+j.sharing.quality:'')+
-      (j.sharing&&j.sharing.hasAudio?' · 有声':'');
+      (j.sharing&&j.sharing.hasAudio?' · 有声':'')+(S.directMode?' · 直连':'');
     $('roomName').textContent=title; $('roomNameTop').textContent=title;
     $('roomMeta').textContent=meta; $('roomMetaTop').textContent=meta;
     var live=$('liveTag');
     if(live) live.style.display=(j.sharing&&j.sharing.active)?'':'none';
     renderChat(j.chat||[]);
     updateVideo(j);
-  }).catch(function(){});
+  }).catch(function(){
+    S.pollFails++;
+    if(S.pollFails>=4){
+      if(!S.started){
+        overlay.classList.add('show'); waitSpin.style.display='block';
+        waitTitle.textContent='节点连接中断'; waitText.textContent='正在检测局域网内其他节点…';
+      }
+      failoverLobby();
+    }
+  });
 }
 function updateVideo(j){
   var v=j.video||{}; var sharing=j.sharing||{};
@@ -1033,7 +1388,7 @@ function fireDanmaku(m){
 function sendChat(){
   var input=$('chatInput'); var text=input.value.trim(); if(!text)return;
   input.value='';
-  api('/api/chat',{text:text}).catch(function(){});
+  roomApi('/api/chat',{text:text}).catch(function(){});
 }
 
 // ── MSE 播放器：一条 SourceBuffer，音视频在同一个 fMP4 里 ──────
@@ -1059,7 +1414,10 @@ window.__lvStats=function(){
     hardSeeks:stats.hardSeeks,
     quotaErrors:stats.quotaErrors,
     droppedVideoFrames:q?q.droppedVideoFrames:-1,
-    totalVideoFrames:q?q.totalVideoFrames:-1
+    totalVideoFrames:q?q.totalVideoFrames:-1,
+    apiOrigin:S.apiOrigin,
+    roomOrigin:S.roomOrigin,
+    directMode:S.directMode
   };
 };
 function readU32(b,o){return (((b[o]<<24)|(b[o+1]<<16)|(b[o+2]<<8)|b[o+3])>>>0)}
@@ -1107,13 +1465,21 @@ function feedBytes(chunk){
   }
   rxBuf=(off<len)?merged.slice(off):new Uint8Array(0);
 }
+function streamUrl(path){
+  var base=S.roomOrigin||S.apiOrigin||location.origin;
+  return base===location.origin?path:(base+path);
+}
+function streamCreds(){
+  var base=S.roomOrigin||S.apiOrigin||location.origin;
+  return base===location.origin?'same-origin':'omit';
+}
 function startPlayer(mime,hasAudio,gen){
   if(S.started||S.starting)return;
   S.starting=true; S.streamGen=gen||0;
   var myGen=S.streamGen;
   rxBuf=new Uint8Array(0);
   stats={segmentsAppended:0,segmentsDropped:0,gapsJumped:0,hardSeeks:0,quotaErrors:0};
-  fetch('/stream/init.mp4',{credentials:'same-origin',headers:authHeaders()}).then(function(r){
+  fetch(streamUrl('/stream/init.mp4'),{credentials:streamCreds(),headers:authHeaders()}).then(function(r){
     if(r.ok)return r.arrayBuffer();
     if(r.status===503){
       // 共享刚开始时合流初始化段可能还没就绪，稍后重试。
@@ -1169,7 +1535,7 @@ function resumePlayback(){
 function fetchLive(myGen){
   if(streamAbort)streamAbort.abort();
   streamAbort=new AbortController();
-  fetch('/stream/live.mp4',{credentials:'same-origin',headers:authHeaders(),signal:streamAbort.signal}).then(function(r){
+  fetch(streamUrl('/stream/live.mp4'),{credentials:streamCreds(),headers:authHeaders(),signal:streamAbort.signal}).then(function(r){
     if(!r.ok)throw new Error('live '+r.status);
     reader=r.body.getReader();
     function pump(){
@@ -1340,7 +1706,7 @@ document.getElementById('sendBtn').onclick=sendChat;
 $('chatInput').addEventListener('keydown',function(e){if(e.key==='Enter')sendChat()});
 document.getElementById('modalGo').onclick=function(){
   if(!S.pendingJoin)return;
-  var pw=$('modalInput').value; doJoin(S.pendingJoin.hostAddress,S.pendingJoin.controlPort,pw);
+  var pw=$('modalInput').value; doJoin(S.pendingJoin.hostAddress,S.pendingJoin.controlPort,pw,S.pendingJoin);
 };
 $('modalInput').addEventListener('keydown',function(e){if(e.key==='Enter')$('modalGo').click()});
 modal.addEventListener('click',function(e){if(e.target===modal)modal.classList.remove('show')});
@@ -1353,9 +1719,9 @@ stage.addEventListener('click',function(){
 // 仅在当前标签页已有 sessionStorage 会话 ID 时恢复（避免新标签页劫持其他标签页的会话，也保证 F5 刷新可重连）。
 loadIdentity(); loadRooms(true);
 if(S.sid){
-  api('/api/session').then(function(j){
+  roomApi('/api/session').then(function(j){
     if(j&&j.ok&&j.joined){S.joined=true;S.room=j.room;S.self=j.self;enterRoom()}
-    else{setSid('')}
+    else{setRoomSession('','')}
   }).catch(function(){});
 }
 })();

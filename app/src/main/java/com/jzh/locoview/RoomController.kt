@@ -79,6 +79,7 @@ class RoomController(
     private var initialHeight = 0
     private var initialBitrate = 0
     private var resolutionChangeUnavailable = false
+    private var browserCodecSwitchAttempted = false
 
     private val mediaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -122,6 +123,7 @@ class RoomController(
         scope.launch {
             srv.state.collect { room ->
                 _room.value = room
+                maybeSwitchCodecForBrowser(room)
                 // 成员数/共享状态变化后立即更新局域网广播，否则首页卡片会一直是旧数据。
                 runCatching { s.updateAdvertisement(room.summary) }
             }
@@ -161,7 +163,12 @@ class RoomController(
 
     private fun observeClientState(s: RoomSession) {
         val c = s.client ?: return
-        scope.launch { c.room.collect { _room.value = it } }
+        scope.launch {
+            c.room.collect { room ->
+                _room.value = room
+                if (room != null) maybeSwitchCodecForBrowser(room)
+            }
+        }
         scope.launch { c.chat.collect { _chat.value = it } }
         scope.launch {
             c.connection.collect { st ->
@@ -220,14 +227,17 @@ class RoomController(
             },
         )
         sharePipeline = pipeline
-        // 应用级浏览器门户开启时，浏览器端只能看 H.264。共享开始后无法再改
-        // 编码（Android 14+ 不能复用 MediaProjection 授权），所以必须在这里决定。
-        val wantsBrowser = container.webPortal.state.value.enabled
-        val effectiveConfig = if (wantsBrowser && config.codec != VideoCodecPreference.H264) {
+        // 房间里已有浏览器观众时必须用 H.264；若本机门户已开启且编码为自动（默认），
+        // 也优先选 H.264，避免后续浏览器中途接入时再重建编码器。
+        val roomHasBrowser = _room.value?.hasBrowserViewer == true
+        val portalActive = container.webPortal.state.value.enabled
+        val forceH264 = roomHasBrowser || (portalActive && config.codec == VideoCodecPreference.AUTO)
+        val effectiveConfig = if (forceH264 && config.codec != VideoCodecPreference.H264) {
             config.copy(codec = VideoCodecPreference.H264)
         } else {
             config
         }
+        browserCodecSwitchAttempted = false
         try {
             val info = start(pipeline, effectiveConfig)
             _shareInfo.value = info
@@ -304,10 +314,40 @@ class RoomController(
         }
     }
 
+    /**
+     * 当房间内接入浏览器观众而当前共享使用 H.265 时，尝试无缝热切换编码器到 H.264，
+     * 让跨设备门户或手动选择了 H.265 的场景也能被浏览器直接观看。
+     */
+    private fun maybeSwitchCodecForBrowser(room: RoomState) {
+        if (!room.hasBrowserViewer || room.sharerId != profile.id) return
+        if (browserCodecSwitchAttempted) return
+        val pipeline = sharePipeline ?: return
+        val info = _shareInfo.value ?: return
+        if (info.videoMime.contains("avc", ignoreCase = true)) return
+        browserCodecSwitchAttempted = true
+        mediaScope.launch {
+            L.i(TAG, "检测到浏览器观众加入房间，正在将共享编码从 ${info.videoMime} 切换为 H.264")
+            val updated = runCatching {
+                pipeline.changeQuality(
+                    width = info.width,
+                    height = info.height,
+                    fps = info.fps,
+                    bitrateBps = info.videoBitrateBps,
+                    codec = VideoCodecPreference.H264,
+                )
+            }.getOrNull()
+            if (updated != null && sharePipeline === pipeline) {
+                _shareInfo.value = updated
+                notifyShareStarted(updated, mediaPort)
+            }
+        }
+    }
+
     private fun notifyShareStarted(info: SourceInfo, mediaPort: Int) {
         val s = session ?: return
         val hasAudio = info.audioEnabled
         val address = com.jzh.locoview.core.network.LanAddress.primaryHostAddress().orEmpty()
+        val sharerPortalPort = container.webPortal.activePort()
         when {
             s.isHost ->
                 s.server?.hostSelfStartSharing(
@@ -321,6 +361,7 @@ class RoomController(
                     channels = info.audioChannels,
                     mediaPort = mediaPort,
                     sharerAddress = address,
+                    sharerPortalPort = sharerPortalPort,
                 )
             else ->
                 s.client?.startSharing(
@@ -334,6 +375,7 @@ class RoomController(
                     channels = info.audioChannels,
                     mediaPort = mediaPort,
                     sharerAddress = address,
+                    sharerPortalPort = sharerPortalPort,
                 )
         }
     }
