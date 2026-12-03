@@ -816,9 +816,9 @@ issue #1（阻塞式推流写卡住 UDP 收包、无 ABR、MSE 追帧策略、fM
 release 包的门户/浏览器视频与旋转未单独复跑，相关功能验证基于同一代码的
 debug 构建（§24.2）。
 
-## 25. 未发布改动：首页身份行与移除 Windows 地址（2026-12-03）
+## 25. 首页身份行与移除 Windows 地址（alpha.11，2026-12-03）
 
-alpha.10 之后做了两处收尾，尚未发布新版本：
+alpha.10 之后先做了两处收尾，随后并入去中心化门户（§26），一起随 alpha.11 发布：
 
 - **首页头部**：品牌字标、身份胶囊（头像 + 昵称）与设置按钮收进同一行，
   身份不再单独占一行；昵称过长时在胶囊内省略，`BrandWordmark` 固定单行，
@@ -833,6 +833,7 @@ alpha.10 之后做了两处收尾，尚未发布新版本：
 
 - `./gradlew :app:assembleDebug testDebugUnitTest :app:lintDebug`：
   **159 项单测 / 22 个测试类 / 0 失败**；Lint **0 error / 38 warning**。
+  （这是这两项收尾单独构建时的结果；并入 §26 后总数为 165 项 / 23 个测试类。）
 - Android 14 模拟器安装 debug 包复验：
   - 首页品牌 `LoCoView` 与身份胶囊、设置按钮在同一行，身份胶囊显示正常；
     更早用 16 字符昵称验证过胶囊内省略、品牌不换行，`HomeScreen` /
@@ -848,3 +849,63 @@ alpha.10 之后做了两处收尾，尚未发布新版本：
   Android 14 模拟器上检查；
 - `locoview.local` 在 Windows / Android 浏览器上仍不可用（K-ROOM-10），
   移除 LLMNR 后没有新增解析能力，Windows 与 Android 继续使用 `IP:45763`。
+
+## 26. 去中心化浏览器门户与图标（alpha.11，2026-12-03）
+
+### 26.1 合并内容
+
+从 `origin/feat/decentralized-web-portal` 合并 3 个提交
+（`5d4337b` / `db6da42` / `7368c86`）：
+
+- 每台 Android 端默认启动轻量门户并广播 `PortalPeer`；UDP 发现报文新增
+  `PORTAL_ANNOUNCE` / `PORTAL_BYE`，收到 `QUERY` 时立即补发；
+- 按「默认端口 45763 优先 + `nodeId` 字典序」确定性选主，只有主节点发布
+  mDNS `locoview.local`；主节点 BYE 或超时后其余节点自动接管；
+- 浏览器从前端缓存所有在线节点，当前入口失联时自动切换备用节点；
+- 加入房间优先直连共享者 / 房主的门户，失败再回退当前入口代理；
+- 浏览器成员在协议层标记 `isBrowser`，共享申请返回 `UNSUPPORTED`；
+- 房间摘要新增 `portalPort` / `sharerPortalPort`，供浏览器直连；
+- 新自适应图标（前景 / 背景 / Android 13 单色层）与网页 favicon。
+
+### 26.2 合并冲突处理
+
+- `SettingsScreen` / `WebPortalServer` 与「移除 Windows 地址」冲突：保留
+  去中心化节点、统一域名与选主状态，删除 LLMNR / `alias` 行与响应器；
+  设置页不再出现「Windows 地址」。
+- `WebPortalServer` 与 alpha.10 浏览器房间页冲突：保留适应 / 填充 /
+  拉伸与缩放、房间信息条、3 秒自动刷新，合并多节点列表、直连标记与故障切换。
+- `ScreenSharePipeline`：保留 alpha.10 的 `@Synchronized`，同时接收 `codec`
+  参数，供浏览器观众加入时热切换 H.264。
+- `SessionViewModel`：保留 alpha.10 已移除的测试图样入口，不恢复。
+- 删除合并后残留的 `st.alias` 等引用；`LlmnrPortalResponder` /
+  `LlmnrAnswer` 保持删除。
+
+### 26.3 验证
+
+- `./gradlew testDebugUnitTest`：**165 项 / 23 个测试类 / 0 失败**。新增
+  `PortalMeshDiscoveryTest` 4 项（含真实 UDP loopback）、`RoomProtocolTest`
+  1 项（浏览器成员与门户端口）与 `WebStreamClientTest` 1 项（origin 格式化）。
+- Android 14 模拟器（debug 包）：
+  - 门户按默认偏好自动启动，日志 `去中心化浏览器门户已启动`；选主窗口后
+    当选唯一主节点并发布 `http://locoview.local:45763/`；
+  - 设置页显示「入口主节点 · 局域网共 1 台在线」「统一局域网域名」与 IP，
+    不再显示「Windows 地址」；
+  - `adb forward` 后 `/api/rooms` 返回 `rooms`、`peers` 与
+    `self.isLeader=true`；`OPTIONS /api/join` 返回 204 与 CORS 头；
+  - 内嵌门户 JS 通过 `node --check`。
+- 未验证：两台真机同时开门户时的选主 / 接管与直连切换；合并后未用真实
+  浏览器复跑「加入 → 出画面」；真机合流音频与延迟仍未测。
+
+### 26.4 release 构建（alpha.11）
+
+| 项 | 结果 |
+|---|---|
+| 构建 | `./gradlew :app:lintDebug :app:assembleRelease`：BUILD SUCCESSFUL（23m 2s）；Lint **0 error / 39 warning** |
+| release 产物 | `app-release.apk`，7,360,295 字节，`versionCode=11` / `versionName=0.1.0-alpha.11` |
+| SHA-256 | `df7c0b3a26706109f40a52dc17e6b07811a7599e21b753ec338c0a066694ba21` |
+| 签名 | 与 alpha.10 同一证书（SHA-256 `b370f5dd5025ed8e…`），`apksigner verify` 通过 |
+| 安装冒烟 | Android 14 模拟器卸载 debug 后 `adb install` release 成功；冷启动后门户自动开启并当选唯一主节点；设置页显示「入口主节点 · 局域网共 1 台在线」「统一局域网域名」与 `0.1.0-alpha.11`，无「Windows 地址」；`http://10.0.2.16:45763/` 返回 200，`/api/rooms` 含 `peers` 与 `self.isLeader=true`，`OPTIONS /api/join` 返回 204 与 CORS 头；`logcat -b crash` 无输出 |
+| debug 产物 | `app-debug.apk`，70,654,964 字节，SHA-256 `fd18fd181bbe5697c78da12636e374e7ad5ed993329e9930436ab1b39bb3668d`；发布时重命名为 `LoCoView-v0.1.0-alpha.11-debug.apk` |
+
+release 包的门户房间页与浏览器加入出画面未单独复跑，相关功能验证基于同一代码的
+debug 构建（§26.3）；多真机选主 / 接管仍未测。

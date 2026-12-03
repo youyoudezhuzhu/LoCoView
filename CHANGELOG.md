@@ -2,16 +2,37 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.1.0-alpha.11] - 2026-12-03
+
+### 新增
+- **去中心化局域网浏览器门户**：每台 Android 端默认启动轻量 HTTP 门户并广播
+  `PortalPeer`；所有节点按「默认端口优先 + `nodeId` 字典序」确定性选主，
+  由主节点响应 `locoview.local`，主节点下线后其余节点自动接管。浏览器可打开
+  任意节点 IP 或统一域名，加入时优先直连共享者 / 房主门户，当前入口失联时
+  页面自动切换备用节点。
+- **浏览器观众按需 H.264**：房间内出现浏览器观众而当前共享为 H.265 时，
+  共享者尝试热切换编码器到 H.264；浏览器成员的共享申请在协议层被拒绝。
+- **新自适应应用图标**：重新绘制前景 / 背景，新增 Android 13 单色层；
+  网页 favicon 同步更新。
 
 ### 改进
 - 首页品牌、身份胶囊与设置按钮收进同一行；长昵称在胶囊内省略，
   品牌字标不再换行。
+- 门户默认开启（设置页可关闭）；关闭时停止监听、mDNS 与门户广播。
+- `/api/rooms` 增加在线门户节点与自身选主状态；门户 API 支持 CORS 预检，
+  便于浏览器跨门户直连。
 
 ### 移除
 - 移除「Windows 地址」入口与 LLMNR 响应器（`LlmnrPortalResponder` /
-  `LlmnrAnswer`）及其 8 项报文单测。门户只发布 `locoview.local`（mDNS），
+  `LlmnrAnswer`）及其 8 项报文单测。统一域名只由主节点通过 mDNS 发布，
   Windows 与 Android 浏览器使用 `IP:45763`。
+
+### 验证
+- 165 项 JVM 单测 / 23 个测试类 / 0 失败。
+- Android 14 模拟器验证：门户默认启动、单节点选主、统一域名与
+  `/api/rooms`；多真机接管与浏览器加入出画面未测。
+- `./gradlew :app:lintDebug :app:assembleRelease`：Lint 0 error / 39 warning；
+  release 包 7,360,295 字节，模拟器卸载 debug 后安装并完成门户 HTTP 冒烟。
 
 ## [0.1.0-alpha.10] - 2026-12-03
 

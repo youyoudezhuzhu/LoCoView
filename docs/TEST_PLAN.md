@@ -26,7 +26,7 @@
 
 | 层 | 运行环境 | 覆盖对象 | 当前状态 | 触发频率 |
 |---|---|---|---|---|
-| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`（含媒体发送/浏览器推流）、`media:capture` 时间戳、`core:model`、`core:network`、二维码编解码、诊断采集器、房间协议 | **已实现 159 项**（22 个测试类） | 每次提交（CI） |
+| L1 单元测试（纯 JVM） | 本机 / CI，无 Android runtime | `sync:*`、`media:transport`（含媒体发送/浏览器推流）、`media:capture` 时间戳、`core:model`、`core:network`、二维码编解码、诊断采集器、房间协议、门户公告与选主 | **已实现 165 项**（23 个测试类） | 每次提交（CI） |
 | L2 集成测试（loopback socket） | 本机 / CI，真实 `Socket` + `DatagramSocket` | `room:server` + `room:client` 握手、`room:discovery` 收发、`core:network` 分帧 | 未测（无测试文件） | 每次提交（CI） |
 | L3 真机端到端 | 2–8 台 Android 设备 | 采集→编码→传输→解码→渲染全链路 | **真机（OnePlus GM1911）验证采集/编码/浏览器播放与房间链路**；第二台 Android 接收端未测（见 §10） | 每个版本 |
 | L4 压力与长稳 | 真机，≥2h / ≥4h | 连续运行、内存泄漏、发热降频、编码器重建 | 未测 | 每个里程碑版本 |
@@ -44,29 +44,36 @@
 
 ### 2.1 已实现（已读代码确认，非推测）
 
-本地复跑 `./gradlew testDebugUnitTest` 通过，**159 项 / 0 失败**（22 个测试类）。
+本地复跑 `./gradlew testDebugUnitTest` 通过，**165 项 / 0 失败**（23 个测试类）。
 旧的房间级 `BrowserStreamServerTest`（2 项）随 `BrowserStreamServer` 删除；
 应用级门户 `WebPortalServer` / `WebRoomSession` 目前没有 JVM 单测。
 测试文件：
 
 | 测试文件 | 项数 | 覆盖点 |
 |---|---|---|
-| `sync/clock/src/test/.../ClockSyncTest.kt` | 7 | 对称链路 offset 精确等于真实偏移；min-RTT 滤波挑最干净样本；8 样本回归估出 50ppm（±8ppm 容差）；样本过期后 `estimate().valid=false`；`reset()` 后必须重新同步；未同步时 `toLocalNanos` 退化为恒等；`DriftMath` 预算换算（30ppm≈108ms/h、40ms 预算≈1333s） |
+| `sync/clock/src/test/.../ClockSyncTest.kt` | 9 | 对称链路 offset 精确等于真实偏移；min-RTT 滤波挑最干净样本；8 样本回归估出 50ppm（±8ppm 容差）；样本过期后 `estimate().valid=false`；`reset()` 后必须重新同步；未同步时 `toLocalNanos` 退化为恒等；`DriftMath` 预算换算（30ppm≈108ms/h、40ms 预算≈1333s） |
 | `media/transport/src/test/.../TransportTest.kt` | 10 | 分片→重组内容一致；帧长恰好等于一片时单片传输；丢片时重组不出帧并计入 `droppedIncomplete`；乱序分片仍能重组；重复分片被忽略且不重复拼接；畸形包（magic 错/版本错/`fragCount=0`）不崩；seq 回绕不影响 1000 帧连续重组；`frameId` 单调递增；500KB 超大帧分片后单片 ≤ `MAX_DATAGRAM_BYTES` |
-| `sync/audio/src/test/.../AudioClockTest.kt` | 7 | 未写入时媒体时间为 0；按采样率推进；媒体时间不超已写入量；`onTimestamp` 锚定后统计 reanchor 次数；缓冲深度由写入与已播放差计算；`resetFrames()` 回到未锚定；underrun 计数 |
+| `sync/audio/src/test/.../AudioClockTest.kt` | 8 | 未写入时媒体时间为 0；按采样率推进；媒体时间不超已写入量；`onTimestamp` 锚定后统计 reanchor 次数；缓冲深度由写入与已播放差计算；`resetFrames()` 回到未锚定；underrun 计数 |
 | `sync/video/src/test/.../VideoSchedulerTest.kt` | 8 | 视频提前 → `WAIT` 且 `waitMs` 正确；轻微落后 → `RENDER_NOW`；落后 > 40ms → `DROP` 且计入统计；落后 > 400ms → `RESYNC`；连续丢 13 帧 → `RESYNC`；渲染成功后连续丢帧计数清零；统计能反映渲染/丢弃数量；恰好等于阈值边界按渲染处理 |
 | `core/model/src/test/.../EmojiAvatarTest.kt` | 14 | Emoji 头像合法性、昵称裁剪与默认值 |
 | `core/network/src/test/.../LanAddressTest.kt` | 5 | IPv4 / IPv6 的 `host:port` 格式化（含重复方括号）、`likelySameSubnet` 的 /24 粗判与 IPv6 放行 |
 | `media/transport/src/test/.../FragmentedMp4MuxerTest.kt` | 13 | fMP4 初始化段 box 结构、`trun.dataOffset`、分片序号与解码时间 |
 | `media/transport/src/test/.../AnnexBTest.kt` | 6 | 3 字节 / 4 字节起始码切分与 AVCC 长度前缀 |
 | `app/src/test/.../QrPayloadTest.kt` | 6 | 二维码编解码往返、密码不入码、IPv6、拒绝外部 scheme / 非法端口 |
-| `media/encoder/src/test/.../AdaptiveQualityTest.kt` | 8 | 降档/升档阈值、4s 窗口、5s 冷却、多观看者取最差、下限 1.5Mbps |
+| `media/encoder/src/test/.../AdaptiveQualityTest.kt` | 9 | 降档/升档阈值、4s 窗口、5s 冷却、多观看者取最差、下限 1.5Mbps |
 | `media/encoder/src/test/.../BlackScreenHeuristicTest.kt` | 5 | 4s 窗口、≥24 帧门槛、均值阈值、正常画面不误报 |
-| `media/transport/src/test/.../FrameOrdererTest.kt` | 9 | 顺序到达零延迟、空洞等待与超时跳过、迟到关键帧作为新基准、缓冲上界 |
-| `media/transport/src/test/.../FragmentedMp4AvMuxerTest.kt` | 16 | 音视频合流初始化段、两条轨同一时间轴、分片时序 |
+| `media/transport/src/test/.../FrameOrdererTest.kt` | 10 | 顺序到达零延迟、空洞等待与超时跳过、迟到关键帧作为新基准、缓冲上界 |
+| `media/transport/src/test/.../FragmentedMp4AvMuxerTest.kt` | 23 | 音视频合流初始化段、两条轨同一时间轴、分片时序 |
 | `media/transport/src/test/.../FragmentedMp4AudioMuxerTest.kt` | 6 | AAC 单轨 muxer 的 box 与时序 |
 | `media/source/src/test/.../TestPatternTest.kt` | 6 | 测试图样合成音：跨块相位连续、整秒滴声高于底噪、幅度不削顶、0.5 秒内 440Hz 周期数（图样入口已移除，合成器内部代码保留） |
 | `media/source/src/test/.../RotationSizingTest.kt` | 2 | 屏幕旋转后的编码目标：原画保持 0×0 按当前屏幕协商，固定档位交换长短边 |
+| `media/transport/src/test/.../MediaSenderTest.kt` | 5 | 多观看者独立分片、发送队列背压与丢弃策略 |
+| `media/capture/src/test/.../InternalAudioCaptureTimestampTest.kt` | 2 | `AudioRecord` 单调时间戳换算到 BOOTTIME |
+| `core/diagnostics/src/test/.../DiagnosticsCollectorTest.kt` | 5 | 诊断指标聚合与实测 / 估算标记 |
+| `core/network/src/test/.../JsonExtTest.kt` | 1 | JSON 取值扩展 |
+| `app/src/test/.../RoomProtocolTest.kt` | 5 | 加入 / 聊天 / 票据；浏览器成员标记、禁止共享申请与门户端口广播 |
+| `app/src/test/.../WebStreamClientTest.kt` | 3 | fMP4 初始化段与流关闭；门户 origin 的 IPv4 / IPv6 格式化与链路本地过滤 |
+| `room/discovery/src/test/.../PortalMeshDiscoveryTest.kt` | 4 | 门户公告编解码、摘要携带门户端口、确定性选主与主节点下线接管、真实 UDP 收发 / BYE / QUERY |
 
 ### 2.2 待补（按模块，读代码确认「有类无测试」）
 
@@ -373,7 +380,7 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 
 补充要求：
 - 新增业务类**必须**带单测，否则 PR 不合入（`CONTRIBUTING.md`「提交前」）；
-- 单测总时长控制在 5 分钟内（当前 159 项约 1–2 分钟，见本地复跑）；
+- 单测总时长控制在 5 分钟内（当前 165 项约 1–2 分钟，见本地复跑）；
 - L2 loopback 集成测试落地后进 CI，但必须绑定动态端口，避免并发冲突。
 
 ### 9.2 真机（每次版本）
@@ -413,4 +420,4 @@ tshark -r media.pcap -T fields -e frame.time_epoch -e ip.len \
 | B12 | 测量工具本身未定标 | §4–§6 的脚本只做过**合成信号自检**（生成→解析一致），没有对真实设备做过已知偏差注入的校准实验 |
 | B13 | 旧版本兼容 | 房间协议目前无版本协商字段，多版本混连行为未定义、未测 |
 
-**结论**：当前能给出的可信结论只有 L1 单测层（22 个测试类、159 项，本地复跑通过），加上 3 项设备侧 instrumented 测试（`TestPatternPipelineTest` 验证测试图样持续出帧；`AudioPlayerTest` 验证音频写队列不阻塞、超限丢最旧块），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、应用级浏览器门户（找房间 / 加入 / MSE 播放）与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
+**结论**：当前能给出的可信结论只有 L1 单测层（23 个测试类、165 项，本地复跑通过），加上 3 项设备侧 instrumented 测试（`TestPatternPipelineTest` 验证测试图样持续出帧；`AudioPlayerTest` 验证音频写队列不阻塞、超限丢最旧块），以及模拟器与 OnePlus GM1911 真机上的 UI、采集、编码、应用级浏览器门户（找房间 / 加入 / MSE 播放）与房间控制链路；接收端解码、音频输出、音画同步、延迟与全部弱网/长稳/兼容矩阵仍然「未测」。任何把估算值、配置值、模拟值写成实测结论的做法都违反需求 §14 与 `CONTRIBUTING.md`「不虚构测试结果」。
