@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0E1014">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23FFDA9E'/%3E%3Cstop offset='.5' stop-color='%23FFB45C'/%3E%3Cstop offset='1' stop-color='%23DA791C'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='18' y='18' width='72' height='72' rx='18' fill='%2311151D'/%3E%3Crect x='37' y='32' width='44' height='32' rx='9' fill='%232D3648' stroke='%23FFE2BB' stroke-opacity='.35' stroke-width='1.4'/%3E%3Ccircle cx='73.2' cy='39.8' r='2.5' fill='%2379D7C6'/%3E%3Crect x='27.5' y='40.5' width='46' height='34' rx='9.5' fill='url(%23g)'/%3E%3Cpath fill='%2311151D' d='M44,51.3 Q44,48.7 46.25,50 L57.05,56.2 Q59.3,57.5 57.05,58.8 L46.25,65 Q44,66.3 44,63.7 Z'/%3E%3C/svg%3E">
+<title>LoCoView · 局域网同屏</title>
+<link rel="stylesheet" href="/assets/portal.css">
+</head>
+<body>
+<div id="view-home" class="page">
+  <header class="top">
+    <div class="brand"><b>LoCo<em>View</em></b><span>LOCAL · CO-WATCH</span></div>
+    <button class="identity" id="identityBtn">
+      <span class="av" id="myAvatar">🐼</span><span class="nm" id="myName">浏览器观众</span>
+    </button>
+  </header>
+  <section class="hero">
+    <h1>局域网一起看</h1>
+    <p>选择附近房间加入观看。所有在线手机协同提供去中心化门户，浏览器支持观看、弹幕与聊天（不能发起共享）。</p>
+    <span class="pill" id="meshPill"><span class="dot"></span>仅同一局域网 · 去中心化 · 无账号</span>
+  </section>
+  <div class="section-head">
+    <h2>附近房间<span class="auto">每 3 秒自动刷新</span></h2>
+    <button id="refreshBtn">刷新</button>
+  </div>
+  <div class="rooms" id="rooms"></div>
+  <div class="manual">
+    <h3>手动加入</h3>
+    <div class="row">
+      <input id="manualAddr" placeholder="192.168.1.23:47800" autocomplete="off">
+      <button id="manualBtn">加入</button>
+    </div>
+  </div>
+  <p class="note">发现依赖局域网 UDP 广播 / mDNS / LLMNR，所有在线手机节点协同工作；加入房间时自动直连目标房主/共享者，当前入口离线时自动切换至备用节点。</p>
+</div>
+
+<div id="view-room">
+  <div class="room-shell">
+    <div class="player-card" id="playerCard">
+      <div id="artplayer"></div>
+    </div>
+
+    <div class="room-info">
+      <div class="line">
+        <div class="grow">
+          <b id="roomName">放映厅</b>
+          <span class="sub" id="roomMeta">正在连接…</span>
+        </div>
+        <span class="tag live" id="liveTag">● 正在共享</span>
+      </div>
+    </div>
+
+    <div class="chat-panel" id="chatpanel">
+      <div class="chat-head"><b>聊天</b><span>手机与浏览器观众同步</span></div>
+      <div id="chatlist"></div>
+      <div id="composer">
+        <input id="chatInput" maxlength="200" placeholder="说点什么…" autocomplete="off">
+        <button id="sendBtn">发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="view-settings" class="page">
+  <header class="top">
+    <div class="brand"><b>设置</b><span>PROFILE · DANMAKU</span></div>
+    <button class="identity" id="settingsBack"><span class="av" id="setAvatar">🐼</span><span class="nm">返回</span></button>
+  </header>
+  <div class="card">
+    <h3>我的身份</h3>
+    <div class="field"><label>昵称（1–16 字）</label><input id="nickInput" maxlength="16"></div>
+    <div class="field"><label>头像</label><div class="avatars" id="avatarGrid"></div></div>
+    <button class="primary" id="saveProfile">保存身份</button>
+  </div>
+  <div class="card">
+    <h3>弹幕显示</h3>
+    <div class="field"><label>显示方式</label>
+      <div class="seg" id="modeSeg">
+        <button data-mode="live">直播浮层</button>
+        <button data-mode="danmaku">弹幕</button>
+        <button data-mode="off">纯净</button>
+      </div>
+    </div>
+    <div class="field"><label>不透明度</label>
+      <div class="range"><input type="range" id="opacity" min="20" max="100" step="5"><span id="opacityVal"></span></div>
+    </div>
+    <div class="field"><label>字号</label>
+      <div class="range"><input type="range" id="fontSize" min="14" max="36" step="1"><span id="fontSizeVal"></span></div>
+    </div>
+    <p class="hint">弹幕样式也可在播放器的设置齿轮里随时调整；只影响本浏览器，不会改变其他观众或手机端的设置。</p>
+  </div>
+  <p class="note">浏览器只能观看视频，不能共享屏幕；修改昵称头像会同步到当前房间。当入口手机离线时，本页会自动切换到局域网内其他在线节点。</p>
+</div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="home" class="on">房间</button>
+  <button data-tab="settings">设置</button>
+</nav>
+
+<div id="modal">
+  <div class="modal-card">
+    <h3 id="modalTitle">加入房间</h3>
+    <p id="modalDesc">这个房间需要密码</p>
+    <input id="modalInput" type="password" maxlength="32" placeholder="房间密码">
+    <div class="err" id="modalErr"></div>
+    <button class="primary" id="modalGo">加入</button>
+  </div>
+</div>
+
+<script src="/assets/artplayer.js"></script>
+<script src="/assets/portal.js"></script>
+</body>
+</html>

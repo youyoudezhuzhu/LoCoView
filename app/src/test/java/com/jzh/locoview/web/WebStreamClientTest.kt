@@ -132,4 +132,34 @@ class WebStreamClientTest {
         assertEquals("", WebPortalServer.portalOriginOf("", 45763))
         assertEquals("", WebPortalServer.portalOriginOf("192.168.1.25", 0))
     }
+
+    @Test
+    fun `WebPortalServer State 正确构造主节点与协同节点的域名和 Windows 地址`() {
+        val leader = WebPortalServer.State(
+            enabled = true,
+            host = "192.168.31.60",
+            port = 45763,
+            domain = "locoview.local",
+            windowsHost = "locoview",
+            isLeader = true,
+            leaderPort = 45763,
+        )
+        assertEquals("http://192.168.31.60:45763/", leader.url)
+        assertEquals("http://locoview.local:45763/", leader.domainUrl)
+        assertEquals("http://locoview:45763/", leader.windowsUrl)
+
+        val follower = WebPortalServer.State(
+            enabled = true,
+            host = "192.168.31.61",
+            port = 52000,
+            domain = "locoview.local",
+            windowsHost = "locoview",
+            isLeader = false,
+            leaderHost = "192.168.31.60",
+            leaderPort = 45763,
+        )
+        assertEquals("http://192.168.31.61:52000/", follower.url)
+        assertEquals("http://locoview.local:45763/", follower.domainUrl)
+        assertEquals("http://locoview:45763/", follower.windowsUrl)
+    }
 }

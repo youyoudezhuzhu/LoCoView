@@ -2,6 +2,37 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.0-alpha.12] - 2026-12-03
+
+### 新增
+- **离线内置 Artplayer v5.4.0 网页播放器**：将网页门户前端拆出至 `app/src/main/assets/web/`
+  （`index.html`、`portal.css`、`portal.js`、`artplayer.js`，MIT 协议，100% 离线零 CDN 依赖），
+  彻底移除播放器下方割裂的外置缩放/裁剪栏。采用直播模式（`isLive: true`），
+  在播放器内部悬浮控制栏与设置齿轮面板集中提供「● 实时」追帧徽标、弹幕开关、
+  画幅裁剪（适应 / 填充 / 拉伸）、数字缩放（100%–200% 与 5% 步进滑块）、
+  画中画、网页全屏与系统全屏；全屏时弹幕与所有控件完整保留。
+- **去中心化主节点接入 LLMNR（Windows 简短地址）**：新增 `LlmnrAnswer`（RFC 4795）
+  与 `LlmnrPortalResponder`（UDP 5355，非特权端口），由去中心化选主当选的唯一主节点
+  同时响应 mDNS（`http://locoview.local:45763/`）与 LLMNR（`http://locoview:45763/`）；
+  设置页同步展示双域名入口及未 Root 保留 `:45763` 端口的原因说明。
+- **全链路低延迟优化与阶段耗时埋点**：
+  - `InternalAudioCapture` 音频内核缓冲由 `minBuf * 4` 压缩至 `maxOf(minBuf * 2, 2×readBytes)`；
+  - `WebRoomSession` fMP4 分片窗口由 `100ms` 压至 `40ms`（静止帧滞留 `250ms → 100ms`，定时刷段 `100ms → 35ms`）；
+  - 浏览器 MSE 目标缓冲压至 `140ms`，引入 `1.06x / 1.15x` 两档平滑追帧与 `1.2s` 硬跳兜底；
+  - `/api/session` 输出分阶段耗时（`videoIngestMs` / `audioIngestMs` / `fmp4PackMs` / `avSkewMs`），
+    播放器左下角实时徽标直接展示当前综合延迟。
+
+### 改进
+- **双端「墨色影厅 + 琥珀放映机」视觉升级**：网页端统一双色衬线字标、增加琥珀+薄荷影厅景深光晕、
+  微光卡片与渐变按钮、深邃播放器投影；安卓端升级首页双色氛围层、卡片顶部微光高光与主操作暖琥珀渐变质感。
+
+### 验证
+- 一加 7 Pro（`GM1911`，Android 16）+ Windows 11 真实 Wi-Fi 端到端实测：
+  - Windows 11 直接解析 `http://locoview:45763/`（LLMNR）HTTP 200 进入大厅并发现房间；
+  - 真机 1080P 整屏共享音视频合流就绪（`avc1 + mp4a.40.2`，`audio=true`），Artplayer 实时播放 0 报错；
+  - 分阶段实测：`videoIngestMs` 1–4ms、`audioIngestMs` 22–25ms、`avSkewMs` 7–34ms（均值 24.6ms）、
+    `fmp4PackMs` 1–15ms、浏览器实时延迟徽标 `213–230ms`（综合端到端约 `260–310ms`）。
+
 ## [0.1.0-alpha.11] - 2026-12-03
 
 ### 新增

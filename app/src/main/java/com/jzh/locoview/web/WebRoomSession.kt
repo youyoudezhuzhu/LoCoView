@@ -95,6 +95,15 @@ class WebRoomSession(
     private val keyFrameRequests = AtomicLong()
     private val lastDropKeyFrameAtMs = AtomicLong()
 
+    /** 端到端低延迟分阶段实测打点（单位 ms，同源 CLOCK_BOOTTIME）。 */
+    private val lastVideoCaptureMs = AtomicLong(-1L)
+    private val lastAudioCaptureMs = AtomicLong(-1L)
+    private val videoIngestMs = AtomicLong(-1L)
+    private val audioIngestMs = AtomicLong(-1L)
+    private val fmp4PackMs = AtomicLong(-1L)
+    private val lastSegmentAtMs = AtomicLong(-1L)
+    private val segmentIntervalMs = AtomicLong(-1L)
+
     @Volatile
     private var closed = false
 
@@ -316,7 +325,7 @@ class WebRoomSession(
         }
         flushJob = scope.launch {
             while (isActive && !closed) {
-                delay(100)
+                delay(SEGMENT_FLUSH_POLL_MS)
                 segmenter?.flush()
             }
         }
@@ -484,7 +493,7 @@ class WebRoomSession(
                 // 不能让视频一直等音频，超时后先发纯视频。
                 audioTimeoutJob?.cancel()
                 audioTimeoutJob = scope.launch {
-                    delay(2_000)
+                    delay(1_200)
                     if (!isActive || closed || key != sharingKey) return@launch
                     synchronized(muxLock) {
                         if (muxer == null) {
@@ -511,16 +520,24 @@ class WebRoomSession(
                             }
                             return
                         }
-                        enc.onFrame(frame.payload, frame.captureNanos / 1_000_000, frame.keyFrame)
+                        val capMs = frame.captureNanos / 1_000_000
+                        val ingest = (clock.millis() - capMs).coerceIn(0L, 10_000L)
+                        lastVideoCaptureMs.set(capMs)
+                        videoIngestMs.set(ingest)
+                        enc.onFrame(frame.payload, capMs, frame.keyFrame)
                     }
 
                     override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) {
                         val n = audioPcmFrames.incrementAndGet()
                         audioPcmBytes.addAndGet(frame.payload.size.toLong())
+                        val capMs = frame.captureNanos / 1_000_000
+                        val ingest = (clock.millis() - capMs).coerceIn(0L, 10_000L)
+                        lastAudioCaptureMs.set(capMs)
+                        audioIngestMs.set(ingest)
                         if (n == 1L) {
-                            L.i(TAG, "浏览器音频首帧 ${frame.payload.size}B capture=${frame.captureNanos / 1_000_000}")
+                            L.i(TAG, "浏览器音频首帧 ${frame.payload.size}B capture=$capMs ingest=${ingest}ms")
                         }
-                        audioWorker?.enqueue(frame.payload, frame.captureNanos / 1_000_000)
+                        audioWorker?.enqueue(frame.payload, capMs)
                     }
 
                     override fun onNeedKeyFrame() {
@@ -583,7 +600,13 @@ class WebRoomSession(
         }.getOrNull() ?: return
         muxer = m
         audioTrackActive = audioCfg != null
-        val seg = FragmentedMp4AvSegmenter(m, timeline, onSegment = { pushSegment(it) })
+        val seg = FragmentedMp4AvSegmenter(
+            muxer = m,
+            timeline = timeline,
+            onSegment = { pushSegment(it) },
+            flushSpanMs = LOW_LATENCY_SEGMENT_MS,
+            maxVideoHoldMs = LOW_LATENCY_VIDEO_HOLD_MS,
+        )
         segmenter = seg
         initSegment = init
         videoStatus = "playing"
@@ -692,6 +715,13 @@ class WebRoomSession(
         streamBrokenCount.set(0)
         keyFrameRequests.set(0)
         lastDropKeyFrameAtMs.set(0)
+        lastVideoCaptureMs.set(-1L)
+        lastAudioCaptureMs.set(-1L)
+        videoIngestMs.set(-1L)
+        audioIngestMs.set(-1L)
+        fmp4PackMs.set(-1L)
+        lastSegmentAtMs.set(-1L)
+        segmentIntervalMs.set(-1L)
         sharingKey = null
         if (clearStatus) {
             videoStatus = "waiting"
@@ -704,7 +734,7 @@ class WebRoomSession(
     // ---------------- 浏览器视频流 ----------------
 
     fun registerStream(socket: Socket) {
-        val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
+        val out = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
         val header = buildString {
             append("HTTP/1.1 200 OK\r\n")
             append("Content-Type: video/mp4\r\n")
@@ -748,6 +778,15 @@ class WebRoomSession(
     private fun pushSegment(segment: ByteArray) {
         segmentsSent.incrementAndGet()
         segmentBytesSent.addAndGet(segment.size.toLong())
+        val nowMs = clock.millis()
+        val prevSeg = lastSegmentAtMs.getAndSet(nowMs)
+        if (prevSeg > 0L) {
+            segmentIntervalMs.set((nowMs - prevSeg).coerceIn(0L, 10_000L))
+        }
+        val latestCap = maxOf(lastVideoCaptureMs.get(), lastAudioCaptureMs.get())
+        if (latestCap > 0L) {
+            fmp4PackMs.set((nowMs - latestCap).coerceIn(0L, 10_000L))
+        }
         if (streams.isEmpty()) return
         for (client in streams) {
             client.enqueue(segment)
@@ -829,6 +868,16 @@ class WebRoomSession(
                 put("droppedOld", enc.framesDroppedOld)
             }
         })
+        obj.put("latency", JSONObject().apply {
+            val vCap = lastVideoCaptureMs.get()
+            val aCap = lastAudioCaptureMs.get()
+            put("videoIngestMs", videoIngestMs.get())
+            put("audioIngestMs", audioIngestMs.get())
+            put("fmp4PackMs", fmp4PackMs.get())
+            put("segmentIntervalMs", segmentIntervalMs.get())
+            put("avSkewMs", if (vCap > 0L && aCap > 0L) vCap - aCap else 0L)
+            put("segmentWindowMs", LOW_LATENCY_SEGMENT_MS)
+        })
         obj.put("chat", JSONArray().apply {
             chat.takeLast(50).forEach { m -> put(chatJson(m)) }
         })
@@ -887,6 +936,12 @@ class WebRoomSession(
         /** 浏览器 AAC 编码输入队列上限（1024 采样 PCM 块，约 0.5 秒）。 */
         private const val AUDIO_QUEUE_CAPACITY = 24
         private const val DROP_KEYFRAME_COOLDOWN_MS = 1_500L
+        /** 低延迟 fMP4 切段窗口（约 2 个 AAC 帧 / 2–3 个视频帧）。 */
+        private const val LOW_LATENCY_SEGMENT_MS = 40L
+        /** 静止画面单帧最大滞留时间。 */
+        private const val LOW_LATENCY_VIDEO_HOLD_MS = 100L
+        /** 定时刷出段间隔。 */
+        private const val SEGMENT_FLUSH_POLL_MS = 35L
 
         /** 保留完整 ZWJ/肤色组合 Emoji，避免按 UTF-16 `.take(8)` 硬切产生孤代理。 */
         internal fun sanitizeAvatar(raw: String?, fallback: String): String {

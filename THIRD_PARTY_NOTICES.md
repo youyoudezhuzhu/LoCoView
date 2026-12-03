@@ -17,6 +17,12 @@ LoCoView 以 **Apache-2.0** 发布。本项目**没有复制**下列项目的源
 | PushMi | 专有（All rights reserved） | 通过作者本人身份参考其自有项目经验 | 否 |
 | Air2Mi | MIT | 无相关算法可参考 | 否 |
 
+## 打包包含的第三方开源库
+
+| 组件 | 版本 | 许可证 | 存放位置 | 出处 |
+|---|---|---|---|---|
+| [Artplayer](https://github.com/zhw2590582/ArtPlayer) | v5.4.0 | MIT | `app/src/main/assets/web/artplayer.js` | https://github.com/zhw2590582/ArtPlayer （保留完整 MIT 版权头，用于局域网离线浏览器门户播放器） |
+
 ## Android / 平台组件
 
 | 组件 | 许可证 |

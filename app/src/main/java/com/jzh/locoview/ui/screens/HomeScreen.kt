@@ -85,17 +85,27 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        // 顶部一抹极淡的暖光，让暗场不是一整块死黑
-        Canvas(Modifier.fillMaxWidth().height(300.dp)) {
+        // 顶部琥珀暖光 + 左侧极淡薄荷冷光，与网页端影厅氛围统一
+        Canvas(Modifier.fillMaxWidth().height(340.dp)) {
             drawRect(
                 Brush.radialGradient(
                     colors = listOf(
-                        LcPalette.Amber.copy(alpha = 0.065f),
-                        LcPalette.Amber.copy(alpha = 0.018f),
+                        LcPalette.Amber.copy(alpha = 0.11f),
+                        LcPalette.Amber.copy(alpha = 0.03f),
                         Color.Transparent,
                     ),
                     center = Offset(size.width * 0.9f, size.height * 0.02f),
-                    radius = size.width * 0.62f,
+                    radius = size.width * 0.68f,
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(
+                        LcPalette.Mint.copy(alpha = 0.055f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(size.width * 0.08f, size.height * 0.35f),
+                    radius = size.width * 0.55f,
                 )
             )
         }

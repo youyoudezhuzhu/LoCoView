@@ -118,8 +118,10 @@ class InternalAudioCapture(
 
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, encoding)
         if (minBuf <= 0) throw UserFacingException("设备不支持当前音频格式")
-        // 4 倍最小缓冲：太小会 underrun（采集侧丢数据），太大增加延迟
-        val bufferSizeBytes = minBuf * 4
+        // 2 倍最小缓冲（且至少容纳 2 块读取帧）：在防 underrun 与低采集延迟之间取最优平衡
+        val minReadBytes = config.bufferFrames.coerceIn(256, 4096) *
+            (if (channelMask == AudioFormat.CHANNEL_IN_STEREO) 2 else 1) * 2
+        val bufferSizeBytes = maxOf(minBuf * 2, minReadBytes * 2)
 
         val recorder = try {
             buildRecorder(captureConfig, encoding, sampleRate, channelMask, bufferSizeBytes)

@@ -241,9 +241,9 @@ fun LcCard(
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val highlightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
+    val highlightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
     val highlight = Brush.verticalGradient(
-        listOf(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f), Color.Transparent),
+        listOf(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), Color.Transparent),
         endY = highlightPx,
     )
     Box(
@@ -251,9 +251,9 @@ fun LcCard(
             .clip(shape)
             .then(if (onClick != null) Modifier.pressScale(interaction) else Modifier)
             .background(color)
-            // 顶部一线高光，把卡片从纯色块里"抬"起来
+            // 顶部一线微光，把卡片从纯色块里"抬"起来
             .drawBehind { drawRect(highlight) }
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), shape)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -276,16 +276,26 @@ fun PrimaryAction(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.975f else 1f, label = "primaryPress")
+    val primary = MaterialTheme.colorScheme.primary
+    val gradient = Brush.horizontalGradient(
+        listOf(
+            primary.copy(alpha = 0.92f),
+            primary,
+            LcPalette.AmberGlow.copy(alpha = if (enabled) 0.92f else 0f),
+        )
+    )
     androidx.compose.material3.Button(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interaction,
         modifier = modifier
             .defaultMinSize(minHeight = 52.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale },
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(CircleShape)
+            .then(if (enabled) Modifier.background(gradient, CircleShape) else Modifier),
         shape = CircleShape,
         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary,
+            containerColor = if (enabled) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,

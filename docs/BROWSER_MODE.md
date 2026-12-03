@@ -80,35 +80,31 @@ mDNS 的客户端使用 `http://locoview.local:45763/`。页面会自行获取�
 
 ### 关于「局域网域名」
 
-门户开启后由**入口主节点**发布一个名字并应答，不依赖 root、额外 App 或修改系统：
+门户开启后由**入口主节点**同时发布两个本地名字，均不依赖 root、额外 App 或修改系统：
 
 | 名字 | 协议 / 实现 | 谁能用 |
 |---|---|---|
-| `http://locoview.local:45763/` | mDNS `A` 记录，`MdnsPortalResponder` | macOS / iOS / 多数 Linux（系统自带 mDNS） |
+| `http://locoview.local:45763/` | mDNS `A` 记录（UDP 5353），`MdnsPortalResponder` | macOS / iOS / 多数 Linux（系统自带 mDNS） |
+| `http://locoview:45763/` | LLMNR `A` 记录（UDP 5355），`LlmnrPortalResponder` | **Windows**（Edge / Chrome 走系统解析器，会对单段主机名发 LLMNR；若企业网组策略禁用 LLMNR 则回退 IP） |
 
-- 名字固定为 `locoview`，不再带随机后缀；如果启动时探测到局域网里已有别的设备
-  应答 `locoview.local`，主节点会自动退化为 `locoview-<短ID>.local` 并在设置页显示；
-- **Windows 与 Android 浏览器不行**：Windows 默认解析器与 Chrome/Edge 导航不支持
-  mDNS（实测 Windows 11 + Edge 返回 `ERR_NAME_NOT_RESOLVED`），Android 的系统
-  解析器也不查 mDNS（实测手机上打不开 `.local`）；两者只能用设置页上的
-  `IP:端口`。这不是应用能绕过的客户端限制；
+- 只有去中心化选主当选的唯一 **Leader 主节点** 才响应 mDNS 与 LLMNR，避免局域网内多台手机同时应答冲突；Leader 离线后由次小节点在数秒内自动接管；
+- `locoview.local` 启动时若探测到局域网里已有别的设备占用，主节点会自动退化为 `locoview-<短ID>.local` 并在设置页显示；
+- **Android 浏览器不行**：Android 的系统解析器既不查 mDNS 也不查 LLMNR，手机浏览器只能用设置页上的 `IP:端口`。这不是应用能绕过的客户端限制；
 - 换网络 / 换设备后名字不变，但指向的 IP 会变，浏览器需要重新解析。
 
-IP 地址始终显示并作为兜底；`.local` 名字只是更方便记忆的入口，不是唯一入口。
+IP 地址始终显示并作为兜底；本地多播名字只是更方便记忆的入口，不是唯一入口。
 如果路由器本身提供本地 DNS，也可以把手机固定 IP 解析成任意域名
 （例如把 `locoview.com` 指向手机——注意它不是本项目持有的域名）。
 
-`locoview.locoview` 这类双段名字不属于 mDNS 的本地名字空间：
+`locoview.locoview` 这类双段名字不属于 mDNS / LLMNR 的本地名字空间：
 浏览器会把它当成普通 DNS 域名去查询，在只开热点或普通家用路由器、又没有
 自定义 DNS 的环境里必然解析失败。应用无法在不改系统 DNS / 路由器配置的前提下
 让局域网客户端解析它，因此没有采用。若确实想要这个写法，需要由路由器或本地
 DNS 把它指向手机 IP，这超出「安装即用、不改网络设备」的产品约束。
 
-端口同样不能省略：`80` / `443` 属于 1024 以下的特权端口，普通 Android 应用
+端口同样不能省略：`80` / `443` 属于 1024 以下的特权端口，普通未 Root Android 应用
 没有绑定权限（Android 14 模拟器以非特权身份实测 `nc: bind: Permission denied`），
-除非设备已 root，而本项目明确不要求 root。所以设置页始终显示
-`locoview.local:45763` / `IP:45763` 这样带端口的地址；
-`locoview.local` 已经是最短的可自动解析写法。
+而本项目明确不要求 root。所以设置页始终显示带 `:45763` 的地址。
 
 ## 3. 技术链路
 
@@ -153,7 +149,10 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 
 | 路径 | 方法 | 说明 |
 |---|---|---|
-| `/` | GET | 单文件页面（内嵌 CSS/JS，无 CDN 依赖） |
+| `/` | GET | 门户入口页面（托管自 `assets/web/index.html`，无外网 CDN 依赖） |
+| `/assets/portal.css` | GET | 门户与播放器主题样式（`assets/web/portal.css`） |
+| `/assets/portal.js` | GET | 门户逻辑、Artplayer 封装与 MSE 引擎（`assets/web/portal.js`） |
+| `/assets/artplayer.js` | GET | 离线打包的 Artplayer v5.4.0（MIT，`assets/web/artplayer.js`） |
 | `/api/rooms` | GET | 房间列表 + 在线门户节点（`peers`）与自身选主状态（`self`） |
 | `/api/join` | POST | `{host, port, password?, nickname?, avatar?}`，加入房间 |
 | `/api/session` | GET | 当前会话：房间、成员、聊天、共享状态、资料 |
@@ -173,35 +172,27 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 
 ## 5. 浏览器端页面
 
-房间页按「参考 B 站」的单列结构组织：页面中上方是 16:9 播放器卡片，
-下方是可滚动的聊天面板，加入后直接开始播放；房间信息（房主、人数、画质、
-直播状态）压在播放器底部的信息条里，不再另占一大块页面。首页房间列表
-每 3 秒自动刷新，列表内容未变化时不会重绘 DOM。共享端横竖屏切换时，
+前端资源拆分为 `app/src/main/assets/web/` 下的静态文件（`index.html`、`portal.css`、
+`portal.js` 与离线打包的 **Artplayer v5.4.0** `artplayer.js`，MIT 协议），由 `WebPortalServer`
+按严格白名单静态托管，依然 **100% 离线、零外部 CDN 依赖**。
+
+房间页采用「上方成熟播放器 + 下方极简房间信息与聊天面板」的单列布局：
+首页房间列表每 3 秒自动刷新，列表内容未变化时不会重绘 DOM。共享端横竖屏切换时，
 服务端按新方向重建编码器与 fMP4 初始化分片，浏览器结束旧 SourceBuffer、
-按新的宽高重新接入，不再出现横屏画面被塞进竖屏画布、只剩中间一小块。
+按新的宽高重新接入。
 
-播放器刻意使用浏览器原生能力：
+播放器使用离线内置的 **Artplayer（`isLive: true`）**，所有画面控制全部收口到播放器内部悬浮控制栏，
+普通窗口、网页全屏与系统全屏三种模式下控件与弹幕完全一致：
 
-```html
-<video id="video" controls muted playsinline></video>
-```
+- **直播模式控制栏**：去掉无意义的点播进度条，左侧提供播放/暂停、音量/静音与 `● 实时` 延迟徽标（点击一键追帧对齐最新画面）；
+- **画面裁剪与数字缩放**：底部控制栏提供「适应 / 填充 / 拉伸」和「100%–200%」快捷下拉选择，设置齿轮面板另提供 5% 步进精细缩放滑块，全屏时可直接调节；
+- **全屏与网页全屏**：全屏作用于 Artplayer 完整播放器容器，弹幕图层、顶栏与控制条全部保留，聊天区不进入全屏；
+- **小窗**：内置画中画（PiP）按钮；
+- **弹幕**：底部控制栏支持一键开关弹幕，设置齿轮与设置页支持调整显示模式、不透明度与字号；
+- **资料与留言**：昵称与 Emoji 头像保存后同步到房间成员列表；留言使用 UTF-8 JSON；
+- **自动播放兜底**：初始静音起播成功后自动取消静音；若被浏览器拦截，播放器内置遮罩层提示「点击开始播放」。
 
-页面初始 `muted` 只是为了通过浏览器自动播放策略；`play()` 成功后立即
-`video.muted = false`，声音来自视频自带的音轨，不再有独立 `<audio>`。
-若浏览器仍拦截自动播放，遮罩会提示「点击开始播放」，用户点一下即可。
-
-- **画面模式**：适应（`object-fit: contain`）/ 填充（`cover`，裁切边缘）/
-  拉伸两轴铺满；数字缩放 100%–200%，只作用于视频变换；
-- **全屏**：只对播放器卡片调用 `requestFullscreen()`，聊天不进入全屏；
-- **小窗**：`requestPictureInPicture()`，不支持时按钮自动隐藏；
-- **弹幕**：直播 / 弹幕 / 纯净三种模式，透明度与字号可调；
-- **资料**：昵称与 Emoji 头像，保存后同步到房间成员列表；
-- **留言**：UTF-8 JSON，中文已验证。
-
-门户仍是**单文件、无 CDN、无第三方库**：播放器的裁切/缩放/全屏都基于
-`<video>` 与 CSS transform 实现，没有引入成品播放器 SDK。
-
-不使用任何第三方播放器、统计或跟踪脚本。
+不使用任何统计、广告或跟踪脚本。
 
 ## 6. 安全边界
 
@@ -234,7 +225,7 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 | B4 | 浏览器兼容矩阵未测 | 只在 PC Edge（Chromium）验证 | 补 Safari / Firefox / 移动浏览器 |
 | B5 | 多个**真实** App 节点未联调 | 已用 PC 伪造第二个 `LCVD` 广播验证「一个门户列出多个节点的房间」；新增门户公告 / 选主的 JVM loopback 测试；仍没有两台真机同时开房间 | 双真机 + 浏览器 |
 | B10 | 多节点选主与故障切换未真机验证 | 选主、BYE 摘除与 QUERY 补发有 JVM 单测；单节点模拟器上验证了自动成为主节点，但没有第二台真机验证接管 | 双真机开热门户、杀掉主节点观察接管 |
-| B6 | 浏览器域名依赖客户端解析能力 | macOS / iOS / Linux 用 `locoview.local`（mDNS）；**Windows 与 Android 浏览器都不支持**，只能用 IP；见 §2 | 通讯录/收藏 IP，或路由器本地 DNS |
+| B6 | 浏览器域名依赖客户端解析能力 | macOS / iOS / Linux 用 `locoview.local`（mDNS）；Windows 用 `locoview`（LLMNR，企业网组策略禁用时回退 IP）；**Android 浏览器两者都不支持**，只能用 IP；见 §2 | 通讯录/收藏 IP，或路由器本地 DNS |
 | B7 | 真机热点下的接口识别未实测 | 已修复代码路径（热点接口不再回退到 127.0.0.1），但测试机当时连的是 Wi-Fi | 开热点复测设置页地址 |
 | B8 | release 关闭了 R8 优化 | 优化版在关闭浏览器页面时会在 `locoview-portal` 线程原生崩溃（SIGSEGV）；`-dontoptimize` 后连续 3 次稳定 | 定位具体优化规则后再恢复，当前优先稳定性 |
 | B9 | 长时间播放未测 | 未跑 >30 分钟 | 内存与缓冲观察 |
@@ -300,9 +291,16 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
    页面内嵌 JS 通过 `node --check` 语法检查；
 5. 未在本轮用真实浏览器复跑「加入 → 出画面」，多节点接管也未实测。
 
+**去中心化门户单节点 + 离线 Artplayer + Windows LLMNR（OnePlus GM1911 真机 + Windows 11 浏览器，2026-12-03）**
+
+1. 一加真机（`192.168.31.56`，Android 16）启动后自动当选入口主节点，同时发布 mDNS `http://locoview.local:45763/` 与 LLMNR `http://locoview:45763/`；设置页清晰展示 IP、mDNS、LLMNR 与主节点状态；
+2. Windows 11（`192.168.31.129`）直接解析 `locoview`（LLMNR）与 `locoview.local`（mDNS）均指向 `192.168.31.56`；浏览器直接访问 `http://locoview:45763/`（未回退 IP）HTTP 200 打开门户并发现一加房间「今晚放映室」；
+3. 真机开始 1080P 整屏共享后，浏览器加入房间：真机日志确认 `浏览器音视频合流就绪 video/mp4; codecs="avc1.42800a,mp4a.40.2" audio=true`（真机端首次验证音视频合流），浏览器内 **Artplayer v5.4.0** 无遮罩卡住、直接渲染实时真机画面；
+4. 确认播放器下方已无外置缩放/裁剪栏，所有控制（`实时` 追帧、弹幕开关、裁剪 `适应/填充/拉伸`、缩放 `100%–200%`、设置齿轮滑块、画中画、网页全屏、系统全屏）全部位于播放器内部且联动同步；发送中文留言与弹幕正常、退出房间干净回收会话、0 控制台报错、0 崩溃。
+
 **尚未验证（不得当作已完成）**
 
-- 真机上的音视频合流播放（本轮真机离线，只复测到旧版无音频链路）；
+- 真机合流播放的长时间听感、端到端音画偏差与持续延迟；
 - 两台真实 Android 手机同时开房间、一个浏览器门户列出并加入双方；
 - 两台真机同时开门户时的选主、主节点下线接管与直连切换；
 - 首帧延迟、持续延迟、丢包下的表现；

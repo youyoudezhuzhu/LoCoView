@@ -295,8 +295,16 @@ fun SettingsScreen(
                         if (webPortal.domainUrl.isNotBlank()) {
                             LcDivider(Modifier.padding(horizontal = 18.dp))
                             SettingRow(
-                                title = "统一局域网域名",
+                                title = "局域网域名（macOS / iOS / Linux）",
                                 subtitle = webPortal.domainUrl,
+                                icon = Icons.Rounded.Language,
+                            )
+                        }
+                        if (webPortal.windowsUrl.isNotBlank()) {
+                            LcDivider(Modifier.padding(horizontal = 18.dp))
+                            SettingRow(
+                                title = "Windows 简短地址（LLMNR）",
+                                subtitle = webPortal.windowsUrl,
                                 icon = Icons.Rounded.Language,
                             )
                         }
@@ -313,12 +321,11 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             )
-                            if (webPortal.domainUrl.isNotBlank()) {
+                            if (webPortal.domainUrl.isNotBlank() || webPortal.windowsUrl.isNotBlank()) {
                                 Text(
-                                    text = "macOS / iOS / Linux 用 .local 地址；Windows 与 Android 浏览器" +
-                                        "不支持 .local，只能用上面的 IP 地址。" +
-                                        "locoview.locoview 这类自定义名字需要在路由器上添加本地 DNS 记录；" +
-                                        "端口 45763 不能省略——普通应用无法监听 80/443 等特权端口。",
+                                    text = "macOS / iOS / Linux 用 .local（mDNS），Windows 可用无后缀的 locoview（LLMNR，若企业网禁用则回退 IP）；" +
+                                        "Android 浏览器不支持本地多播域名，请用上方 IP 地址。" +
+                                        "未 Root 的普通应用无法监听 80/443 特权端口，因此地址需保留 :45763。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 )
