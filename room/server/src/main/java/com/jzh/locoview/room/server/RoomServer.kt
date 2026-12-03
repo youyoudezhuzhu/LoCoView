@@ -70,6 +70,7 @@ class RoomServer(
     private val mediaPort: Int = 0,
     private val hostAddress: String = "",
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val portalPort: Int = 0,
 ) {
     private val gate: PasswordGate? = password?.let { PasswordGate.create(it) }
     private val roomId: String = randomRoomId()
@@ -100,6 +101,7 @@ class RoomServer(
                 controlPort = controlPort,
                 mediaPort = mediaPort,
                 updatedAtMs = createdAtMs,
+                portalPort = portalPort,
             ),
             members = listOf(
                 Member(
@@ -276,6 +278,9 @@ class RoomServer(
             }
         val avatar = sanitizeAvatar((userJson["avatar"] as? JsonPrimitive)?.content)
         val passwordGuess = (payload["password"] as? JsonPrimitive)?.content
+        val isBrowser = (payload["isBrowser"] as? JsonPrimitive)?.content?.toBoolean()
+            ?: (userJson["isBrowser"] as? JsonPrimitive)?.content?.toBoolean()
+            ?: false
 
         if (_closed.value) {
             sendJoinResult(session, JoinOutcome.RoomClosed)
@@ -326,6 +331,7 @@ class RoomServer(
                 role = prevMember?.role ?: RoomRole.MEMBER,
                 joinedAtMs = prevMember?.joinedAtMs ?: now,
                 lastSeenMs = now,
+                isBrowser = isBrowser || (prevMember?.isBrowser == true),
             )
             val next = updateStateLocked { st ->
                 val others = st.members.filterNot { it.userId == userId }
@@ -391,15 +397,20 @@ class RoomServer(
 
     private fun handleShareRequest(session: Session) {
         val uid = session.userId ?: run { sendError(session, WireError.NOT_JOINED); return }
-        val rejected = synchronized(stateLock) {
-            if (_state.value.summary.sharing.active) true
-            else {
-                updateStateLocked { it.copy(pendingShareRequest = uid) }
-                false
+        val rejection = synchronized(stateLock) {
+            val cur = _state.value
+            val requester = cur.members.firstOrNull { it.userId == uid }
+            when {
+                requester?.isBrowser == true -> WireError.UNSUPPORTED
+                cur.summary.sharing.active -> WireError.NOT_SHARER
+                else -> {
+                    updateStateLocked { it.copy(pendingShareRequest = uid) }
+                    null
+                }
             }
         }
-        if (rejected) {
-            sendError(session, WireError.NOT_SHARER)
+        if (rejection != null) {
+            sendError(session, rejection)
             return
         }
         broadcastRoomState()
@@ -454,6 +465,7 @@ class RoomServer(
                 sharerAddress = (payload["sharerAddress"] as? JsonPrimitive)?.content.orEmpty(),
                 startedAtMs = startedAt,
                 mediaPort = (payload["mediaPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                sharerPortalPort = (payload["sharerPortalPort"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             )
             updateStateLocked { it.copy(summary = it.summary.copy(sharing = sharing)) }
             true
@@ -718,6 +730,23 @@ class RoomServer(
     /** 当前房间摘要（用于发现广播）。 */
     fun summary(): RoomSummary = _state.value.summary
 
+    /** 本机门户启停时更新房间摘要中的门户端口。 */
+    fun updatePortalPort(port: Int) {
+        val changed = synchronized(stateLock) {
+            val cur = _state.value
+            if (cur.summary.portalPort == port) return@synchronized false
+            val sh = cur.summary.sharing
+            val nextSharing = if (sh.active && sh.sharerId == profile.id) {
+                sh.copy(sharerPortalPort = port)
+            } else sh
+            updateStateLocked {
+                it.copy(summary = it.summary.copy(portalPort = port, sharing = nextSharing))
+            }
+            true
+        }
+        if (changed) broadcastRoomStateAsync()
+    }
+
     /**
      * 房主**自己**开始共享（不经过客户端事件通道）。
      *
@@ -728,6 +757,7 @@ class RoomServer(
         width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
         sharerAddress: String = "",
+        sharerPortalPort: Int = 0,
     ) {
         updateState { st ->
             val previous = st.summary.sharing
@@ -753,6 +783,7 @@ class RoomServer(
                         sharerAddress = sharerAddress,
                         startedAtMs = startedAt,
                         mediaPort = mediaPort,
+                        sharerPortalPort = sharerPortalPort,
                     )
                 ),
             )

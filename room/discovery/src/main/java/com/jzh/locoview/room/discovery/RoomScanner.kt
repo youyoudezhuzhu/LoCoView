@@ -2,6 +2,7 @@ package com.jzh.locoview.room.discovery
 
 import android.content.Context
 import com.jzh.locoview.core.common.L
+import com.jzh.locoview.core.model.PortalPeer
 import com.jzh.locoview.core.model.RoomSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,7 +19,7 @@ import java.net.InetSocketAddress
 import java.net.MulticastSocket
 
 /**
- * 客户端侧：监听 UDP 广播 + IPv6 链路本地多播 + mDNS，维护"附近房间"列表。
+ * 客户端侧：监听 UDP 广播 + IPv6 链路本地多播 + mDNS，维护"附近房间"与"在线门户节点"列表。
  *
  * 三条通道互补：
  * - IPv4 UDP 广播（最普适）；
@@ -44,8 +45,16 @@ class RoomScanner(
     private val _rooms = MutableStateFlow<List<RoomSummary>>(emptyList())
     val rooms: StateFlow<List<RoomSummary>> = _rooms.asStateFlow()
 
+    private val _portalPeers = MutableStateFlow<List<PortalPeer>>(emptyList())
+    /** 局域网内在线的去中心化浏览器门户节点（按 nodeId 排序）。 */
+    val portalPeers: StateFlow<List<PortalPeer>> = _portalPeers.asStateFlow()
+
     private val _status = MutableStateFlow(ScanStatus())
     val status: StateFlow<ScanStatus> = _status.asStateFlow()
+
+    /** 收到邻居发来的 TYPE_QUERY 时的钩子（可用于立即补发本机房间/门户公告）。 */
+    @Volatile
+    var onQuery: (() -> Unit)? = null
 
     data class ScanStatus(
         val running: Boolean = false,
@@ -66,6 +75,9 @@ class RoomScanner(
     private val lastSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val roomsById = java.util.concurrent.ConcurrentHashMap<String, RoomSummary>()
     private val byeAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val portalLastSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val portalsById = java.util.concurrent.ConcurrentHashMap<String, PortalPeer>()
 
     private val mdns: NsdRoomScanner? = context?.let { ctx ->
         NsdRoomScanner(
@@ -149,7 +161,12 @@ class RoomScanner(
                 sweep()
             }
         }
-        // 主动发一次 QUERY，让在播房间立刻回应（不用等广播周期）
+        // 主动发一次 QUERY，让在播房间与在线门户节点立刻回应（不用等广播周期）
+        scope.launch { sendQuery() }
+    }
+
+    /** 主动发一次局域网探测，催促在线房间和门户节点立刻回复。 */
+    fun requestRefresh() {
         scope.launch { sendQuery() }
     }
 
@@ -165,7 +182,10 @@ class RoomScanner(
         lastSeen.clear()
         roomsById.clear()
         byeAtMs.clear()
+        portalLastSeen.clear()
+        portalsById.clear()
         _rooms.value = emptyList()
+        _portalPeers.value = emptyList()
         _status.value = ScanStatus()
     }
 
@@ -179,6 +199,10 @@ class RoomScanner(
 
     private fun publishRooms() {
         _rooms.value = roomsById.values.sortedBy { it.name }
+    }
+
+    private fun publishPortals() {
+        _portalPeers.value = portalsById.values.sortedBy { it.nodeId }
     }
 
     private fun nowMs(): Long = System.nanoTime() / 1_000_000
@@ -215,7 +239,7 @@ class RoomScanner(
                 val s = decoded.summary ?: return
                 // 广播里的地址可能是 0.0.0.0/回环（房主没探测到），用包的来源地址纠正
                 val fixed = if (s.hostAddress.isBlank() || s.hostAddress == "0.0.0.0") {
-                    s.copy(hostAddress = pkt.address.hostAddress ?: s.hostAddress)
+                    s.copy(hostAddress = pkt.address.hostAddress?.substringBefore('%') ?: s.hostAddress)
                 } else s
                 ingest(fixed, fromMdns = false)
             }
@@ -226,6 +250,30 @@ class RoomScanner(
                 roomsById.remove(s.roomId)
                 mdns?.evictRoom(s.roomId)
                 publishRooms()
+            }
+            RoomBeacon.TYPE_PORTAL_ANNOUNCE -> {
+                val p = decoded.portal ?: return
+                if (p.nodeId.isBlank() || p.portalPort !in 1..65535) return
+                val fixedHost = if (p.hostAddress.isBlank() || p.hostAddress == "0.0.0.0") {
+                    pkt.address.hostAddress?.substringBefore('%').orEmpty()
+                } else {
+                    p.hostAddress.substringBefore('%')
+                }
+                if (fixedHost.isBlank()) return
+                portalLastSeen[p.nodeId] = nowMs()
+                portalsById[p.nodeId] = p.copy(hostAddress = fixedHost)
+                publishPortals()
+            }
+            RoomBeacon.TYPE_PORTAL_BYE -> {
+                val p = decoded.portal ?: return
+                if (p.nodeId.isBlank()) return
+                portalLastSeen.remove(p.nodeId)
+                if (portalsById.remove(p.nodeId) != null) {
+                    publishPortals()
+                }
+            }
+            RoomBeacon.TYPE_QUERY -> {
+                runCatching { onQuery?.invoke() }
             }
         }
     }
@@ -272,6 +320,16 @@ class RoomScanner(
         }
         byeAtMs.entries.removeIf { now - it.value > expiryMs * 2 }
         if (changed) publishRooms()
+
+        var portalsChanged = false
+        val expiredPortals = portalLastSeen.entries.filter { now - it.value > expiryMs }.map { it.key }
+        if (expiredPortals.isNotEmpty()) {
+            expiredPortals.forEach { id ->
+                portalLastSeen.remove(id)
+                if (portalsById.remove(id) != null) portalsChanged = true
+            }
+        }
+        if (portalsChanged) publishPortals()
     }
 
     private companion object { const val TAG = "RoomScanner" }

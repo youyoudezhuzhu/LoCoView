@@ -113,4 +113,50 @@ class RoomProtocolTest {
         assertNull(client.room.value)
         assertNull(client.currentTicket())
     }
+
+    @Test
+    fun `浏览器成员标记 hasBrowserViewer、禁止申请共享并透传门户端口`() = runBlocking {
+        val clock = FakeMonotonicClock(1_000_000_000L)
+        val host = UserProfile(UserId("host-portal"), "房主", "🐼")
+        val server = RoomServer(
+            clock = clock,
+            profile = host,
+            roomName = "去中心化房",
+            maxMembers = 4,
+            hostAddress = "127.0.0.1",
+            portalPort = 45763,
+        )
+        val port = server.start()
+        val browserClient = RoomClient(clock, UserProfile(UserId("web-1"), "网页观众", "🦊"), isBrowser = true)
+        try {
+            val outcome = browserClient.join("127.0.0.1", port, null)
+            assertIs<JoinOutcome.Success>(outcome)
+            assertTrue(outcome.self.isBrowser, "浏览器加入的成员应标记 isBrowser=true")
+            assertTrue(server.state.value.hasBrowserViewer, "服务端应感知房间内存在浏览器观众")
+            assertEquals(45763, outcome.room.summary.portalPort)
+
+            // 浏览器尝试发起共享申请必须被服务端拒绝
+            browserClient.requestShare()
+            delay(150)
+            assertNull(server.state.value.pendingShareRequest, "浏览器成员不得触发共享申请")
+
+            // 房主开始共享并上报本机门户端口，客户端应收到 sharerPortalPort
+            server.hostSelfStartSharing(
+                width = 1920, height = 1080, fps = 60, codec = "video/avc", bitrate = 12_000_000,
+                hasAudio = true, sampleRate = 48_000, channels = 2, mediaPort = 52000,
+                sharerAddress = "127.0.0.1", sharerPortalPort = 45763,
+            )
+            delay(150)
+            assertEquals(45763, browserClient.room.value?.summary?.sharing?.sharerPortalPort)
+
+            // 动态更新门户端口（例如关闭门户）应同步广播
+            server.updatePortalPort(0)
+            delay(150)
+            assertEquals(0, browserClient.room.value?.summary?.portalPort)
+            assertEquals(0, browserClient.room.value?.summary?.sharing?.sharerPortalPort)
+        } finally {
+            browserClient.leave()
+            server.close("test")
+        }
+    }
 }

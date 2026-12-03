@@ -62,6 +62,7 @@ class RoomClient(
     private val clock: MonotonicClock,
     initialProfile: UserProfile,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val isBrowser: Boolean = false,
 ) {
     @Volatile
     var profile: UserProfile = initialProfile
@@ -170,6 +171,7 @@ class RoomClient(
                     put("avatar", JsonPrimitive(currentProfile.avatar))
                 })
                 password?.let { put("password", JsonPrimitive(it)) }
+                if (isBrowser) put("isBrowser", JsonPrimitive(true))
             })
             // 读直到 join_result（期间可能先收到别的广播，忽略）
             while (true) {
@@ -407,6 +409,7 @@ class RoomClient(
         width: Int, height: Int, fps: Int, codec: String, bitrate: Int,
         hasAudio: Boolean, sampleRate: Int, channels: Int, mediaPort: Int,
         sharerAddress: String = "",
+        sharerPortalPort: Int = 0,
     ) = sendTextAsync(Msg.SHARE_START, buildJsonObject {
         put("width", JsonPrimitive(width))
         put("height", JsonPrimitive(height))
@@ -418,6 +421,7 @@ class RoomClient(
         put("channels", JsonPrimitive(channels))
         put("mediaPort", JsonPrimitive(mediaPort))
         put("sharerAddress", JsonPrimitive(sharerAddress))
+        put("sharerPortalPort", JsonPrimitive(sharerPortalPort))
     })
 
     fun stopSharing() = sendTextAsync(Msg.SHARE_STOP, buildJsonObject {})
@@ -501,6 +505,7 @@ class RoomClient(
             joinedAtMs = o.long("joinedAtMs") ?: 0L,
             lastSeenMs = o.long("lastSeenMs") ?: 0L,
             watchingMedia = o.bool("watchingMedia") ?: false,
+            isBrowser = o.bool("isBrowser") ?: false,
         )
     }
 
@@ -521,6 +526,7 @@ class RoomClient(
             sharerAddress = o.str("sharerAddress") ?: "",
             startedAtMs = o.long("startedAtMs") ?: 0L,
             mediaPort = o.int("mediaPort") ?: 0,
+            sharerPortalPort = o.int("sharerPortalPort") ?: 0,
         )
     }
 
@@ -543,6 +549,7 @@ class RoomClient(
                 mediaPort = o.int("mediaPort") ?: 0,
                 open = o.bool("open") ?: true,
                 updatedAtMs = clock.millis(),
+                portalPort = o.int("portalPort") ?: 0,
             ),
             members = members,
             sharerId = o.str("sharerId")?.let { UserId(it) },

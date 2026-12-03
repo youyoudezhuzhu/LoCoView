@@ -124,6 +124,7 @@ class RoomSession(
             mediaPort = 0,
             hostAddress = hostAddr,
             scope = scope,
+            portalPort = container.webPortal.activePort(),
         )
         server = srv
         val port = srv.start()
