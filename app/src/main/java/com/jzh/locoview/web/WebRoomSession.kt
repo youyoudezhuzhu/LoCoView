@@ -103,6 +103,8 @@ class WebRoomSession(
     private val fmp4PackMs = AtomicLong(-1L)
     private val lastSegmentAtMs = AtomicLong(-1L)
     private val segmentIntervalMs = AtomicLong(-1L)
+    private val lastMediaPacketAtMs = AtomicLong(0L)
+    private val lastResubscribeAtMs = AtomicLong(0L)
 
     @Volatile
     private var closed = false
@@ -327,6 +329,15 @@ class WebRoomSession(
             while (isActive && !closed) {
                 delay(SEGMENT_FLUSH_POLL_MS)
                 segmenter?.flush()
+                val sub = subscriber
+                val lastPkt = lastMediaPacketAtMs.get()
+                val nowMs = clock.millis()
+                if (sub != null && videoStatus == "playing" && lastPkt > 0L && nowMs - lastPkt >= 2_500L) {
+                    val prev = lastResubscribeAtMs.get()
+                    if (nowMs - prev >= 2_500L && lastResubscribeAtMs.compareAndSet(prev, nowMs)) {
+                        sub.resubscribe(profile.id.value)
+                    }
+                }
             }
         }
     }
@@ -520,6 +531,7 @@ class WebRoomSession(
                 clock = clock,
                 listener = object : MediaReceiver.Listener {
                     override fun onVideoFrame(frame: Reassembler.Frame) {
+                        lastMediaPacketAtMs.set(clock.millis())
                         if (frame.config) {
                             if (!enc.onConfig(frame.payload)) {
                                 if (videoStatus != "unsupported") {
@@ -537,6 +549,7 @@ class WebRoomSession(
                     }
 
                     override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) {
+                        lastMediaPacketAtMs.set(clock.millis())
                         val n = audioPcmFrames.incrementAndGet()
                         audioPcmBytes.addAndGet(frame.payload.size.toLong())
                         val capMs = frame.captureNanos / 1_000_000
@@ -731,6 +744,8 @@ class WebRoomSession(
         fmp4PackMs.set(-1L)
         lastSegmentAtMs.set(-1L)
         segmentIntervalMs.set(-1L)
+        lastMediaPacketAtMs.set(0L)
+        lastResubscribeAtMs.set(0L)
         sharingKey = null
         if (clearStatus) {
             videoStatus = "waiting"

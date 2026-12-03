@@ -87,6 +87,9 @@ class MediaSession(
     @Volatile private var lastAudioUnderrunsForAnchor = 0L
 
     private val audioFramesWritten = AtomicLong(0)
+    private val lastMediaPacketAtMs = AtomicLong(0L)
+    private val lastResubscribeAtMs = AtomicLong(0L)
+    @Volatile private var activeUserId: String? = null
     private var renderLoopJob: Job? = null
     private var clockRefreshJob: Job? = null
     private var statsSampleJob: Job? = null
@@ -148,23 +151,36 @@ class MediaSession(
         )
         scheduler = sched
 
-        // 1) 订阅（拿到本地接收端口）
+        // 1) 订阅（拿到本地接收端口）；若断网瞬间失败，按退避自动重试直到成功或 stop()
         var localPort = port
         var createdSub: com.jzh.locoview.media.transport.MediaSubscriber? = null
+        activeUserId = userId
+        lastMediaPacketAtMs.set(clock.millis())
+        lastResubscribeAtMs.set(0L)
         if (host != null && ticket != null && userId != null) {
-            val sub = com.jzh.locoview.media.transport.MediaSubscriber(host, port, ticket)
-            try {
-                localPort = sub.subscribe(userId)
-                createdSub = sub
-            } catch (t: Throwable) {
-                runCatching { sub.close() }
-                if (generation.get() != myGen) return
-                L.e(TAG, "订阅媒体流失败: ${t.message}", t)
-                onError(t.message ?: "订阅媒体流失败")
-                return
+            var attempt = 0
+            while (generation.get() == myGen) {
+                val sub = com.jzh.locoview.media.transport.MediaSubscriber(host, port, ticket)
+                try {
+                    localPort = sub.subscribe(userId)
+                    createdSub = sub
+                    break
+                } catch (t: Throwable) {
+                    runCatching { sub.close() }
+                    if (generation.get() != myGen) return
+                    attempt++
+                    val backoffMs = minOf(4_000L, 1_000L * attempt)
+                    L.w(TAG, "订阅媒体流失败(#$attempt)，${backoffMs}ms 后自动重试: ${t.message}")
+                    if (attempt == 1) onError("正在重连媒体流…")
+                    try {
+                        Thread.sleep(backoffMs)
+                    } catch (_: InterruptedException) {
+                        return
+                    }
+                }
             }
         }
-        // subscribe() 最多阻塞 1.5s，若期间 stop() 已调用则立即释放，避免产生僵尸会话。
+        // subscribe() 可能阻塞或等待重试，若期间 stop() 已调用则立即释放，避免产生僵尸会话。
         if (generation.get() != myGen) {
             runCatching { createdSub?.close() }
             return
@@ -175,9 +191,15 @@ class MediaSession(
             scope = scope,
             clock = clock,
             listener = object : MediaReceiver.Listener {
-                override fun onVideoFrame(frame: Reassembler.Frame) = handleVideoFrame(frame)
-                override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) =
+                override fun onVideoFrame(frame: Reassembler.Frame) {
+                    lastMediaPacketAtMs.set(clock.millis())
+                    handleVideoFrame(frame)
+                }
+
+                override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) {
+                    lastMediaPacketAtMs.set(clock.millis())
                     handleAudioFrame(frame)
+                }
                 override fun onNeedKeyFrame() {
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
                     requestKeyFrameInternal()
@@ -290,6 +312,14 @@ class MediaSession(
                 lastSchedDropped = sc.dropped
                 lastResyncs = sc.resyncs
                 lastIncomplete = st.videoDroppedIncomplete
+
+                // 媒体流看门狗：超过 2.5 秒没收到任何音视频包时自动重发 SUBSCRIBE + 请求 IDR，
+                // 应对 Wi-Fi 漫游、短暂断联或 NAT 映射失效，无需退出重进房间。
+                val nowMs = clock.millis()
+                val lastPkt = lastMediaPacketAtMs.get()
+                if (subscriber != null && lastPkt > 0L && nowMs - lastPkt >= 2_500L) {
+                    resubscribeIfNeeded(nowMs)
+                }
             }
         }
         // 订阅是异步启动的：Surface 可能先于 start() 就绪，那时尺寸未知会被跳过，
@@ -546,6 +576,26 @@ class MediaSession(
     fun requestKeyFrameViaSubscriber() {
         val sub = subscriber ?: return
         scope.launch(Dispatchers.IO) { sub.requestKeyFrame() }
+    }
+
+    /** 控制通道重连或媒体静默超时时，主动重发 UDP 订阅并等待新关键帧。 */
+    fun resubscribe() {
+        resubscribeIfNeeded(clock.millis(), force = true)
+    }
+
+    private fun resubscribeIfNeeded(nowMs: Long, force: Boolean = false) {
+        val uid = activeUserId ?: return
+        val sub = subscriber ?: return
+        val prev = lastResubscribeAtMs.get()
+        if (!force && nowMs - prev < 2_500L) return
+        if (!lastResubscribeAtMs.compareAndSet(prev, nowMs)) return
+        scope.launch(Dispatchers.IO) {
+            if (sub.resubscribe(uid)) {
+                synchronized(decoderLock) {
+                    waitingForKeyFrame = true
+                }
+            }
+        }
     }
 
     fun setVolume(v: Float) {

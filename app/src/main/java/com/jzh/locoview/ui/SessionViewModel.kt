@@ -326,6 +326,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private fun bind(c: RoomController) {
         observerJobs.forEach { it.cancel() }
         controller = c
+        var lastSharingFingerprint: String? = null
+        var wasReconnecting = false
         observerJobs = listOf(
             viewModelScope.launch {
                 c.room.collect { st ->
@@ -339,6 +341,23 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                         _room.value = RoomUiState()
                         container.scanner.start()
                         _events.tryEmit(UiEvent.RoomClosed)
+                        return@collect
+                    }
+                    if (st != null) {
+                        val sh = st.summary.sharing
+                        val fp = if (sh.active && st.sharerId?.value != selfId) {
+                            "${st.sharerId?.value}|${sh.sharerAddress}|${sh.mediaPort}|${sh.captureWidth}x${sh.captureHeight}@${sh.captureFps}|${sh.codecMime}|${sh.audioSampleRate}x${sh.audioChannels}"
+                        } else null
+                        if (mediaSession != null) {
+                            if (fp == null) {
+                                stopWatching()
+                            } else if (lastSharingFingerprint != null && fp != lastSharingFingerprint) {
+                                // 共享者断联恢复/换网改 IP/旋转/切画质后参数变化：自动重启接收端，无需退房重进。
+                                stopWatching()
+                                startWatching()
+                            }
+                        }
+                        lastSharingFingerprint = fp
                     }
                 }
             },
@@ -346,7 +365,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 c.chat.collect { _room.value = _room.value.copy(chat = it) }
             },
             viewModelScope.launch {
-                c.reconnecting.collect { _room.value = _room.value.copy(reconnecting = it) }
+                c.reconnecting.collect { reconnectingNow ->
+                    _room.value = _room.value.copy(reconnecting = reconnectingNow)
+                    if (wasReconnecting && !reconnectingNow && mediaSession != null) {
+                        // 控制通道刚从断联恢复：立刻触发 UDP 媒体重订阅与关键帧请求。
+                        mediaSession?.resubscribe()
+                    }
+                    wasReconnecting = reconnectingNow
+                }
             },
             viewModelScope.launch {
                 c.createdRoom.collect { _room.value = _room.value.copy(createdRoom = it) }

@@ -181,8 +181,20 @@ class RoomController(
             }
         }
         scope.launch {
+            var wasReconnecting = false
             c.connection.collect { st ->
-                _reconnecting.value = st == com.jzh.locoview.room.client.RoomClient.ConnectionState.RECONNECTING
+                val reconnectingNow = st == com.jzh.locoview.room.client.RoomClient.ConnectionState.RECONNECTING
+                _reconnecting.value = reconnectingNow
+                if (wasReconnecting && st == com.jzh.locoview.room.client.RoomClient.ConnectionState.JOINED) {
+                    // 成员作为共享者断网重连后，房主已在其掉线时清空了 sharing；
+                    // 若本地采集仍在运行，自动重新上报共享参数，无需重进房间或重授权。
+                    val info = _shareInfo.value
+                    if (sharePipeline != null && info != null && mediaPort > 0) {
+                        L.i(TAG, "控制通道重连成功，自动恢复共享状态上报")
+                        notifyShareStarted(info, mediaPort)
+                    }
+                }
+                wasReconnecting = reconnectingNow
                 if (st == com.jzh.locoview.room.client.RoomClient.ConnectionState.CLOSED) {
                     stopSharing()
                     _error.value = "与房主的连接已断开"
@@ -455,6 +467,18 @@ class RoomController(
                 prevEncoded = encoded
                 prevBytes = bytes
                 prevDropped = dropped
+
+                // 若共享者 Wi-Fi 断线重连导致局域网 IP 变化，自动刷新房间内的 sharerAddress，
+                // 让观看端与浏览器能无缝切到新地址恢复收流。
+                val currentAddr = com.jzh.locoview.core.network.LanAddress.primaryHostAddress().orEmpty()
+                val recordedAddr = _room.value?.summary?.sharing?.sharerAddress.orEmpty()
+                val info = _shareInfo.value
+                if (currentAddr.isNotBlank() && recordedAddr.isNotBlank() &&
+                    currentAddr != recordedAddr && info != null && mediaPort > 0
+                ) {
+                    L.i(TAG, "检测到本机局域网 IP 变更 $recordedAddr → $currentAddr，自动刷新共享地址")
+                    notifyShareStarted(info, mediaPort)
+                }
             }
         }
     }

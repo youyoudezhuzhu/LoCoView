@@ -106,6 +106,21 @@ class MediaSubscriber(
         }
     }
 
+    /** 断联/切网后用原端口重发 SUBSCRIBE，让共享者刷新客户端地址并立即下发 IDR。 */
+    fun resubscribe(userId: String): Boolean {
+        synchronized(ioLock) {
+            val sock = socket ?: return false
+            if (sock.isClosed) return false
+            return runCatching {
+                val target = InetAddress.getByName(host)
+                val packet = MediaHub.buildSubscribe(userId, ticket)
+                sock.send(DatagramPacket(packet, packet.size, target, port))
+                L.i(TAG, "重发媒体订阅 → ${host}:$port 本地端口 ${sock.localPort}")
+                true
+            }.getOrDefault(false)
+        }
+    }
+
     fun close() {
         synchronized(ioLock) {
             runCatching {

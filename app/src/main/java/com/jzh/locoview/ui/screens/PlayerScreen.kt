@@ -1,13 +1,17 @@
 package com.jzh.locoview.ui.screens
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Surface
 import android.view.TextureView
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -15,7 +19,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,8 +41,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Subtitles
@@ -43,12 +52,14 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -115,14 +126,7 @@ private data class ContentCrop(
     val top: Float = 0f,
     val right: Float = 0f,
     val bottom: Float = 0f,
-) {
-    fun lerpTo(target: ContentCrop, t: Float): ContentCrop = ContentCrop(
-        left = left + (target.left - left) * t,
-        top = top + (target.top - top) * t,
-        right = right + (target.right - right) * t,
-        bottom = bottom + (target.bottom - bottom) * t,
-    )
-}
+)
 
 /**
  * 扫描低分辨率缩略图四边的纯黑/近黑像素行与列，定位录屏内嵌黑边。
@@ -183,18 +187,24 @@ private fun detectBlackBars(bitmap: Bitmap): ContentCrop? {
     return ContentCrop(left = l, top = t, right = r, bottom = b)
 }
 
-private fun applyVideoMatrix(
-    view: TextureView,
+private data class VideoTransform(
+    val sx: Float,
+    val sy: Float,
+    val cropOffsetX: Float,
+    val cropOffsetY: Float,
+    val maxPanX: Float,
+    val maxPanY: Float,
+)
+
+private fun computeVideoTransform(
+    vw: Float,
+    vh: Float,
     videoAspect: Float,
     mode: VideoScaleMode,
     zoom: Float,
-    panX: Float,
-    panY: Float,
     crop: ContentCrop = ContentCrop(),
-) {
-    val vw = view.width.toFloat()
-    val vh = view.height.toFloat()
-    if (vw <= 0f || vh <= 0f || videoAspect <= 0f) return
+): VideoTransform? {
+    if (vw <= 0f || vh <= 0f || videoAspect <= 0f) return null
     val viewAspect = vw / vh
     val (baseSx, baseSy) = when (mode) {
         VideoScaleMode.STRETCH -> 1f to 1f
@@ -235,11 +245,38 @@ private fun applyVideoMatrix(
     } else 0f
     val maxPanX = ((sx - 1f) * vw / 2f).coerceAtLeast(0f)
     val maxPanY = ((sy - 1f) * vh / 2f).coerceAtLeast(0f)
+    return VideoTransform(sx, sy, cropOffsetX, cropOffsetY, maxPanX, maxPanY)
+}
+
+/** 贴边吸附：松手时靠近屏幕左右/上下边缘或中心一定距离，自动吸附对齐。 */
+private fun snapPan(raw: Float, maxPan: Float, thresholdPx: Float): Float {
+    if (maxPan <= 0f) return 0f
+    val clamped = raw.coerceIn(-maxPan, maxPan)
+    return when {
+        kotlin.math.abs(clamped + maxPan) <= thresholdPx -> -maxPan
+        kotlin.math.abs(clamped - maxPan) <= thresholdPx -> maxPan
+        kotlin.math.abs(clamped) <= thresholdPx -> 0f
+        else -> clamped
+    }
+}
+
+private fun applyVideoMatrix(
+    view: TextureView,
+    videoAspect: Float,
+    mode: VideoScaleMode,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    crop: ContentCrop = ContentCrop(),
+) {
+    val vw = view.width.toFloat()
+    val vh = view.height.toFloat()
+    val tf = computeVideoTransform(vw, vh, videoAspect, mode, zoom, crop) ?: return
     val matrix = Matrix().apply {
-        setScale(sx, sy, vw / 2f, vh / 2f)
+        setScale(tf.sx, tf.sy, vw / 2f, vh / 2f)
         postTranslate(
-            (cropOffsetX + panX).coerceIn(-maxPanX, maxPanX),
-            (cropOffsetY + panY).coerceIn(-maxPanY, maxPanY),
+            (tf.cropOffsetX + panX).coerceIn(-tf.maxPanX, tf.maxPanX),
+            (tf.cropOffsetY + panY).coerceIn(-tf.maxPanY, tf.maxPanY),
         )
     }
     view.setTransform(matrix)
@@ -272,10 +309,23 @@ fun PlayerScreen(
     BackHandler(onBack = onStop)
 
     val view = LocalView.current
-    DisposableEffect(Unit) {
+    val density = LocalDensity.current
+    val activityWindow = remember(view) {
+        generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.window
+    }
+    DisposableEffect(view, activityWindow) {
         view.keepScreenOn = true
         onDispose {
             view.keepScreenOn = false
+            // 退出全屏播放器时恢复系统自动亮度。
+            activityWindow?.let { win ->
+                win.attributes = win.attributes.apply {
+                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+            }
         }
     }
 
@@ -295,31 +345,34 @@ fun PlayerScreen(
     var panY by remember { mutableFloatStateOf(0f) }
     var muted by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(1f) }
+    var brightness by remember(activityWindow) {
+        val initial = activityWindow?.attributes?.screenBrightness?.takeIf { it >= 0f }
+            ?: (Settings.System.getInt(view.context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
+        mutableFloatStateOf(initial.coerceIn(0.02f, 1f))
+    }
+    var gestureHudKind by remember { mutableStateOf<GestureHudKind?>(null) }
+    var gestureHudValue by remember { mutableFloatStateOf(0f) }
+    var gestureHudSeq by remember { mutableLongStateOf(0L) }
     var chatOpen by remember { mutableStateOf(false) }
     var membersOpen by remember { mutableStateOf(false) }
     var qualityOpen by remember { mutableStateOf(false) }
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
     var detectedCrop by remember { mutableStateOf(ContentCrop()) }
 
-    // 智能去黑边模式：每 650ms 采样一次 96x54 缩略图检测四边黑边并平滑过渡。
+    // 智能去黑边模式：每次切到该模式时只做一次黑边判定并直接应用；
+    // 若当前场景判定不准，用户再次切到该模式即可重新采样一次，无需后台循环检测。
     LaunchedEffect(textureRef, scaleMode) {
         if (scaleMode != VideoScaleMode.AUTO_CROP) {
             detectedCrop = ContentCrop()
             return@LaunchedEffect
         }
-        while (true) {
-            val tv = textureRef
-            if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                val bmp = runCatching { tv.getBitmap(96, 54) }.getOrNull()
-                if (bmp != null) {
-                    val next = detectBlackBars(bmp)
-                    bmp.recycle()
-                    if (next != null) {
-                        detectedCrop = detectedCrop.lerpTo(next, 0.45f)
-                    }
-                }
-            }
-            delay(650)
+        val tv = textureRef ?: return@LaunchedEffect
+        if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) return@LaunchedEffect
+        val bmp = runCatching { tv.getBitmap(96, 54) }.getOrNull() ?: return@LaunchedEffect
+        val next = detectBlackBars(bmp)
+        bmp.recycle()
+        if (next != null) {
+            detectedCrop = next
         }
     }
 
@@ -343,10 +396,17 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, chatOpen) {
-        if (controlsVisible && !chatOpen) {
+    LaunchedEffect(controlsVisible, chatOpen, qualityOpen) {
+        if (controlsVisible && !chatOpen && !qualityOpen) {
             delay(4_200)
             controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(gestureHudSeq) {
+        if (gestureHudSeq > 0L) {
+            delay(900)
+            gestureHudKind = null
         }
     }
 
@@ -362,29 +422,124 @@ fun PlayerScreen(
         }
     }
 
+    val snapThresholdPx = with(density) { 18.dp.toPx() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    val nextZoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
-                    zoom = nextZoom
-                    if (nextZoom <= 1.01f) {
-                        zoom = 1f
-                        panX = 0f
-                        panY = 0f
-                    } else {
-                        panX += pan.x
-                        panY += pan.y
+            .pointerInput(aspect, scaleMode, snapThresholdPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    val touchSlop = viewConfiguration.touchSlop
+                    var mode = PlayerGestureMode.NONE
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var lastX = down.position.x
+                    var lastY = down.position.y
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedChanges = event.changes.filter { it.pressed }
+                        val pressedCount = pressedChanges.size
+                        if (pressedCount == 0) break
+
+                        if (pressedCount >= 2) {
+                            // 仅双指时触发缩放与拖拽平移
+                            mode = PlayerGestureMode.PINCH
+                            val gestureZoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val nextZoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
+                            zoom = nextZoom
+                            if (nextZoom <= 1.01f) {
+                                zoom = 1f
+                                panX = 0f
+                                panY = 0f
+                            } else {
+                                val vw = (textureRef?.width ?: size.width).toFloat()
+                                val vh = (textureRef?.height ?: size.height).toFloat()
+                                val tf = computeVideoTransform(vw, vh, aspect, scaleMode, nextZoom, detectedCrop)
+                                val maxX = tf?.maxPanX ?: 0f
+                                val maxY = tf?.maxPanY ?: 0f
+                                panX = (panX + pan.x).coerceIn(-maxX, maxX)
+                                panY = (panY + pan.y).coerceIn(-maxY, maxY)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (mode != PlayerGestureMode.PINCH) {
+                            val ch = pressedChanges.first()
+                            val dx = ch.position.x - lastX
+                            val dy = ch.position.y - lastY
+                            lastX = ch.position.x
+                            lastY = ch.position.y
+                            totalDx += dx
+                            totalDy += dy
+
+                            if (mode == PlayerGestureMode.NONE) {
+                                val dist = kotlin.math.hypot(totalDx, totalDy)
+                                if (dist > touchSlop && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
+                                    mode = if (startX < size.width / 2f) {
+                                        PlayerGestureMode.BRIGHTNESS
+                                    } else {
+                                        PlayerGestureMode.VOLUME
+                                    }
+                                } else if (dist > touchSlop) {
+                                    mode = PlayerGestureMode.IGNORED
+                                }
+                            }
+
+                            when (mode) {
+                                PlayerGestureMode.BRIGHTNESS -> {
+                                    val delta = -dy / (size.height * 0.65f).coerceAtLeast(1f)
+                                    val next = (brightness + delta).coerceIn(0.02f, 1f)
+                                    brightness = next
+                                    activityWindow?.let { win ->
+                                        win.attributes = win.attributes.apply { screenBrightness = next }
+                                    }
+                                    gestureHudKind = GestureHudKind.BRIGHTNESS
+                                    gestureHudValue = next
+                                    gestureHudSeq++
+                                    ch.consume()
+                                }
+                                PlayerGestureMode.VOLUME -> {
+                                    val delta = -dy / (size.height * 0.65f).coerceAtLeast(1f)
+                                    val next = (volume + delta).coerceIn(0f, 1f)
+                                    volume = next
+                                    val nextMuted = next <= 0.005f
+                                    if (nextMuted != muted) {
+                                        muted = nextMuted
+                                        onSetMuted(nextMuted)
+                                    }
+                                    onSetVolume(next)
+                                    gestureHudKind = GestureHudKind.VOLUME
+                                    gestureHudValue = next
+                                    gestureHudSeq++
+                                    ch.consume()
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+
+                    when (mode) {
+                        PlayerGestureMode.PINCH -> if (zoom > 1.01f) {
+                            val vw = (textureRef?.width ?: size.width).toFloat()
+                            val vh = (textureRef?.height ?: size.height).toFloat()
+                            val tf = computeVideoTransform(vw, vh, aspect, scaleMode, zoom, detectedCrop)
+                            if (tf != null) {
+                                panX = snapPan(panX, tf.maxPanX, snapThresholdPx)
+                                panY = snapPan(panY, tf.maxPanY, snapThresholdPx)
+                            }
+                        }
+                        PlayerGestureMode.NONE -> {
+                            if (qualityOpen) {
+                                qualityOpen = false
+                            } else {
+                                controlsVisible = !controlsVisible
+                            }
+                        }
+                        else -> Unit
                     }
                 }
-            }
-            .clickable(
-                indication = null,
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-            ) {
-                controlsVisible = !controlsVisible
             },
     ) {
         AndroidView(
@@ -515,6 +670,54 @@ fun PlayerScreen(
             }
         }
 
+        // 亮度 / 音量滑动调节 HUD
+        AnimatedVisibility(
+            visible = gestureHudKind != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 64.dp),
+        ) {
+            val kind = gestureHudKind
+            if (kind != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xD8121116))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = when {
+                            kind == GestureHudKind.BRIGHTNESS -> Icons.Rounded.Brightness6
+                            gestureHudValue <= 0.005f -> Icons.AutoMirrored.Rounded.VolumeOff
+                            else -> Icons.AutoMirrored.Rounded.VolumeUp
+                        },
+                        contentDescription = null,
+                        tint = LcPalette.Amber,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    LinearProgressIndicator(
+                        progress = { gestureHudValue.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(4.dp)
+                            .clip(CircleShape),
+                        color = LcPalette.Amber,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "${(gestureHudValue * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+
         // 底部控制
         AnimatedVisibility(
             visible = controlsVisible,
@@ -534,53 +737,66 @@ fun PlayerScreen(
                     .padding(top = 26.dp, bottom = 14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val qualityLabel = sharing?.qualityLabel?.ifBlank { "画质" } ?: "画质"
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .clickable(enabled = onRequestQuality != null) { qualityOpen = true }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = if (onRequestQuality != null) "$qualityLabel ▾" else qualityLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LcPalette.Amber,
-                        )
-                    }
                     Spacer(Modifier.weight(1f))
                     DisplayModePicker(current = prefs.displayMode, onChange = onSetDisplayMode)
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircleIconButton(
-                        icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = if (muted) "取消静音" else "静音",
-                        onClick = {
-                            muted = !muted
-                            onSetMuted(muted)
-                        },
-                        tint = Color.White,
-                        background = Color.White.copy(alpha = 0.12f),
-                        size = 38.dp,
-                    )
-                    Slider(
-                        value = if (muted) 0f else volume,
-                        onValueChange = {
-                            volume = it
-                            if (muted && it > 0f) {
-                                muted = false
-                                onSetMuted(false)
+                    val qualityLabel = sharing?.qualityLabel?.ifBlank { "画质" } ?: "画质"
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (qualityOpen) LcPalette.Amber.copy(alpha = 0.24f)
+                                    else Color.White.copy(alpha = 0.14f)
+                                )
+                                .clickable(enabled = onRequestQuality != null) { qualityOpen = !qualityOpen }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = if (onRequestQuality != null) "$qualityLabel ▾" else qualityLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LcPalette.Amber,
+                            )
+                        }
+                        if (onRequestQuality != null) {
+                            DropdownMenu(
+                                expanded = qualityOpen,
+                                onDismissRequest = { qualityOpen = false },
+                                containerColor = Color(0xF01C1B22),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality.entries.forEach { q ->
+                                    val selected = qualityLabel.contains(q.label, ignoreCase = true) ||
+                                        (q.height > 0 && qualityLabel.contains("${q.height}P${q.fps}", ignoreCase = true))
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = q.label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (selected) LcPalette.Amber else Color.White,
+                                            )
+                                        },
+                                        trailingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = LcPalette.Amber,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            qualityOpen = false
+                                            onRequestQuality(q)
+                                        },
+                                    )
+                                }
                             }
-                            onSetVolume(it)
-                        },
-                        modifier = Modifier.width(132.dp).padding(horizontal = 6.dp),
-                        colors = androidx.compose.material3.SliderDefaults.colors(
-                            thumbColor = LcPalette.Amber,
-                            activeTrackColor = LcPalette.Amber,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                        ),
-                    )
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
                     // 画幅模式三档切换：适应 / 裁剪 / 拉伸
                     Box(
@@ -681,18 +897,11 @@ fun PlayerScreen(
             onDismiss = { membersOpen = false },
         )
     }
-
-    if (qualityOpen && onRequestQuality != null) {
-        PlayerQualitySheet(
-            currentLabel = sharing?.qualityLabel.orEmpty(),
-            onDismiss = { qualityOpen = false },
-            onSelect = { q ->
-                onRequestQuality(q)
-                qualityOpen = false
-            },
-        )
-    }
 }
+
+private enum class PlayerGestureMode { NONE, PINCH, BRIGHTNESS, VOLUME, IGNORED }
+
+private enum class GestureHudKind { BRIGHTNESS, VOLUME }
 
 private data class PlayerMetricsSnapshot(
     val framesRendered: Long,
@@ -1067,67 +1276,6 @@ private fun PlayerMembersSheet(
                     }
                     if (member.userId.value == sharerId) {
                         TagChip(text = "画面来源", selected = true, icon = Icons.Rounded.Subtitles)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlayerQualitySheet(
-    currentLabel: String,
-    onDismiss: () -> Unit,
-    onSelect: (com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality) -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .padding(horizontal = 22.dp)
-                .padding(bottom = 28.dp),
-        ) {
-            Text("切换清晰度", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "当前：$currentLabel · 切换后共享端将无缝重配编码器",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(14.dp))
-            com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality.entries.forEach { q ->
-                val selected = currentLabel.contains(q.label, ignoreCase = true) ||
-                    (q.height > 0 && currentLabel.contains("${q.height}P${q.fps}", ignoreCase = true))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (selected) LcPalette.Amber.copy(alpha = 0.16f) else Color.Transparent)
-                        .clickable { onSelect(q) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = q.label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (selected) LcPalette.Amber else MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (q.width == 0) "按共享设备屏幕原生分辨率输出" else "${q.width}×${q.height} · ${q.fps}fps · ${q.bitrate / 1_000_000}Mbps",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (selected) {
-                        TagChip(text = "当前", selected = true)
                     }
                 }
             }
