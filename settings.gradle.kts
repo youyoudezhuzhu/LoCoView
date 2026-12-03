@@ -16,6 +16,7 @@ dependencyResolutionManagement {
 rootProject.name = "LoCoView"
 
 include(":app")
+include(":tv")
 include(":core:model")
 include(":core:common")
 include(":core:network")

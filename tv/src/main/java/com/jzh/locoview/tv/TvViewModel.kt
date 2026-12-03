@@ -1,0 +1,366 @@
+package com.jzh.locoview.tv
+
+import android.app.Application
+import android.view.Surface
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.jzh.locoview.core.common.AndroidMonotonicClock
+import com.jzh.locoview.core.model.ChatMessage
+import com.jzh.locoview.core.model.DanmakuSettings
+import com.jzh.locoview.core.model.JoinOutcome
+import com.jzh.locoview.core.model.MessageDisplayMode
+import com.jzh.locoview.core.model.RoomState
+import com.jzh.locoview.core.model.RoomSummary
+import com.jzh.locoview.core.model.UserProfile
+import com.jzh.locoview.core.network.LanAddress
+import com.jzh.locoview.core.storage.UserStore
+import com.jzh.locoview.room.client.RoomClient
+import com.jzh.locoview.room.discovery.RoomScanner
+import com.jzh.locoview.sync.multidevice.SyncMetrics
+import com.jzh.locoview.sync.multidevice.SyncMode
+import com.jzh.locoview.sync.multidevice.SyncProfile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** TV 端精简画质档位（点击后通知共享端无缝热切）。 */
+enum class TvQualityPreset(val label: String, val wirePreset: String) {
+    SMOOTH("流畅 720P30", "SMOOTH"),
+    HD("高清 1080P30", "HD"),
+    UHD("超清 1080P60", "UHD"),
+    EXTREME("极清 1440P60", "EXTREME"),
+    ORIGINAL("原画", "ORIGINAL"),
+}
+
+data class TvPrefs(
+    val displayMode: MessageDisplayMode = MessageDisplayMode.LIVE,
+    val danmaku: DanmakuSettings = DanmakuSettings(fontSizeSp = 18, showNickname = true),
+    val syncMode: SyncMode = SyncMode.SYNC,
+)
+
+data class TvRoomUiState(
+    val room: RoomState? = null,
+    val chat: List<ChatMessage> = emptyList(),
+    val reconnecting: Boolean = false,
+    val watching: Boolean = false,
+    val busy: Boolean = false,
+)
+
+data class TvPendingJoin(
+    val host: String,
+    val port: Int,
+    val name: String,
+    val hasPassword: Boolean,
+    val error: String? = null,
+)
+
+sealed interface TvUiEvent {
+    data class Message(val text: String) : TvUiEvent
+    data object EnteredRoom : TvUiEvent
+    data object LeftRoom : TvUiEvent
+    data object RoomClosed : TvUiEvent
+    data class NeedsPassword(val pending: TvPendingJoin) : TvUiEvent
+}
+
+/**
+ * TV 端精简 ViewModel：只保留「局域网发现 + 加入房间 + 硬件解码观看 + 快捷聊天 + 精简设置」，
+ * 不包含房间服务端、屏幕采集、编码器或浏览器门户，降低 TV 内存与后台线程占用。
+ */
+class TvViewModel(application: Application) : AndroidViewModel(application) {
+    private val clock = AndroidMonotonicClock
+    private val userStore = UserStore(application)
+    private val discoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mediaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scanner = RoomScanner(discoveryScope, application.applicationContext)
+
+    private var client: RoomClient? = null
+    private var mediaSession: TvMediaSession? = null
+    private var observerJobs: List<Job> = emptyList()
+    private var leaving = false
+    @Volatile private var activeSurface: Surface? = null
+
+    private val _profile = MutableStateFlow<UserProfile?>(null)
+    val profile: StateFlow<UserProfile?> = _profile.asStateFlow()
+
+    private val _prefs = MutableStateFlow(TvPrefs())
+    val prefs: StateFlow<TvPrefs> = _prefs.asStateFlow()
+
+    private val _room = MutableStateFlow(TvRoomUiState())
+    val room: StateFlow<TvRoomUiState> = _room.asStateFlow()
+
+    private val _pendingJoin = MutableStateFlow<TvPendingJoin?>(null)
+    val pendingJoin: StateFlow<TvPendingJoin?> = _pendingJoin.asStateFlow()
+
+    private val _events = MutableSharedFlow<TvUiEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<TvUiEvent> = _events.asSharedFlow()
+
+    val nearbyRooms: StateFlow<List<RoomSummary>> = scanner.rooms
+    val selfId: String? get() = _profile.value?.id?.value
+
+    init {
+        viewModelScope.launch {
+            _profile.value = userStore.ensureProfile()
+        }
+        viewModelScope.launch {
+            userStore.displayMode.collect { _prefs.value = _prefs.value.copy(displayMode = it) }
+        }
+        viewModelScope.launch {
+            userStore.danmaku.collect { _prefs.value = _prefs.value.copy(danmaku = it) }
+        }
+        viewModelScope.launch {
+            userStore.syncMode.collect { raw ->
+                _prefs.value = _prefs.value.copy(syncMode = SyncMode.fromName(raw))
+            }
+        }
+        scanner.start()
+    }
+
+    fun startDiscovery() = scanner.start()
+    fun stopDiscovery() = scanner.stop()
+    fun refreshDiscovery() = scanner.requestRefresh()
+
+    fun join(host: String, port: Int, password: String? = null, name: String = "", hasPassword: Boolean = false) {
+        val cleanHost = host.trim()
+        if (cleanHost.isEmpty() || port !in 1..65535) {
+            _events.tryEmit(TvUiEvent.Message("请输入正确的地址和端口"))
+            return
+        }
+        val p = _profile.value ?: return
+        viewModelScope.launch {
+            _room.value = _room.value.copy(busy = true)
+            leaving = false
+            val rc = RoomClient(clock, p)
+            val outcome = withContext(Dispatchers.IO) { rc.join(cleanHost, port, password) }
+            when (outcome) {
+                is JoinOutcome.Success -> {
+                    _pendingJoin.value = null
+                    scanner.stop()
+                    bindClient(rc, outcome.room)
+                    _room.value = TvRoomUiState(room = outcome.room, busy = false)
+                    _events.tryEmit(TvUiEvent.EnteredRoom)
+                }
+                JoinOutcome.WrongPassword -> {
+                    runCatching { rc.leave() }
+                    val pending = TvPendingJoin(
+                        host = cleanHost,
+                        port = port,
+                        name = name,
+                        hasPassword = true,
+                        error = if (password != null) "密码错误，请重试" else null,
+                    )
+                    _pendingJoin.value = pending
+                    _room.value = _room.value.copy(busy = false)
+                    _events.tryEmit(TvUiEvent.NeedsPassword(pending))
+                }
+                JoinOutcome.RoomFull -> failJoin(rc, "房间人数已满")
+                JoinOutcome.RoomClosed -> failJoin(rc, "房间已关闭")
+                JoinOutcome.Rejected -> failJoin(rc, "房主拒绝了你的加入")
+                is JoinOutcome.Failed -> failJoin(rc, outcome.reason.ifBlank { "连接失败" })
+            }
+        }
+    }
+
+    fun submitJoinPassword(password: String) {
+        val pending = _pendingJoin.value ?: return
+        join(pending.host, pending.port, password, pending.name, pending.hasPassword)
+    }
+
+    fun dismissJoinPassword() {
+        _pendingJoin.value = null
+    }
+
+    private fun failJoin(rc: RoomClient, message: String) {
+        viewModelScope.launch(Dispatchers.IO) { runCatching { rc.leave() } }
+        _room.value = _room.value.copy(busy = false)
+        _events.tryEmit(TvUiEvent.Message(message))
+    }
+
+    fun leaveRoom() {
+        leaving = true
+        stopWatching()
+        val rc = client
+        detachClient()
+        if (rc != null) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { rc.leave() } }
+        }
+        _room.value = TvRoomUiState()
+        _pendingJoin.value = null
+        scanner.start()
+        _events.tryEmit(TvUiEvent.LeftRoom)
+    }
+
+    private fun detachClient() {
+        observerJobs.forEach { it.cancel() }
+        observerJobs = emptyList()
+        client = null
+    }
+
+    private fun bindClient(rc: RoomClient, initial: RoomState) {
+        observerJobs.forEach { it.cancel() }
+        client = rc
+        var lastFp: String? = sharingFingerprint(initial)
+        var wasReconnecting = false
+        observerJobs = listOf(
+            viewModelScope.launch {
+                rc.room.collect { st ->
+                    val had = _room.value.room != null
+                    _room.value = _room.value.copy(room = st)
+                    if (st == null && had && !leaving) {
+                        stopWatching()
+                        detachClient()
+                        _room.value = TvRoomUiState()
+                        scanner.start()
+                        _events.tryEmit(TvUiEvent.RoomClosed)
+                        return@collect
+                    }
+                    if (st != null) {
+                        val fp = sharingFingerprint(st)
+                        if (mediaSession != null) {
+                            if (fp == null) {
+                                stopWatching()
+                            } else if (lastFp != null && fp != lastFp) {
+                                stopWatching()
+                                startWatching()
+                            }
+                        }
+                        lastFp = fp
+                    }
+                }
+            },
+            viewModelScope.launch {
+                rc.chat.collect { _room.value = _room.value.copy(chat = it) }
+            },
+            viewModelScope.launch {
+                rc.connection.collect { conn ->
+                    val reconnectingNow = conn == RoomClient.ConnectionState.RECONNECTING
+                    _room.value = _room.value.copy(reconnecting = reconnectingNow)
+                    if (wasReconnecting && conn == RoomClient.ConnectionState.JOINED) {
+                        mediaSession?.resubscribe()
+                    }
+                    wasReconnecting = reconnectingNow
+                    if (conn == RoomClient.ConnectionState.CLOSED && !leaving) {
+                        stopWatching()
+                        detachClient()
+                        _room.value = TvRoomUiState()
+                        scanner.start()
+                        _events.tryEmit(TvUiEvent.RoomClosed)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun sharingFingerprint(st: RoomState): String? {
+        val sh = st.summary.sharing
+        if (!sh.active) return null
+        return "${st.sharerId?.value}|${sh.sharerAddress}|${sh.mediaPort}|${sh.captureWidth}x${sh.captureHeight}@${sh.captureFps}|${sh.codecMime}|${sh.audioSampleRate}x${sh.audioChannels}"
+    }
+
+    fun startWatching() {
+        val rc = client ?: return
+        val room = _room.value.room ?: return
+        val sharing = room.summary.sharing
+        if (!sharing.active || mediaSession != null) return
+        val session = TvMediaSession(
+            scope = mediaScope,
+            clock = clock,
+            profile = SyncProfile.of(_prefs.value.syncMode),
+        )
+        session.onError = { msg -> _events.tryEmit(TvUiEvent.Message(msg)) }
+        mediaSession = session
+        _room.value = _room.value.copy(watching = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val ticket = rc.currentTicket() ?: room.mediaToken.takeIf { it.isNotBlank() }
+            session.start(
+                port = sharing.mediaPort,
+                sharing = sharing,
+                clockSync = rc.clockSync,
+                host = sharing.sharerAddress.ifBlank { room.summary.hostAddress },
+                ticket = ticket,
+                userId = selfId,
+            )
+            activeSurface?.takeIf { it.isValid }?.let { session.attachSurface(it) }
+        }
+    }
+
+    fun stopWatching() {
+        val session = mediaSession
+        mediaSession = null
+        if (_room.value.watching) _room.value = _room.value.copy(watching = false)
+        if (session != null) {
+            session.markStopping()
+            mediaScope.launch(Dispatchers.IO) { runCatching { session.stop() } }
+        }
+    }
+
+    fun attachSurface(surface: Surface?) {
+        if (surface != null) {
+            activeSurface = surface
+            mediaSession?.attachSurface(surface)
+        } else {
+            activeSurface = null
+            mediaSession?.detachSurface()
+        }
+    }
+
+    fun detachSurfaceIfSame(surface: Surface) {
+        if (activeSurface === surface) {
+            activeSurface = null
+            mediaSession?.detachSurface()
+        }
+    }
+
+    fun setMuted(muted: Boolean) = mediaSession?.setMuted(muted)
+
+    fun sendChat(text: String) {
+        val clean = ChatMessage.sanitizeText(text) ?: return
+        client?.sendChat(clean)
+    }
+
+    fun requestQuality(preset: TvQualityPreset) {
+        client?.requestQuality(preset.wirePreset)
+        _events.tryEmit(TvUiEvent.Message("已请求切换清晰度：${preset.label}"))
+    }
+
+    fun setDisplayMode(mode: MessageDisplayMode) {
+        viewModelScope.launch { userStore.setDisplayMode(mode) }
+    }
+
+    fun setSyncMode(mode: SyncMode) {
+        viewModelScope.launch { userStore.setSyncMode(mode.name) }
+    }
+
+    fun updateDanmaku(settings: DanmakuSettings) {
+        viewModelScope.launch { userStore.setDanmaku(settings) }
+    }
+
+    fun updateProfile(nickname: String, avatar: String) {
+        val cur = _profile.value ?: return
+        val clean = UserProfile.sanitizeNickname(nickname) ?: return
+        val safeAv = avatar.trim().ifBlank { cur.avatar }
+        val updated = cur.copy(nickname = clean, avatar = safeAv)
+        _profile.value = updated
+        viewModelScope.launch { userStore.saveProfile(updated) }
+        client?.updateProfile(clean, safeAv)
+    }
+
+    fun mediaMetrics(): SyncMetrics? = mediaSession?.metrics
+    fun localAddressLabel(): String = LanAddress.primaryHostAddress() ?: "未连接 Wi-Fi / 有线网"
+    fun appVersion(): String = BuildConfig.VERSION_NAME
+
+    override fun onCleared() {
+        super.onCleared()
+        stopWatching()
+        scanner.stop()
+        detachClient()
+    }
+}
