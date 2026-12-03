@@ -83,6 +83,8 @@ fun BrandWordmark(
             fontSize = fontSize.sp,
             lineHeight = (fontSize + 6).sp,
             letterSpacing = 0.2.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (showTagline) {
             Text(
@@ -90,6 +92,8 @@ fun BrandWordmark(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 1.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

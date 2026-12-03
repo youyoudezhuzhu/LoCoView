@@ -815,3 +815,36 @@ issue #1（阻塞式推流写卡住 UDP 收包、无 ABR、MSE 追帧策略、fM
 
 release 包的门户/浏览器视频与旋转未单独复跑，相关功能验证基于同一代码的
 debug 构建（§24.2）。
+
+## 25. 未发布改动：首页身份行与移除 Windows 地址（2026-12-03）
+
+alpha.10 之后做了两处收尾，尚未发布新版本：
+
+- **首页头部**：品牌字标、身份胶囊（头像 + 昵称）与设置按钮收进同一行，
+  身份不再单独占一行；昵称过长时在胶囊内省略，`BrandWordmark` 固定单行，
+  不再把品牌字标挤成两行。
+- **移除 Windows 地址**：删除 `LlmnrPortalResponder`、`LlmnrAnswer` 与
+  `LlmnrAnswerTest`（8 项），`WebPortalServer` 不再发布 LLMNR 名字；
+  设置页只保留 `locoview.local` 与 `IP:45763`。Windows 11 + Edge 实测不支持
+  `.local`（`ERR_NAME_NOT_RESOLVED`），且此前新增的 LLMNR 入口没有完成
+  Windows 端到端验证，因此按产品决定不再保留。
+
+### 25.1 构建与测试
+
+- `./gradlew :app:assembleDebug testDebugUnitTest :app:lintDebug`：
+  **159 项单测 / 22 个测试类 / 0 失败**；Lint **0 error / 38 warning**。
+- Android 14 模拟器安装 debug 包复验：
+  - 首页品牌 `LoCoView` 与身份胶囊、设置按钮在同一行，身份胶囊显示正常；
+    更早用 16 字符昵称验证过胶囊内省略、品牌不换行，`HomeScreen` /
+    `BrandWordmark` 此后未再改动；
+  - 设置页开启门户后只显示 `http://10.0.2.16:45763/` 与
+    `http://locoview.local:45763/`，不再出现「Windows 地址」；
+  - 日志：`mDNS 门户已发布 http://locoview.local:45763/`、
+    `浏览器门户已启动 http://10.0.2.16:45763/`；关闭后两行均正常停止。
+
+### 25.2 未验证
+
+- 本轮没有新的真机测试（测试时真机离线），首页头部与设置页只在
+  Android 14 模拟器上检查；
+- `locoview.local` 在 Windows / Android 浏览器上仍不可用（K-ROOM-10），
+  移除 LLMNR 后没有新增解析能力，Windows 与 Android 继续使用 `IP:45763`。

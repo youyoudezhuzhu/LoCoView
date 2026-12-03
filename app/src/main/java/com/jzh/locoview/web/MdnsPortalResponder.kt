@@ -32,9 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * **诚实限制**：`.local` 依赖客户端支持 mDNS。macOS / iOS / 多数 Linux
  * （Avahi）可以直接打开；Windows 默认解析器与 Chrome/Edge 导航不支持
- * mDNS（实测 Windows 11 + Edge 返回 ERR_NAME_NOT_RESOLVED），Windows 请用
- * [LlmnrPortalResponder] 发布的 `http://locoview:端口/`；
- * Android 系统解析器两者都不做，浏览器只能用 `IP:端口`。
+ * mDNS（实测 Windows 11 + Edge 返回 ERR_NAME_NOT_RESOLVED），Windows 与
+ * Android 浏览器都只能用 `IP:端口`。
  */
 class MdnsPortalResponder(
     private val context: Context,

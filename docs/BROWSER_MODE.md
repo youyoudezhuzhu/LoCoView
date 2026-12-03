@@ -62,30 +62,35 @@
 
 ### 关于「局域网域名」
 
-门户开启后发布两个名字，都由 App 自己应答，不依赖 root、额外 App 或修改系统：
+门户开启后发布一个名字，由 App 自己应答，不依赖 root、额外 App 或修改系统：
 
 | 名字 | 协议 / 实现 | 谁能用 |
 |---|---|---|
 | `http://locoview.local:45763/` | mDNS `A` 记录，`MdnsPortalResponder` | macOS / iOS / 多数 Linux（系统自带 mDNS） |
-| `http://locoview:45763/` | LLMNR `A` 记录，`LlmnrPortalResponder` | **Windows**：Edge / Chrome 走系统解析器，会对单段名字发 LLMNR |
 
 - 名字固定为 `locoview`，不再带随机后缀；如果启动时探测到局域网里已有别的设备
   应答 `locoview.local`，会自动退化为 `locoview-<短ID>.local` 并在设置页显示；
-- **Android 浏览器不行**：Android 的系统解析器既不查 mDNS 也不查 LLMNR（实测
-  手机上打不开 `.local`），只能用设置页上的 `IP:端口`。这不是应用能绕过的
-  客户端限制；
-- 企业网络若通过组策略关闭了 LLMNR，Windows 的这个入口也不可用；
+- **Windows 与 Android 浏览器不行**：Windows 默认解析器与 Chrome/Edge 导航不支持
+  mDNS（实测 Windows 11 + Edge 返回 `ERR_NAME_NOT_RESOLVED`），Android 的系统
+  解析器也不查 mDNS（实测手机上打不开 `.local`）；两者只能用设置页上的
+  `IP:端口`。这不是应用能绕过的客户端限制；
 - 换网络 / 换设备后名字不变，但指向的 IP 会变，浏览器需要重新解析。
 
-IP 地址始终显示并作为兜底；两个名字都只是更方便记忆的入口，不是唯一入口。
+IP 地址始终显示并作为兜底；`.local` 名字只是更方便记忆的入口，不是唯一入口。
 如果路由器本身提供本地 DNS，也可以把手机固定 IP 解析成任意域名
 （例如把 `locoview.com` 指向手机——注意它不是本项目持有的域名）。
 
-`locoview.locoview` 这类双段名字不属于 mDNS / LLMNR 的本地名字空间：
+`locoview.locoview` 这类双段名字不属于 mDNS 的本地名字空间：
 浏览器会把它当成普通 DNS 域名去查询，在只开热点或普通家用路由器、又没有
 自定义 DNS 的环境里必然解析失败。应用无法在不改系统 DNS / 路由器配置的前提下
 让局域网客户端解析它，因此没有采用。若确实想要这个写法，需要由路由器或本地
 DNS 把它指向手机 IP，这超出「安装即用、不改网络设备」的产品约束。
+
+端口同样不能省略：`80` / `443` 属于 1024 以下的特权端口，普通 Android 应用
+没有绑定权限（Android 14 模拟器以非特权身份实测 `nc: bind: Permission denied`），
+除非设备已 root，而本项目明确不要求 root。所以设置页始终显示
+`locoview.local:45763` / `IP:45763` 这样带端口的地址；
+`locoview.local` 已经是最短的可自动解析写法。
 
 ## 3. 技术链路
 
@@ -201,7 +206,7 @@ PCM(AudioPlaybackCapture) ─► MediaReceiver ──► Fmp4AudioEncoder(原始
 | B3 | 延迟**未实测** | 只验证了能播、有声音与时间前进，没有测首帧 / 持续延迟 | DevTools 测 `buffered` 与首帧时间 |
 | B4 | 浏览器兼容矩阵未测 | 只在 PC Edge（Chromium）验证 | 补 Safari / Firefox / 移动浏览器 |
 | B5 | 多个**真实** App 节点未联调 | 已用 PC 伪造第二个 `LCVD` 广播验证「一个门户列出多个节点的房间」；没有两台真机同时开房间 | 双真机 + 浏览器 |
-| B6 | 浏览器域名依赖客户端解析能力 | macOS / iOS / Linux 用 `locoview.local`（mDNS）；Windows 用 `locoview`（LLMNR）；**Android 浏览器两者都不支持**，只能用 IP；见 §2 | 通讯录/收藏 IP，或路由器本地 DNS |
+| B6 | 浏览器域名依赖客户端解析能力 | macOS / iOS / Linux 用 `locoview.local`（mDNS）；**Windows 与 Android 浏览器都不支持**，只能用 IP；见 §2 | 通讯录/收藏 IP，或路由器本地 DNS |
 | B7 | 真机热点下的接口识别未实测 | 已修复代码路径（热点接口不再回退到 127.0.0.1），但测试机当时连的是 Wi-Fi | 开热点复测设置页地址 |
 | B8 | release 关闭了 R8 优化 | 优化版在关闭浏览器页面时会在 `locoview-portal` 线程原生崩溃（SIGSEGV）；`-dontoptimize` 后连续 3 次稳定 | 定位具体优化规则后再恢复，当前优先稳定性 |
 | B9 | 长时间播放未测 | 未跑 >30 分钟 | 内存与缓冲观察 |

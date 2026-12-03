@@ -2,6 +2,17 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 改进
+- 首页品牌、身份胶囊与设置按钮收进同一行；长昵称在胶囊内省略，
+  品牌字标不再换行。
+
+### 移除
+- 移除「Windows 地址」入口与 LLMNR 响应器（`LlmnrPortalResponder` /
+  `LlmnrAnswer`）及其 8 项报文单测。门户只发布 `locoview.local`（mDNS），
+  Windows 与 Android 浏览器使用 `IP:45763`。
+
 ## [0.1.0-alpha.10] - 2026-12-03
 
 ### 新增

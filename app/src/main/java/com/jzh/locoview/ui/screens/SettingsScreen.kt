@@ -282,14 +282,6 @@ fun SettingsScreen(
                                 icon = Icons.Rounded.Language,
                             )
                         }
-                        if (webPortal.aliasUrl.isNotBlank()) {
-                            LcDivider(Modifier.padding(horizontal = 18.dp))
-                            SettingRow(
-                                title = "Windows 地址",
-                                subtitle = webPortal.aliasUrl,
-                                icon = Icons.Rounded.Language,
-                            )
-                        }
                         LcDivider(Modifier.padding(horizontal = 18.dp))
                         SettingRow(
                             title = "浏览器观众",
@@ -303,11 +295,12 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             )
-                            if (webPortal.domainUrl.isNotBlank() || webPortal.aliasUrl.isNotBlank()) {
+                            if (webPortal.domainUrl.isNotBlank()) {
                                 Text(
-                                    text = "macOS / iOS / Linux 用 .local 地址；Windows 用 locoview 地址" +
-                                        "（走 LLMNR，不需要后缀）。Android 浏览器不支持这两种解析，" +
-                                        "请用上面的 IP 地址。",
+                                    text = "macOS / iOS / Linux 用 .local 地址；Windows 与 Android 浏览器" +
+                                        "不支持 .local，只能用上面的 IP 地址。" +
+                                        "locoview.locoview 这类自定义名字需要在路由器上添加本地 DNS 记录；" +
+                                        "端口 45763 不能省略——普通应用无法监听 80/443 等特权端口。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 )

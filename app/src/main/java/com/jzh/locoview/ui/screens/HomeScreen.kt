@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -207,45 +208,49 @@ private fun HomeHeader(
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    // 第一行只放品牌与设置，第二行把身份居中——昵称不再挤在右上角被截断。
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    // 品牌、身份和设置收在同一行：身份不再单独占一行；长昵称在胶囊内省略，
+    // 不会把品牌或设置按钮挤出屏幕。
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 给品牌字标（约 128dp）和设置按钮留足宽度；昵称再长也只压缩自己的省略号。
+        val identityMaxWidth = (maxWidth - 184.dp).coerceAtLeast(120.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             BrandWordmark(modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(6.dp))
+            Row(
+                modifier = Modifier
+                    .widthIn(max = identityMaxWidth)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        CircleShape,
+                    )
+                    .clickable(onClick = onOpenProfile)
+                    .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Avatar(
+                    emoji = profile.avatar,
+                    seed = profile.id.value,
+                    size = 32.dp,
+                    ring = false,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = profile.nickname,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(2.dp))
             CircleIconButton(
                 icon = Icons.Rounded.Settings,
                 contentDescription = "设置",
                 onClick = onOpenSettings,
                 background = Color.Transparent,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    CircleShape,
-                )
-                .clickable(onClick = onOpenProfile)
-                .padding(start = 5.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Avatar(
-                emoji = profile.avatar,
-                seed = profile.id.value,
-                size = 36.dp,
-                ring = false,
-            )
-            Spacer(Modifier.width(9.dp))
-            Text(
-                text = profile.nickname,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 240.dp),
             )
         }
     }
