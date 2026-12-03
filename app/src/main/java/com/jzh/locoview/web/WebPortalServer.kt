@@ -666,6 +666,7 @@ class WebPortalServer(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0E1014">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23FFDA9E'/%3E%3Cstop offset='.5' stop-color='%23FFB45C'/%3E%3Cstop offset='1' stop-color='%23DA791C'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='18' y='18' width='72' height='72' rx='18' fill='%2311151D'/%3E%3Crect x='37' y='32' width='44' height='32' rx='9' fill='%232D3648' stroke='%23FFE2BB' stroke-opacity='.35' stroke-width='1.4'/%3E%3Ccircle cx='73.2' cy='39.8' r='2.5' fill='%2379D7C6'/%3E%3Crect x='27.5' y='40.5' width='46' height='34' rx='9.5' fill='url(%23g)'/%3E%3Cpath fill='%2311151D' d='M44,51.3 Q44,48.7 46.25,50 L57.05,56.2 Q59.3,57.5 57.05,58.8 L46.25,65 Q44,66.3 44,63.7 Z'/%3E%3C/svg%3E">
 <title>LoCoView · 局域网同屏</title>
 <style>
   :root{
