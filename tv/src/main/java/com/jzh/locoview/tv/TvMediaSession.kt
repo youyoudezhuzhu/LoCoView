@@ -1,5 +1,6 @@
 package com.jzh.locoview.tv
 
+import android.os.Debug
 import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.MonotonicClock
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -60,6 +62,9 @@ class TvMediaSession(
 
     private val lastMediaPacketAtMs = AtomicLong(0L)
     private val lastResubscribeAtMs = AtomicLong(0L)
+    private val lastKeyFrameRequestAtMs = AtomicLong(0L)
+    private val keyFrameRequestScheduled = AtomicBoolean(false)
+    @Volatile private var lastPerfLogAtMs = 0L
     @Volatile private var activeUserId: String? = null
     private var watchdogJob: Job? = null
 
@@ -96,6 +101,9 @@ class TvMediaSession(
         activeUserId = userId
         lastMediaPacketAtMs.set(clock.millis())
         lastResubscribeAtMs.set(0L)
+        lastKeyFrameRequestAtMs.set(0L)
+        keyFrameRequestScheduled.set(false)
+        lastPerfLogAtMs = 0L
 
         var localPort = port
         var createdSub: MediaSubscriber? = null
@@ -169,6 +177,12 @@ class TvMediaSession(
                 metrics.clockTrusted = m.trusted
                 metrics.clockRttNanos = m.rttNanos
                 val nowMs = clock.millis()
+                receiver?.stats()?.let { metrics.packetLossRate = it.lossRate }
+                metrics.audioBufferMs = audio?.stats()?.bufferDepthMs ?: 0.0
+                if (nowMs - lastPerfLogAtMs >= PERF_LOG_INTERVAL_MS) {
+                    lastPerfLogAtMs = nowMs
+                    logPerf()
+                }
                 val lastPkt = lastMediaPacketAtMs.get()
                 if (subscriber != null && lastPkt > 0L && nowMs - lastPkt >= 2_500L) {
                     resubscribeIfNeeded(nowMs)
@@ -348,8 +362,76 @@ class TvMediaSession(
 
     fun requestKeyFrameViaSubscriber() {
         val sub = subscriber ?: return
-        scope.launch(Dispatchers.IO) { sub.requestKeyFrame() }
+        // 解码器卡住时 submitFrame 会连续失败；不做节流会把关键帧请求刷爆共享端。
+        // 被节流的请求合并成一次「尾部请求」，避免解码器重建时白等一个完整间隔。
+        val now = clock.millis()
+        val prev = lastKeyFrameRequestAtMs.get()
+        val waitMs = prev + KEYFRAME_REQUEST_INTERVAL_MS - now
+        if (waitMs > 0L) {
+            if (!keyFrameRequestScheduled.compareAndSet(false, true)) return
+            scope.launch(Dispatchers.IO) {
+                delay(waitMs)
+                keyFrameRequestScheduled.set(false)
+                if (subscriber !== sub) return@launch
+                lastKeyFrameRequestAtMs.set(clock.millis())
+                runCatching { sub.requestKeyFrame() }
+            }
+            return
+        }
+        if (!lastKeyFrameRequestAtMs.compareAndSet(prev, now)) return
+        scope.launch(Dispatchers.IO) { runCatching { sub.requestKeyFrame() } }
     }
+
+    /** 当前播放性能快照，用于 TV 菜单上的诊断行与 `adb logcat -s TvPerf`。 */
+    fun diagnostics(): Diagnostics {
+        val rx = receiver?.stats()
+        val au = audio?.stats()
+        val dec = synchronized(decoderLock) { decoder?.stats() }
+        val rt = Runtime.getRuntime()
+        return Diagnostics(
+            framesRendered = metrics.framesRendered,
+            framesDropped = metrics.framesDropped,
+            decoderErrors = dec?.errors ?: 0L,
+            packetsReceived = rx?.packetsReceived ?: 0L,
+            packetsLost = rx?.packetsLost ?: 0L,
+            lossRate = rx?.lossRate ?: 0.0,
+            audioUnderruns = au?.underruns ?: 0L,
+            audioBufferMs = au?.bufferDepthMs ?: 0.0,
+            audioAnchored = au?.anchored ?: false,
+            endToEndLatencyMs = metrics.e2eLatencyMs,
+            clockTrusted = metrics.clockTrusted,
+            javaHeapMb = (rt.totalMemory() - rt.freeMemory()) / MB,
+            nativeHeapMb = Debug.getNativeHeapAllocatedSize() / MB,
+        )
+    }
+
+    private fun logPerf() {
+        val d = diagnostics()
+        L.i(
+            TAG_PERF,
+            "render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
+                " rx=${d.packetsReceived} lost=${d.packetsLost} loss=${(d.lossRate * 1000).toInt() / 10.0}%" +
+                " audioBuf=${d.audioBufferMs.toInt()}ms underrun=${d.audioUnderruns} anchored=${d.audioAnchored}" +
+                " lat=${d.endToEndLatencyMs.toInt()}ms clock=${d.clockTrusted}" +
+                " java=${d.javaHeapMb}MB native=${d.nativeHeapMb}MB",
+        )
+    }
+
+    data class Diagnostics(
+        val framesRendered: Long,
+        val framesDropped: Long,
+        val decoderErrors: Long,
+        val packetsReceived: Long,
+        val packetsLost: Long,
+        val lossRate: Double,
+        val audioUnderruns: Long,
+        val audioBufferMs: Double,
+        val audioAnchored: Boolean,
+        val endToEndLatencyMs: Double,
+        val clockTrusted: Boolean,
+        val javaHeapMb: Long,
+        val nativeHeapMb: Long,
+    )
 
     fun resubscribe() {
         resubscribeIfNeeded(clock.millis(), force = true)
@@ -409,7 +491,16 @@ class TvMediaSession(
         audioAnchorTrusted = false
         lastAudioDroppedForAnchor = 0L
         lastAudioUnderrunsForAnchor = 0L
+        lastKeyFrameRequestAtMs.set(0L)
+        keyFrameRequestScheduled.set(false)
+        lastPerfLogAtMs = 0L
     }
 
-    private companion object { const val TAG = "TvMediaSession" }
+    private companion object {
+        const val TAG = "TvMediaSession"
+        const val TAG_PERF = "TvPerf"
+        const val KEYFRAME_REQUEST_INTERVAL_MS = 500L
+        const val PERF_LOG_INTERVAL_MS = 10_000L
+        const val MB = 1024L * 1024L
+    }
 }

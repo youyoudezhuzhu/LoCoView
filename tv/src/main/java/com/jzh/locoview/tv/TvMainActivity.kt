@@ -114,6 +114,7 @@ private fun TvApp(viewModel: TvViewModel) {
                 state = roomUi,
                 prefs = prefs,
                 metricsProvider = viewModel::mediaMetrics,
+                diagnosticsProvider = viewModel::mediaDiagnostics,
                 onAttachSurface = viewModel::attachSurface,
                 onDetachSurface = viewModel::detachSurfaceIfSame,
                 onSetMuted = viewModel::setMuted,

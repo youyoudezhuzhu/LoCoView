@@ -168,6 +168,7 @@ fun TvActionChip(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 color = fg,
+                maxLines = 1,
             )
         }
     }

@@ -3,6 +3,7 @@ package com.jzh.locoview.tv.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,8 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -32,11 +38,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.jzh.locoview.core.model.DanmakuSettings
 import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.sync.multidevice.SyncMode
 import com.jzh.locoview.tv.TvPrefs
+import kotlinx.coroutines.delay
 
 @Composable
 fun TvSettingsScreen(
@@ -51,7 +59,7 @@ fun TvSettingsScreen(
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    var editNickOpen by remember { mutableStateOf(false) }
+    var editProfileOpen by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { backFocus.requestFocus() } }
 
@@ -84,11 +92,11 @@ fun TvSettingsScreen(
             )
         }
 
-        // 1. 观影身份
-        TvSettingRow(title = "电视观影昵称", subtitle = "在房间聊天与弹幕中显示的名字") {
+        // 1. 观影身份（头像 + 昵称）
+        TvSettingRow(title = "电视观影身份", subtitle = "头像与昵称会显示在房间聊天和弹幕中") {
             TvActionChip(
                 label = "${profile?.avatar ?: "📺"} ${profile?.nickname ?: "客厅电视"} · 修改",
-                onClick = { editNickOpen = true },
+                onClick = { editProfileOpen = true },
             )
         }
 
@@ -151,33 +159,101 @@ fun TvSettingsScreen(
         }
     }
 
-    if (editNickOpen && profile != null) {
+    if (editProfileOpen && profile != null) {
         var nick by remember(profile.nickname) { mutableStateOf(profile.nickname) }
+        var avatar by remember(profile.avatar) { mutableStateOf(profile.avatar) }
+        // 打开时直接把焦点放到当前头像：既能看到当前选择，也避免先聚焦昵称框弹出软键盘。
+        val initialAvatar = UserProfile.AVATAR_CHOICES.firstOrNull { it == profile.avatar }
+            ?: UserProfile.AVATAR_CHOICES.first()
+        val initialAvatarIndex = UserProfile.AVATAR_CHOICES.indexOf(initialAvatar).coerceAtLeast(0)
+        val avatarListState = rememberLazyListState(
+            initialFirstVisibleItemIndex = (initialAvatarIndex - 1).coerceAtLeast(0),
+        )
+        val initialAvatarFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            delay(100)
+            runCatching { initialAvatarFocus.requestFocus() }
+        }
+
         AlertDialog(
-            onDismissRequest = { editNickOpen = false },
+            onDismissRequest = { editProfileOpen = false },
             containerColor = TvPalette.InkHigh,
-            title = { Text("修改观影昵称") },
+            title = { Text("修改观影身份") },
             text = {
-                OutlinedTextField(
-                    value = nick,
-                    onValueChange = { if (it.length <= 16) nick = it },
-                    singleLine = true,
-                    label = { Text("昵称") },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(avatar, fontSize = 36.sp)
+                        Spacer(Modifier.width(14.dp))
+                        OutlinedTextField(
+                            value = nick,
+                            onValueChange = { if (it.length <= UserProfile.MAX_NICKNAME_LENGTH) nick = it },
+                            singleLine = true,
+                            label = { Text("昵称") },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        text = "选择头像（方向键左右浏览）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TvPalette.OnInkMuted,
+                    )
+                    LazyRow(
+                        state = avatarListState,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(UserProfile.AVATAR_CHOICES, key = { it }) { emoji ->
+                            TvAvatarChoice(
+                                emoji = emoji,
+                                selected = avatar == emoji,
+                                onClick = { avatar = emoji },
+                                modifier = if (emoji == initialAvatar) {
+                                    Modifier.focusRequester(initialAvatarFocus)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onUpdateProfile(nick, profile.avatar)
-                        editNickOpen = false
+                        onUpdateProfile(nick, avatar)
+                        editProfileOpen = false
                     },
                     enabled = nick.isNotBlank(),
                 ) { Text("保存", color = TvPalette.Amber) }
             },
             dismissButton = {
-                TextButton(onClick = { editNickOpen = false }) { Text("取消") }
+                TextButton(onClick = { editProfileOpen = false }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun TvAvatarChoice(
+    emoji: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier.size(52.dp),
+        shape = RoundedCornerShape(14.dp),
+        containerColor = if (selected) TvPalette.AmberContainer.copy(alpha = 0.8f) else TvPalette.InkCard,
+        selected = selected,
+    ) { focused ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = emoji,
+                fontSize = 26.sp,
+                color = if (focused) TvPalette.OnAmber else TvPalette.OnInk,
+            )
+        }
     }
 }
 

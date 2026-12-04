@@ -14,6 +14,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -48,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -82,20 +86,14 @@ import com.jzh.locoview.core.model.DanmakuArea
 import com.jzh.locoview.core.model.DanmakuSettings
 import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.sync.multidevice.SyncMetrics
+import com.jzh.locoview.tv.TvMediaSession
 import com.jzh.locoview.tv.TvPrefs
 import com.jzh.locoview.tv.TvQualityPreset
 import com.jzh.locoview.tv.TvRoomUiState
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
-private enum class TvScaleMode(val label: String) {
-    FIT("适应"),
-    CROP("裁剪"),
-    STRETCH("拉伸");
-
-    fun next(): TvScaleMode = entries[(ordinal + 1) % entries.size]
-}
-
-private enum class TvSubPanel { NONE, QUICK_CHAT, QUALITY }
+private enum class TvSubPanel { NONE, QUICK_CHAT, QUALITY, SCALE }
 
 private val TV_QUICK_PHRASES = listOf("666", "太精彩了", "有点卡", "声音小了", "清楚了", "等一下")
 
@@ -104,6 +102,7 @@ fun TvPlayerScreen(
     state: TvRoomUiState,
     prefs: TvPrefs,
     metricsProvider: () -> SyncMetrics?,
+    diagnosticsProvider: () -> TvMediaSession.Diagnostics?,
     onAttachSurface: (Surface?) -> Unit,
     onDetachSurface: (Surface) -> Unit,
     onSetMuted: (Boolean) -> Unit,
@@ -123,7 +122,8 @@ fun TvPlayerScreen(
 
     var osdVisible by remember { mutableStateOf(true) }
     var subPanel by remember { mutableStateOf(TvSubPanel.NONE) }
-    var scaleMode by remember { mutableStateOf(TvScaleMode.FIT) }
+    var scaleMode by remember { mutableStateOf(TvScaleMode.FREE) }
+    var zoomPercent by remember { mutableIntStateOf(100) }
     var muted by remember { mutableStateOf(false) }
     var customChatOpen by remember { mutableStateOf(false) }
     var osdPing by remember { mutableLongStateOf(0L) }
@@ -132,18 +132,19 @@ fun TvPlayerScreen(
     val rootFocus = remember { FocusRequester() }
     val subPanelFocus = remember { FocusRequester() }
 
+    // 返回键一次收起整个播放菜单（含二级面板 / 输入框），再按一次才离开房间。
+    val closeOverlays: () -> Unit = {
+        customChatOpen = false
+        subPanel = TvSubPanel.NONE
+        osdVisible = false
+        runCatching { rootFocus.requestFocus() }
+    }
+
     BackHandler {
-        when {
-            customChatOpen -> customChatOpen = false
-            subPanel != TvSubPanel.NONE -> {
-                subPanel = TvSubPanel.NONE
-                runCatching { osdFocus.requestFocus() }
-            }
-            osdVisible -> {
-                osdVisible = false
-                runCatching { rootFocus.requestFocus() }
-            }
-            else -> onLeave()
+        if (osdVisible || customChatOpen || subPanel != TvSubPanel.NONE) {
+            closeOverlays()
+        } else {
+            onLeave()
         }
     }
 
@@ -171,14 +172,27 @@ fun TvPlayerScreen(
 
     var renderedFrames by remember { mutableLongStateOf(0L) }
     var latencyMs by remember { mutableLongStateOf(0L) }
+    var diagnostics by remember { mutableStateOf<TvMediaSession.Diagnostics?>(null) }
     LaunchedEffect(isSharing) {
         while (isSharing) {
             val m = metricsProvider()
             renderedFrames = m?.framesRendered ?: 0L
             latencyMs = m?.e2eLatencyMs?.toLong()?.coerceAtLeast(0L) ?: 0L
+            diagnostics = diagnosticsProvider()
             delay(600)
         }
         renderedFrames = 0L
+        diagnostics = null
+    }
+
+    val diagLine = diagnostics?.let { d ->
+        buildString {
+            append("渲染 ${d.framesRendered} · 丢帧 ${d.framesDropped} · 解码错误 ${d.decoderErrors}")
+            append(" · 丢包 ${(d.lossRate * 1000).roundToInt() / 10.0}%")
+            append(" · 音频缓冲 ${d.audioBufferMs.roundToInt()}ms")
+            if (d.audioUnderruns > 0) append(" · 欠载 ${d.audioUnderruns}")
+            append(" · 内存 ${d.javaHeapMb}/${d.nativeHeapMb}MB")
+        }
     }
 
     BoxWithConstraints(
@@ -189,8 +203,18 @@ fun TvPlayerScreen(
             .focusRequester(rootFocus)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && !osdVisible && !customChatOpen) {
-                    when (ev.key) {
+                when {
+                    ev.type != KeyEventType.KeyDown -> false
+                    ev.key == Key.Back -> {
+                        // 在根节点就消费返回键：二级面板 / 菜单一次收起，避免用户按多次。
+                        if (osdVisible || customChatOpen || subPanel != TvSubPanel.NONE) {
+                            closeOverlays()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    !osdVisible && !customChatOpen -> when (ev.key) {
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
                         Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
                             osdVisible = true
@@ -199,9 +223,10 @@ fun TvPlayerScreen(
                         }
                         else -> false
                     }
-                } else {
-                    if (ev.type == KeyEventType.KeyDown && osdVisible) osdPing++
-                    false
+                    else -> {
+                        if (osdVisible) osdPing++
+                        false
+                    }
                 }
             }
             .clickable(
@@ -214,22 +239,19 @@ fun TvPlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         if (isSharing) {
-            val vw = maxWidth
-            val vh = maxHeight
-            val viewAspect = vw.value / vh.value.coerceAtLeast(1f)
-            val surfaceMod = when (scaleMode) {
-                TvScaleMode.STRETCH -> Modifier.fillMaxSize()
-                TvScaleMode.FIT -> if (viewAspect > aspect) {
-                    Modifier.size(width = vh * aspect, height = vh)
-                } else {
-                    Modifier.size(width = vw, height = vw / aspect)
-                }
-                TvScaleMode.CROP -> if (viewAspect > aspect) {
-                    Modifier.size(width = vw, height = vw / aspect)
-                } else {
-                    Modifier.size(width = vh * aspect, height = vh)
-                }
-            }
+            val surfaceSize = computeTvSurfaceSize(
+                videoAspect = aspect,
+                viewWidthDp = maxWidth.value,
+                viewHeightDp = maxHeight.value,
+                mode = scaleMode,
+                zoomPercent = zoomPercent,
+            )
+            // requiredSize 允许 SurfaceView 超出屏幕，超出部分由外层 clipToBounds 裁掉；
+            // 若用 Modifier.size 会被父约束夹住，贴边/放大就永远不起作用。
+            val surfaceMod = Modifier.requiredSize(
+                width = surfaceSize.widthDp.dp,
+                height = surfaceSize.heightDp.dp,
+            )
 
             AndroidView(
                 factory = { ctx ->
@@ -313,11 +335,20 @@ fun TvPlayerScreen(
                     val memberCount = room?.members?.size ?: 0
                     val meta = buildString {
                         append("$memberCount 人在座")
-                        if (!sharing?.qualityLabel.isNullOrBlank()) append(" · ${sharing?.qualityLabel}")
+                        if (!sharing?.qualityLabel.isNullOrBlank()) append(" · ${sharing.qualityLabel}")
                         if (latencyMs > 0) append(" · 延迟 ${latencyMs}ms")
                         if (state.reconnecting) append(" · 重连中")
                     }
                     Text(text = meta, style = MaterialTheme.typography.bodyMedium, color = TvPalette.OnInkMuted)
+                    if (diagLine != null) {
+                        Text(
+                            text = diagLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TvPalette.OnInkMuted.copy(alpha = 0.62f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Text(
                     text = "按确认键调出菜单 · 返回键关闭",
@@ -386,6 +417,42 @@ fun TvPlayerScreen(
                             )
                         }
                     }
+                } else if (subPanel == TvSubPanel.SCALE) {
+                    Column(
+                        modifier = Modifier.padding(bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(TvScaleMode.entries) { mode ->
+                                TvActionChip(
+                                    label = mode.label,
+                                    selected = scaleMode == mode,
+                                    onClick = {
+                                        scaleMode = mode
+                                        osdPing++
+                                    },
+                                    modifier = if (mode == TvScaleMode.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
+                                )
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(TV_ZOOM_PRESETS) { pct ->
+                                TvActionChip(
+                                    label = "$pct%",
+                                    selected = zoomPercent == pct,
+                                    onClick = {
+                                        zoomPercent = pct
+                                        osdPing++
+                                    },
+                                )
+                            }
+                        }
+                        Text(
+                            text = scaleMode.hint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TvPalette.OnInkMuted.copy(alpha = 0.7f),
+                        )
+                    }
                 }
 
                 Row(
@@ -393,56 +460,72 @@ fun TvPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TvActionChip(
-                        label = "快捷聊天",
-                        icon = Icons.Rounded.ChatBubbleOutline,
-                        selected = subPanel == TvSubPanel.QUICK_CHAT,
-                        onClick = {
-                            subPanel = if (subPanel == TvSubPanel.QUICK_CHAT) TvSubPanel.NONE else TvSubPanel.QUICK_CHAT
-                            osdPing++
-                        },
-                        modifier = Modifier.focusRequester(osdFocus),
-                    )
-                    TvActionChip(
-                        label = sharing?.qualityLabel?.ifBlank { "清晰度" } ?: "清晰度",
-                        icon = Icons.Rounded.HighQuality,
-                        selected = subPanel == TvSubPanel.QUALITY,
-                        onClick = {
-                            subPanel = if (subPanel == TvSubPanel.QUALITY) TvSubPanel.NONE else TvSubPanel.QUALITY
-                            osdPing++
-                        },
-                    )
-                    TvActionChip(
-                        label = "画幅：${scaleMode.label}",
-                        icon = Icons.Rounded.AspectRatio,
-                        onClick = { scaleMode = scaleMode.next(); osdPing++ },
-                    )
-                    val modeLabel = when (prefs.displayMode) {
-                        MessageDisplayMode.LIVE -> "直播"
-                        MessageDisplayMode.DANMAKU -> "弹幕"
-                        MessageDisplayMode.OFF -> "纯净"
+                    // 画幅标签会随倍率变长；操作区可横向滚动，退出按钮固定在右侧，
+                    // 避免窄屏电视上把「退出房间」挤成两行。
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TvActionChip(
+                            label = "快捷聊天",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            selected = subPanel == TvSubPanel.QUICK_CHAT,
+                            onClick = {
+                                subPanel = if (subPanel == TvSubPanel.QUICK_CHAT) TvSubPanel.NONE else TvSubPanel.QUICK_CHAT
+                                osdPing++
+                            },
+                            modifier = Modifier.focusRequester(osdFocus),
+                        )
+                        TvActionChip(
+                            label = sharing?.qualityLabel?.ifBlank { "清晰度" } ?: "清晰度",
+                            icon = Icons.Rounded.HighQuality,
+                            selected = subPanel == TvSubPanel.QUALITY,
+                            onClick = {
+                                subPanel = if (subPanel == TvSubPanel.QUALITY) TvSubPanel.NONE else TvSubPanel.QUALITY
+                                osdPing++
+                            },
+                        )
+                        TvActionChip(
+                            label = buildString {
+                                append("画幅：${scaleMode.label}")
+                                if (zoomPercent != 100) append(" $zoomPercent%")
+                            },
+                            icon = Icons.Rounded.AspectRatio,
+                            selected = subPanel == TvSubPanel.SCALE,
+                            onClick = {
+                                subPanel = if (subPanel == TvSubPanel.SCALE) TvSubPanel.NONE else TvSubPanel.SCALE
+                                osdPing++
+                            },
+                        )
+                        val modeLabel = when (prefs.displayMode) {
+                            MessageDisplayMode.LIVE -> "直播"
+                            MessageDisplayMode.DANMAKU -> "弹幕"
+                            MessageDisplayMode.OFF -> "纯净"
+                        }
+                        TvActionChip(
+                            label = "消息：$modeLabel",
+                            icon = Icons.Rounded.Subtitles,
+                            onClick = {
+                                val entries = MessageDisplayMode.entries
+                                val next = entries[(prefs.displayMode.ordinal + 1) % entries.size]
+                                onSetDisplayMode(next)
+                                osdPing++
+                            },
+                        )
+                        TvActionChip(
+                            label = if (muted) "已静音" else "有声",
+                            icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            selected = muted,
+                            onClick = {
+                                muted = !muted
+                                onSetMuted(muted)
+                                osdPing++
+                            },
+                        )
                     }
-                    TvActionChip(
-                        label = "消息：$modeLabel",
-                        icon = Icons.Rounded.Subtitles,
-                        onClick = {
-                            val entries = MessageDisplayMode.entries
-                            val next = entries[(prefs.displayMode.ordinal + 1) % entries.size]
-                            onSetDisplayMode(next)
-                            osdPing++
-                        },
-                    )
-                    TvActionChip(
-                        label = if (muted) "已静音" else "有声",
-                        icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        selected = muted,
-                        onClick = {
-                            muted = !muted
-                            onSetMuted(muted)
-                            osdPing++
-                        },
-                    )
-                    Spacer(Modifier.weight(1f))
                     TvActionChip(
                         label = "退出房间",
                         icon = Icons.AutoMirrored.Rounded.ExitToApp,
@@ -456,7 +539,7 @@ fun TvPlayerScreen(
     if (customChatOpen) {
         var text by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { customChatOpen = false },
+            onDismissRequest = closeOverlays,
             containerColor = TvPalette.InkHigh,
             title = { Text("发送留言") },
             text = {
@@ -471,13 +554,13 @@ fun TvPlayerScreen(
                 TextButton(
                     onClick = {
                         onSendChat(text)
-                        customChatOpen = false
+                        closeOverlays()
                     },
                     enabled = text.isNotBlank(),
                 ) { Text("发送", color = TvPalette.Amber) }
             },
             dismissButton = {
-                TextButton(onClick = { customChatOpen = false }) { Text("取消") }
+                TextButton(onClick = closeOverlays) { Text("取消") }
             },
         )
     }
@@ -497,6 +580,9 @@ private fun TvLiveCommentOverlay(messages: List<ChatMessage>, modifier: Modifier
         } else {
             messages.forEach { if (!seenAt.containsKey(it.id)) seenAt[it.id] = now }
         }
+        // 聊天窗口只保留最近 200 条；离开列表的 id 不再参与淡出计算，避免长时间播放后无限增长。
+        val alive = messages.mapTo(HashSet(messages.size)) { it.id }
+        seenAt.keys.retainAll(alive)
         nowMs = now
     }
 
@@ -599,6 +685,9 @@ private fun TvDanmakuOverlay(
             seeded = true
             return@LaunchedEffect
         }
+        // 只记住仍在聊天窗口里的 id；否则长时间播放后集合会无限累积。
+        val alive = messages.mapTo(HashSet(messages.size)) { it.id }
+        seen.retainAll(alive)
         val fresh = messages.filter { seen.add(it.id) }.takeLast(6)
         fresh.forEachIndexed { idx, msg ->
             val sender = if (settings.showNickname && msg.senderNickname.isNotBlank()) "${msg.senderNickname}：" else ""
@@ -610,11 +699,14 @@ private fun TvDanmakuOverlay(
         if (items.size > 24) items.subList(0, items.size - 24).clear()
     }
 
-    LaunchedEffect(Unit) {
+    val hasItems = items.isNotEmpty()
+    LaunchedEffect(hasItems) {
+        if (!hasItems) return@LaunchedEffect
         while (true) { withFrameNanos { frame = it } }
     }
 
-    LaunchedEffect(speed, size.width) {
+    LaunchedEffect(speed, size.width, hasItems) {
+        if (!hasItems) return@LaunchedEffect
         while (true) {
             delay(800)
             val now = SystemClock.uptimeMillis()

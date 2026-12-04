@@ -354,6 +354,7 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun mediaMetrics(): SyncMetrics? = mediaSession?.metrics
+    fun mediaDiagnostics(): TvMediaSession.Diagnostics? = mediaSession?.diagnostics()
     fun localAddressLabel(): String = LanAddress.primaryHostAddress() ?: "未连接 Wi-Fi / 有线网"
     fun appVersion(): String = BuildConfig.VERSION_NAME
 
