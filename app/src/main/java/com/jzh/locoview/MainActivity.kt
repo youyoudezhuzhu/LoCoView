@@ -58,8 +58,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jzh.locoview.core.model.UserId
 import com.jzh.locoview.core.network.LanAddress
+import com.jzh.locoview.core.update.UpdateUiState
 import com.jzh.locoview.media.capture.ScreenCaptureController
 import com.jzh.locoview.service.ScreenShareService
+import com.jzh.locoview.ui.AppUpdateDialog
 import com.jzh.locoview.ui.ChatOverlay
 import com.jzh.locoview.ui.QrPayload
 import com.jzh.locoview.ui.SessionViewModel
@@ -171,6 +173,7 @@ private fun LoCoViewRoot(
     val rooms by viewModel.nearbyRooms.collectAsState()
     val scanStatus by viewModel.scanStatus.collectAsState()
     val webPortal by viewModel.webPortal.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
 
     // 简单返回栈：进入房间/观看/设置/诊断/扫码都压栈，返回只弹一层。
     // 以前用单个 route 变量，房间页返回会直接落到桌面；压栈后层级可预期。
@@ -270,6 +273,11 @@ private fun LoCoViewRoot(
         } else {
             shareLauncher.launch(ScreenCaptureController(context).createCaptureIntent())
         }
+    }
+
+    // 启动时静默检查一次更新；有新版时才弹窗，失败不打扰用户。
+    LaunchedEffect(Unit) {
+        viewModel.checkForUpdatesOnLaunch()
     }
 
     // ---------- 事件 ----------
@@ -401,6 +409,14 @@ private fun LoCoViewRoot(
         scope.launch { snackbar.showSnackbar("诊断报告已复制") }
     }
 
+    val updateLabel = when (val u = updateState) {
+        UpdateUiState.Idle -> "当前 v${viewModel.appVersion()} · 从 GitHub 检查最新版本"
+        UpdateUiState.Checking -> "正在检查更新…"
+        is UpdateUiState.Available -> "发现新版本 v${u.info.versionName}"
+        is UpdateUiState.Downloading -> "正在下载 v${u.info.versionName} · ${u.progress}%"
+        is UpdateUiState.Failed -> "更新失败：${u.message}"
+    }
+
     LoCoViewTheme(themeMode = prefs.themeMode) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -513,10 +529,12 @@ private fun LoCoViewRoot(
                             prefs = prefs,
                             addressLabel = viewModel.localAddressLabel(),
                             version = viewModel.appVersion(),
+                            updateLabel = updateLabel,
                             webPortal = webPortal,
                             onBack = { goBack() },
                             onEditProfile = { showProfile = true },
                             onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
+                            onCheckUpdate = { viewModel.checkForUpdates(manual = true) },
                             onOpenQuality = { showQuality = true },
                             onOpenDanmaku = { showDanmakuSettings = true },
                             onSetSyncMode = viewModel::setSyncMode,
@@ -660,6 +678,15 @@ private fun LoCoViewRoot(
             },
         )
     }
+
+    AppUpdateDialog(
+        state = updateState,
+        currentVersion = viewModel.appVersion(),
+        onDownload = viewModel::downloadUpdate,
+        onCancelDownload = viewModel::cancelUpdateDownload,
+        onDismiss = viewModel::dismissUpdate,
+        onRetry = viewModel::downloadUpdate,
+    )
             }
         }
     }

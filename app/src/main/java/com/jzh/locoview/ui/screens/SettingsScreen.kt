@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,10 +62,12 @@ fun SettingsScreen(
     prefs: AppPreferences,
     addressLabel: String,
     version: String,
+    updateLabel: String,
     webPortal: WebPortalServer.State,
     onBack: () -> Unit,
     onEditProfile: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onOpenQuality: () -> Unit,
     onOpenDanmaku: () -> Unit,
     onSetSyncMode: (SyncMode) -> Unit,
@@ -342,6 +345,13 @@ fun SettingsScreen(
                         subtitle = "查看真实采集、编码、同步指标",
                         icon = Icons.Rounded.BugReport,
                         onClick = onOpenDiagnostics,
+                    )
+                    LcDivider(Modifier.padding(horizontal = 18.dp))
+                    SettingRow(
+                        title = "检查更新",
+                        subtitle = updateLabel,
+                        icon = Icons.Rounded.SystemUpdate,
+                        onClick = onCheckUpdate,
                     )
                     LcDivider(Modifier.padding(horizontal = 18.dp))
                     SettingRow(

@@ -24,8 +24,8 @@ android {
         applicationId = "com.jzh.locoview.tv"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.1.0-alpha.15"
+        versionCode = 16
+        versionName = "0.1.0-alpha.16"
         vectorDrawables { useSupportLibrary = true }
     }
     signingConfigs {
@@ -85,6 +85,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:storage"))
     implementation(project(":core:diagnostics"))
+    implementation(project(":core:update"))
     implementation(project(":room:discovery"))
     implementation(project(":room:client"))
     implementation(project(":media:transport"))

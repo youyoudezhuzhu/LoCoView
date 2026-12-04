@@ -24,11 +24,19 @@ import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.core.model.VideoCodecPreference
 import com.jzh.locoview.core.network.LanAddress
 import com.jzh.locoview.core.storage.UserStore
+import com.jzh.locoview.core.update.ApkDownloader
+import com.jzh.locoview.core.update.ApkInstaller
+import com.jzh.locoview.core.update.UpdateChannel
+import com.jzh.locoview.core.update.UpdateCheckResult
+import com.jzh.locoview.core.update.UpdateClient
+import com.jzh.locoview.core.update.UpdateInfo
+import com.jzh.locoview.core.update.UpdateUiState
 import com.jzh.locoview.media.encoder.VideoEncoderConfig
 import com.jzh.locoview.sync.multidevice.SyncMetrics
 import com.jzh.locoview.sync.multidevice.SyncMode
 import com.jzh.locoview.sync.multidevice.SyncProfile
 import com.jzh.locoview.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -143,6 +151,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     /** 应用级浏览器门户状态（设置页开关与地址）。 */
     val webPortal: StateFlow<com.jzh.locoview.web.WebPortalServer.State> = container.webPortal.state
+
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+    private var launchUpdateChecked = false
+    private var updateDownloadJob: Job? = null
+    private var pendingUpdate: UpdateInfo? = null
+
+    /** 下载进度来自 IO 线程；用锁 + 代数保证取消后不会再写回 Downloading。 */
+    private val updateLock = Any()
+    private var updateGeneration = 0
 
     val selfId: String? get() = _profile.value?.id?.value
 
@@ -602,6 +620,95 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun appVersion(): String = BuildConfig.VERSION_NAME
+
+    // ---------------- 在线更新 ----------------
+
+    /** 每次进程启动只自动检查一次；手动检查不受限制。 */
+    fun checkForUpdatesOnLaunch() {
+        if (launchUpdateChecked) return
+        launchUpdateChecked = true
+        checkForUpdates(manual = false)
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        val state = _updateState.value
+        if (state is UpdateUiState.Checking || state is UpdateUiState.Downloading) return
+        _updateState.value = UpdateUiState.Checking
+        viewModelScope.launch {
+            when (val result = UpdateClient.checkForUpdate(BuildConfig.VERSION_NAME, UpdateChannel.APP)) {
+                is UpdateCheckResult.Available -> {
+                    pendingUpdate = result.info
+                    _updateState.value = UpdateUiState.Available(result.info)
+                }
+                UpdateCheckResult.UpToDate -> {
+                    pendingUpdate = null
+                    _updateState.value = UpdateUiState.Idle
+                    if (manual) _events.tryEmit(UiEvent.Message("已是最新版本 v${BuildConfig.VERSION_NAME}"))
+                }
+                is UpdateCheckResult.Failed -> {
+                    _updateState.value = UpdateUiState.Idle
+                    if (manual) _events.tryEmit(UiEvent.Message("检查更新失败：${result.message}"))
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = pendingUpdate ?: (_updateState.value as? UpdateUiState.Available)?.info ?: return
+        pendingUpdate = info
+        val generation = synchronized(updateLock) {
+            updateDownloadJob?.cancel()
+            val current = ++updateGeneration
+            _updateState.value = UpdateUiState.Downloading(info, 0)
+            current
+        }
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                val file = ApkDownloader.download(getApplication(), info) { progress ->
+                    synchronized(updateLock) {
+                        if (generation == updateGeneration) {
+                            _updateState.value = UpdateUiState.Downloading(info, progress)
+                        }
+                    }
+                }
+                synchronized(updateLock) {
+                    if (generation != updateGeneration) return@launch
+                    _updateState.value = UpdateUiState.Idle
+                }
+                ApkInstaller.install(getApplication(), file).onFailure {
+                    _events.tryEmit(UiEvent.Message("无法启动安装：${it.message ?: "未知错误"}"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                synchronized(updateLock) {
+                    if (generation == updateGeneration) {
+                        _updateState.value = UpdateUiState.Failed(e.message ?: "下载失败", info)
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        synchronized(updateLock) {
+            updateGeneration++
+            updateDownloadJob?.cancel()
+            updateDownloadJob = null
+            _updateState.value = pendingUpdate
+                ?.let { UpdateUiState.Available(it) }
+                ?: UpdateUiState.Idle
+        }
+    }
+
+    fun dismissUpdate() {
+        synchronized(updateLock) {
+            updateGeneration++
+            updateDownloadJob?.cancel()
+            updateDownloadJob = null
+            _updateState.value = UpdateUiState.Idle
+        }
+    }
 
     /** 诊断报告：只包含设备/房间元信息与指标，不含聊天内容或密码。 */
     fun diagnosticsReport(): String {

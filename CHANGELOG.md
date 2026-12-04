@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.0-alpha.16] - 2026-12-04
+
+### 新增
+- **应用内在线更新**：手机/平板端与 Android TV 端启动时静默检查 GitHub Releases，
+  设置页可手动检查；发现新版本时弹窗展示更新说明与安装包大小，下载完成后交给
+  系统安装器覆盖安装。两端按渠道分别匹配 `LoCoView-*-release.apk` 与
+  `LoCoView-TV-*-release.apk`，不会下错包。
+- 新增 `core:update` 模块：GitHub Releases 查询、SemVer 预发布版本比较、
+  APK 缓存下载与 FileProvider 安装，附 11 个单元测试。
+
+### 改进
+- **TV 端图标与安卓端统一**：复用安卓端的「爆米花放映机」自适应图标；
+  非 Google TV 场景移除 Leanback 横幅与 `LEANBACK_LAUNCHER` 入口，
+  仅保留普通桌面图标，避免出现丑横幅。
+
+### 注意
+- 在线更新需要设备能访问 `api.github.com` 与 GitHub 下载域名；无法访问时，
+  启动检查保持静默，手动检查会提示失败原因。详见
+  [docs/UPDATE.md](docs/UPDATE.md)。
+- 应用内安装需要用户允许「安装未知应用」；调试签名包不能覆盖正式签名包。
+- alpha.16 是首个内置更新器的版本：alpha.15 及更早版本需手动安装一次，
+  之后才能应用内更新到更新版本。
+
 ## [0.1.0-alpha.15] - 2026-12-04
 
 ### 新增

@@ -26,11 +26,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jzh.locoview.core.update.UpdateUiState
 import com.jzh.locoview.tv.ui.TvCinemaTheme
 import com.jzh.locoview.tv.ui.TvHomeScreen
 import com.jzh.locoview.tv.ui.TvPalette
 import com.jzh.locoview.tv.ui.TvPlayerScreen
 import com.jzh.locoview.tv.ui.TvSettingsScreen
+import com.jzh.locoview.tv.ui.TvUpdateDialog
 import kotlinx.coroutines.delay
 
 private enum class TvRoute { HOME, PLAYER, SETTINGS }
@@ -63,6 +65,11 @@ private fun TvApp(viewModel: TvViewModel) {
     val roomUi by viewModel.room.collectAsStateWithLifecycle()
     val rooms by viewModel.nearbyRooms.collectAsStateWithLifecycle()
     val pendingJoin by viewModel.pendingJoin.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.checkForUpdatesOnLaunch()
+    }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { ev ->
@@ -92,6 +99,14 @@ private fun TvApp(viewModel: TvViewModel) {
         if (route == TvRoute.PLAYER && sharingActive && !roomUi.watching) {
             viewModel.startWatching()
         }
+    }
+
+    val updateLabel = when (val u = updateState) {
+        UpdateUiState.Idle -> "当前 v${viewModel.appVersion()} · 从 GitHub 检查最新版本"
+        UpdateUiState.Checking -> "正在检查更新…"
+        is UpdateUiState.Available -> "发现新版本 v${u.info.versionName}"
+        is UpdateUiState.Downloading -> "正在下载 v${u.info.versionName} · ${u.progress}%"
+        is UpdateUiState.Failed -> "更新失败：${u.message}"
     }
 
     Box(Modifier.fillMaxSize().background(TvPalette.Ink)) {
@@ -129,7 +144,9 @@ private fun TvApp(viewModel: TvViewModel) {
                 prefs = prefs,
                 addressLabel = viewModel.localAddressLabel(),
                 version = viewModel.appVersion(),
+                updateLabel = updateLabel,
                 onUpdateProfile = viewModel::updateProfile,
+                onCheckUpdate = { viewModel.checkForUpdates(manual = true) },
                 onSetDisplayMode = viewModel::setDisplayMode,
                 onSetSyncMode = viewModel::setSyncMode,
                 onUpdateDanmaku = viewModel::updateDanmaku,
@@ -149,5 +166,14 @@ private fun TvApp(viewModel: TvViewModel) {
                 Text(msg, color = TvPalette.Amber, style = MaterialTheme.typography.bodyMedium)
             }
         }
+
+        TvUpdateDialog(
+            state = updateState,
+            currentVersion = viewModel.appVersion(),
+            onDownload = viewModel::downloadUpdate,
+            onCancelDownload = viewModel::cancelUpdateDownload,
+            onDismiss = viewModel::dismissUpdate,
+            onRetry = viewModel::downloadUpdate,
+        )
     }
 }

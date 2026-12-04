@@ -52,7 +52,9 @@ fun TvSettingsScreen(
     prefs: TvPrefs,
     addressLabel: String,
     version: String,
+    updateLabel: String,
     onUpdateProfile: (String, String) -> Unit,
+    onCheckUpdate: () -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetSyncMode: (SyncMode) -> Unit,
     onUpdateDanmaku: (DanmakuSettings) -> Unit,
@@ -156,6 +158,10 @@ fun TvSettingsScreen(
                     onClick = { onUpdateDanmaku(prefs.danmaku.copy(showNickname = false)) },
                 )
             }
+        }
+
+        TvSettingRow(title = "在线更新", subtitle = updateLabel) {
+            TvActionChip(label = "检查更新", onClick = onCheckUpdate)
         }
     }
 

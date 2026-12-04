@@ -21,6 +21,7 @@ LoCoView（**Lo**cal + **Co**llaborative + **View**）是一个 Android 局域�
 
 连接同一个 Wi-Fi，一个人开房间共享屏幕和系统内部音频，其他人连进来一起看、一起聊。
 **没有云服务器、没有注册登录、没有互联网依赖**——房主的手机就是服务器。
+应用内更新检查是可选项，只访问 GitHub Releases，不影响局域网观影主流程。
 
 它不是一个普通录屏投屏工具：核心是**多人同步**与**共同观影体验**。
 
@@ -148,7 +149,8 @@ LoCoView
 │   ├── common               # 单调时钟、日志
 │   ├── network              # 局域网地址、线协议、帧编解码
 │   ├── storage              # 本地身份与偏好（DataStore）
-│   └── diagnostics          # 指标快照与报告导出
+│   ├── diagnostics          # 指标快照与报告导出
+│   └── update               # GitHub Releases 检查、APK 下载与系统安装
 ├── room
 │   ├── discovery            # UDP 广播发现
 │   ├── server               # 房主侧房间服务
@@ -185,6 +187,7 @@ LoCoView
 | [验收报告](docs/ACCEPTANCE_REPORT.md) | 逐项对照需求，标明验证状态 |
 | [已知问题](docs/KNOWN_ISSUES.md) | 未解决问题与后续计划 |
 | [浏览器门户](docs/BROWSER_MODE.md) | 应用级、去中心化、全网房间列表；fMP4 + MSE；真机已验证画面，延迟与兼容性待验 |
+| [在线更新](docs/UPDATE.md) | 手机 / TV 双渠道检查 GitHub Releases、下载与系统安装；安装权限与网络限制 |
 
 ## 明确不做（第一阶段）
 

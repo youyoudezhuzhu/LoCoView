@@ -21,6 +21,7 @@ graph TD
     network[network]
     storage[storage]
     diagnostics[diagnostics]
+    update[update]
   end
   subgraph room[room]
     discovery[discovery]
