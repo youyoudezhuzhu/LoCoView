@@ -237,10 +237,17 @@ class RoomScanner(
         when (decoded.type) {
             RoomBeacon.TYPE_ANNOUNCE -> {
                 val s = decoded.summary ?: return
-                // 广播里的地址可能是 0.0.0.0/回环（房主没探测到），用包的来源地址纠正
-                val fixed = if (s.hostAddress.isBlank() || s.hostAddress == "0.0.0.0") {
-                    s.copy(hostAddress = pkt.address.hostAddress?.substringBefore('%') ?: s.hostAddress)
-                } else s
+                // UDP 广播来源 IPv4 是已实测可达的真实局域网地址；
+                // 优先用它覆盖房主侧可能残留的旧 IP / 副网卡 IP / 不可达 IPv6。
+                val srcV4 = (pkt.address as? java.net.Inet4Address)
+                    ?.takeIf { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                    ?.hostAddress
+                val fixed = when {
+                    !srcV4.isNullOrBlank() -> s.copy(hostAddress = srcV4)
+                    s.hostAddress.isBlank() || s.hostAddress == "0.0.0.0" ->
+                        s.copy(hostAddress = pkt.address.hostAddress?.substringBefore('%') ?: s.hostAddress)
+                    else -> s
+                }
                 ingest(fixed, fromMdns = false)
             }
             RoomBeacon.TYPE_BYE -> {
@@ -254,10 +261,14 @@ class RoomScanner(
             RoomBeacon.TYPE_PORTAL_ANNOUNCE -> {
                 val p = decoded.portal ?: return
                 if (p.nodeId.isBlank() || p.portalPort !in 1..65535) return
-                val fixedHost = if (p.hostAddress.isBlank() || p.hostAddress == "0.0.0.0") {
-                    pkt.address.hostAddress?.substringBefore('%').orEmpty()
-                } else {
-                    p.hostAddress.substringBefore('%')
+                val srcV4 = (pkt.address as? java.net.Inet4Address)
+                    ?.takeIf { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                    ?.hostAddress
+                val fixedHost = when {
+                    !srcV4.isNullOrBlank() -> srcV4
+                    p.hostAddress.isBlank() || p.hostAddress == "0.0.0.0" ->
+                        pkt.address.hostAddress?.substringBefore('%').orEmpty()
+                    else -> p.hostAddress.substringBefore('%')
                 }
                 if (fixedHost.isBlank()) return
                 portalLastSeen[p.nodeId] = nowMs()

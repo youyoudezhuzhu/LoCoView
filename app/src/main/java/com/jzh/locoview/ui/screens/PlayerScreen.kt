@@ -121,7 +121,7 @@ internal enum class VideoScaleMode(val label: String) {
 }
 
 /** 检测到的有效画面四边黑边占比（各边 0f..0.38f）。 */
-private data class ContentCrop(
+internal data class ContentCrop(
     val left: Float = 0f,
     val top: Float = 0f,
     val right: Float = 0f,
@@ -134,7 +134,7 @@ private data class ContentCrop(
  * 采样尺寸仅 96x54（~5K 像素），单次耗时 < 1.5ms；若有效区域小于 30%（例如纯黑转场画面），
  * 直接返回 null 保持上一帧裁切，避免暗场误裁。
  */
-private fun detectBlackBars(bitmap: Bitmap): ContentCrop? {
+internal fun detectBlackBars(bitmap: Bitmap): ContentCrop? {
     val w = bitmap.width
     val h = bitmap.height
     if (w < 16 || h < 16) return null
@@ -260,7 +260,7 @@ private fun snapPan(raw: Float, maxPan: Float, thresholdPx: Float): Float {
     }
 }
 
-private fun applyVideoMatrix(
+internal fun applyVideoMatrix(
     view: TextureView,
     videoAspect: Float,
     mode: VideoScaleMode,
@@ -749,60 +749,13 @@ fun PlayerScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val qualityLabel = sharing?.qualityLabel?.ifBlank { "画质" } ?: "画质"
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (qualityOpen) LcPalette.Amber.copy(alpha = 0.24f)
-                                    else Color.White.copy(alpha = 0.14f)
-                                )
-                                .clickable(enabled = onRequestQuality != null) { qualityOpen = !qualityOpen }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = if (onRequestQuality != null) "$qualityLabel ▾" else qualityLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LcPalette.Amber,
-                            )
-                        }
-                        if (onRequestQuality != null) {
-                            DropdownMenu(
-                                expanded = qualityOpen,
-                                onDismissRequest = { qualityOpen = false },
-                                containerColor = Color(0xF01C1B22),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality.entries.forEach { q ->
-                                    val selected = qualityLabel.contains(q.label, ignoreCase = true) ||
-                                        (q.height > 0 && qualityLabel.contains("${q.height}P${q.fps}", ignoreCase = true))
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = q.label,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (selected) LcPalette.Amber else Color.White,
-                                            )
-                                        },
-                                        trailingIcon = if (selected) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = LcPalette.Amber,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        } else null,
-                                        onClick = {
-                                            qualityOpen = false
-                                            onRequestQuality(q)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    PlayerQualityButton(
+                        qualityLabel = qualityLabel,
+                        expanded = qualityOpen,
+                        onToggle = { qualityOpen = !qualityOpen },
+                        onDismiss = { qualityOpen = false },
+                        onRequestQuality = onRequestQuality,
+                    )
                     Spacer(Modifier.weight(1f))
                     // 画幅模式三档切换：适应 / 裁剪 / 拉伸
                     Box(
@@ -925,6 +878,70 @@ private fun metricsLine(metrics: PlayerMetricsSnapshot?, memberCount: Int): Stri
     if (metrics.framesDropped > 0) parts += "丢帧 ${metrics.framesDropped}"
     parts += if (metrics.clockTrusted) "同步已校准" else "同步校准中"
     return parts.joinToString(" · ")
+}
+
+@Composable
+internal fun PlayerQualityButton(
+    qualityLabel: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+    onRequestQuality: ((com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality) -> Unit)?,
+) {
+    Box {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (expanded) LcPalette.Amber.copy(alpha = 0.24f)
+                    else Color.White.copy(alpha = 0.14f)
+                )
+                .clickable(enabled = onRequestQuality != null, onClick = onToggle)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = if (onRequestQuality != null) "$qualityLabel ▾" else qualityLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = LcPalette.Amber,
+            )
+        }
+        if (onRequestQuality != null) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = onDismiss,
+                containerColor = Color(0xF01C1B22),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality.entries.forEach { q ->
+                    val selected = qualityLabel.contains(q.label, ignoreCase = true) ||
+                        (q.height > 0 && qualityLabel.contains("${q.height}P${q.fps}", ignoreCase = true))
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = q.label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (selected) LcPalette.Amber else Color.White,
+                            )
+                        },
+                        trailingIcon = if (selected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = LcPalette.Amber,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            onDismiss()
+                            onRequestQuality(q)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

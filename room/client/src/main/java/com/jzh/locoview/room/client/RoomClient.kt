@@ -63,6 +63,8 @@ class RoomClient(
     initialProfile: UserProfile,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val isBrowser: Boolean = false,
+    /** 可选：显式绑定到 Wi-Fi/以太网 Network 的 Socket 工厂，避免手机双通道/蜂窝/VPN 劫持局域网直连。 */
+    private val socketFactory: (() -> Socket)? = null,
 ) {
     @Volatile
     var profile: UserProfile = initialProfile
@@ -154,17 +156,38 @@ class RoomClient(
         closeCurrentSocket()
         var s: Socket? = null
         try {
-            val created = Socket()
-            s = created
-            created.tcpNoDelay = true
-            created.keepAlive = true
-            created.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            // 先用 Wi-Fi/以太网绑定的 Socket 连接；若首次因 DTIM 休眠/ARP 过期或网络句柄陈旧失败，
+            // 250ms 后自动退回默认 Socket 重试一次，大幅降低“同局域网偶发连不上”的概率。
+            var created: Socket? = null
+            var lastConnectErr: Throwable? = null
+            val factories: List<() -> Socket> = if (socketFactory != null) {
+                listOf(socketFactory, { Socket() })
+            } else {
+                listOf({ Socket() }, { Socket() })
+            }
+            for ((idx, make) in factories.withIndex()) {
+                val candidate = runCatching { make() }.getOrElse { Socket() }
+                try {
+                    candidate.tcpNoDelay = true
+                    candidate.keepAlive = true
+                    candidate.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    created = candidate
+                    break
+                } catch (e: IOException) {
+                    runCatching { candidate.close() }
+                    lastConnectErr = e
+                    L.w(TAG, "TCP 连接 $host:$port 第 ${idx + 1} 次失败: ${e.javaClass.simpleName}: ${e.message}")
+                    if (idx + 1 < factories.size) delay(250)
+                }
+            }
+            val connected = created ?: throw (lastConnectErr ?: IOException("connect failed"))
+            s = connected
             // 握手阶段加读超时，避免对端挂起时永久卡死
-            created.soTimeout = CONNECT_TIMEOUT_MS
-            socket = created
-            val streamOut = created.getOutputStream()
+            connected.soTimeout = CONNECT_TIMEOUT_MS
+            socket = connected
+            val streamOut = connected.getOutputStream()
             out = streamOut
-            val buffered = created.getInputStream().buffered()
+            val buffered = connected.getInputStream().buffered()
             input = buffered
             val currentProfile = profile
             // 先发 join，再同步等第一个响应（不等 reader 协程，避免竞态）
@@ -196,7 +219,7 @@ class RoomClient(
                         }
                     val self = selfJson?.let { decodeMember(it) }
                     // 握手完成：取消读超时，进入长连接读循环
-                    created.soTimeout = 0
+                    connected.soTimeout = 0
                     _room.value = state
                     return@withContext JoinOutcome.Success(state, self ?: state.members.first())
                 }

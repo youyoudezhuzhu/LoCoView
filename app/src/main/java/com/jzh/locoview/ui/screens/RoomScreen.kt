@@ -1,6 +1,8 @@
 package com.jzh.locoview.ui.screens
 
-import android.view.SurfaceView
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -65,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,6 +127,7 @@ fun RoomScreen(
     onDetachSurface: (android.view.Surface) -> Unit = { onAttachSurface(null) },
     onSetMuted: (Boolean) -> Unit = {},
     onSetDisplayMode: (MessageDisplayMode) -> Unit = {},
+    onRequestQuality: ((com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality) -> Unit)? = null,
     onEnterPip: (() -> Unit)? = null,
     onSendChat: (String) -> Unit,
     onKick: (String) -> Unit,
@@ -219,8 +223,8 @@ fun RoomScreen(
                 metricsProvider = metricsProvider,
                 onAttachSurface = onAttachSurface,
                 onDetachSurface = onDetachSurface,
-                onSetMuted = onSetMuted,
                 onSetDisplayMode = onSetDisplayMode,
+                onRequestQuality = onRequestQuality,
                 onFullscreen = onEnterWatch,
                 onEnterPip = onEnterPip,
             )
@@ -427,8 +431,8 @@ private fun InlineVideoPlayer(
     metricsProvider: () -> SyncMetrics?,
     onAttachSurface: (android.view.Surface?) -> Unit,
     onDetachSurface: (android.view.Surface) -> Unit,
-    onSetMuted: (Boolean) -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
+    onRequestQuality: ((com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality) -> Unit)?,
     onFullscreen: () -> Unit,
     onEnterPip: (() -> Unit)?,
 ) {
@@ -448,9 +452,30 @@ private fun InlineVideoPlayer(
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
-    var muted by remember { mutableStateOf(false) }
+    var qualityOpen by remember { mutableStateOf(false) }
+    var scaleMode by remember { mutableStateOf(VideoScaleMode.FIT) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var textureRef by remember { mutableStateOf<TextureView?>(null) }
+    var detectedCrop by remember { mutableStateOf(ContentCrop()) }
     var framesRendered by remember { mutableLongStateOf(0L) }
     var latencyMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(textureRef, scaleMode) {
+        if (scaleMode != VideoScaleMode.AUTO_CROP) {
+            detectedCrop = ContentCrop()
+            return@LaunchedEffect
+        }
+        val tv = textureRef ?: return@LaunchedEffect
+        if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) return@LaunchedEffect
+        val bmp = runCatching { tv.getBitmap(96, 54) }.getOrNull() ?: return@LaunchedEffect
+        val next = detectBlackBars(bmp)
+        bmp.recycle()
+        if (next != null) detectedCrop = next
+    }
+
+    LaunchedEffect(textureRef, aspect, scaleMode, zoom, detectedCrop) {
+        textureRef?.let { applyVideoMatrix(it, aspect, scaleMode, zoom, 0f, 0f, detectedCrop) }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -460,8 +485,8 @@ private fun InlineVideoPlayer(
             delay(500)
         }
     }
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible) {
+    LaunchedEffect(controlsVisible, qualityOpen) {
+        if (controlsVisible && !qualityOpen) {
             delay(3_800)
             controlsVisible = false
         }
@@ -473,38 +498,53 @@ private fun InlineVideoPlayer(
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.Black)
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-            ) { controlsVisible = !controlsVisible },
+            .background(Color.Black),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val cw = maxWidth.value
-            val ch = maxHeight.value
-            val scaled = if (cw / ch > aspect) (ch * aspect) to ch else cw to (cw / aspect)
+        // 点击视频区域显隐控制层，不包裹底部按钮，确保清晰度菜单能正常弹出。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                ) {
+                    if (qualityOpen) qualityOpen = false else controlsVisible = !controlsVisible
+                },
+        ) {
             AndroidView(
                 factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-                                onAttachSurface(holder.surface)
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        var boundSurface: Surface? = null
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                boundSurface?.release()
+                                val surf = Surface(st)
+                                boundSurface = surf
+                                applyVideoMatrix(this@apply, aspect, scaleMode, zoom, 0f, 0f, detectedCrop)
+                                onAttachSurface(surf)
                             }
-                            override fun surfaceChanged(
-                                holder: android.view.SurfaceHolder,
-                                format: Int,
-                                width: Int,
-                                height: Int,
-                            ) = Unit
-                            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                                onDetachSurface(holder.surface)
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                applyVideoMatrix(this@apply, aspect, scaleMode, zoom, 0f, 0f, detectedCrop)
                             }
-                        })
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                boundSurface?.let { surf ->
+                                    onDetachSurface(surf)
+                                    runCatching { surf.release() }
+                                }
+                                boundSurface = null
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        }
+                        textureRef = this
                     }
                 },
-                modifier = Modifier
-                    .size(scaled.first.dp, scaled.second.dp)
-                    .clipToBounds(),
+                update = { tv ->
+                    textureRef = tv
+                    applyVideoMatrix(tv, aspect, scaleMode, zoom, 0f, 0f, detectedCrop)
+                },
+                modifier = Modifier.fillMaxSize(),
             )
         }
 
@@ -538,7 +578,7 @@ private fun InlineVideoPlayer(
                 messages = state.chat,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = if (controlsVisible) 48.dp else 10.dp)
+                    .padding(start = 10.dp, bottom = if (controlsVisible) 76.dp else 10.dp)
                     .fillMaxWidth(0.74f),
             )
         }
@@ -559,10 +599,7 @@ private fun InlineVideoPlayer(
                 LiveBadge(text = "${sharer?.nickname ?: "共享中"}")
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = buildString {
-                        append(sharing?.qualityLabel.orEmpty())
-                        if (latencyMs > 0) append(" · ${latencyMs}ms")
-                    },
+                    text = if (latencyMs > 0) "延迟 ${latencyMs}ms" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.78f),
                     maxLines = 1,
@@ -571,52 +608,92 @@ private fun InlineVideoPlayer(
             }
         }
 
+        // 与全屏播放器保持完全一致的控制栏布局：
+        // 上排右侧「直播/弹幕/纯净」，底排左侧「清晰度」，底排右侧「画幅 · 缩放 · 小窗 · 全屏」。
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                CircleIconButton(
-                    icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = if (muted) "取消静音" else "静音",
-                    onClick = {
-                        muted = !muted
-                        onSetMuted(muted)
-                    },
-                    tint = Color.White,
-                    background = Color.White.copy(alpha = 0.14f),
-                    size = 34.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                DisplayModePicker(current = prefs.displayMode, onChange = onSetDisplayMode)
-                Spacer(Modifier.weight(1f))
-                if (onEnterPip != null) {
-                    CircleIconButton(
-                        icon = Icons.Rounded.PictureInPictureAlt,
-                        contentDescription = "小窗播放",
-                        onClick = onEnterPip,
-                        tint = Color.White,
-                        background = Color.White.copy(alpha = 0.14f),
-                        size = 34.dp,
-                    )
-                    Spacer(Modifier.width(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    DisplayModePicker(current = prefs.displayMode, onChange = onSetDisplayMode)
                 }
-                CircleIconButton(
-                    icon = Icons.Rounded.Fullscreen,
-                    contentDescription = "全屏观看",
-                    onClick = onFullscreen,
-                    tint = LcPalette.Amber,
-                    background = Color.White.copy(alpha = 0.14f),
-                    size = 34.dp,
-                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val qualityLabel = sharing?.qualityLabel?.ifBlank { "画质" } ?: "画质"
+                    PlayerQualityButton(
+                        qualityLabel = qualityLabel,
+                        expanded = qualityOpen,
+                        onToggle = { qualityOpen = !qualityOpen },
+                        onDismiss = { qualityOpen = false },
+                        onRequestQuality = onRequestQuality,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (scaleMode != VideoScaleMode.FIT) LcPalette.Amber.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.14f)
+                            )
+                            .clickable { scaleMode = scaleMode.next() }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = scaleMode.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (scaleMode != VideoScaleMode.FIT) LcPalette.Amber else Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (zoom > 1.01f) LcPalette.Amber.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.14f)
+                            )
+                            .clickable {
+                                val presets = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+                                zoom = presets.firstOrNull { it > zoom + 0.05f } ?: 1.0f
+                            }
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = "${(zoom * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (zoom > 1.01f) LcPalette.Amber else Color.White,
+                        )
+                    }
+                    if (onEnterPip != null) {
+                        Spacer(Modifier.width(5.dp))
+                        CircleIconButton(
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "小窗播放",
+                            onClick = onEnterPip,
+                            tint = Color.White,
+                            background = Color.White.copy(alpha = 0.14f),
+                            size = 32.dp,
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
+                    CircleIconButton(
+                        icon = Icons.Rounded.Fullscreen,
+                        contentDescription = "全屏观看",
+                        onClick = onFullscreen,
+                        tint = LcPalette.Amber,
+                        background = Color.White.copy(alpha = 0.14f),
+                        size = 32.dp,
+                    )
+                }
             }
         }
     }

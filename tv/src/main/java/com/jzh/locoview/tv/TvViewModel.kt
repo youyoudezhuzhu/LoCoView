@@ -156,7 +156,7 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _room.value = _room.value.copy(busy = true)
             leaving = false
-            val rc = RoomClient(clock, p)
+            val rc = RoomClient(clock, p, socketFactory = { createLanSocket() })
             val outcome = withContext(Dispatchers.IO) { rc.join(cleanHost, port, password) }
             when (outcome) {
                 is JoinOutcome.Success -> {
@@ -372,6 +372,21 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun mediaMetrics(): SyncMetrics? = mediaSession?.metrics
+
+    private fun createLanSocket(): java.net.Socket {
+        val ctx = getApplication<Application>()
+        val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return java.net.Socket()
+        val lanNet = runCatching {
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+                val isLan = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                isLan && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+        }.getOrNull()
+        return runCatching { lanNet?.socketFactory?.createSocket() }.getOrNull() ?: java.net.Socket()
+    }
     fun mediaDiagnostics(): TvMediaSession.Diagnostics? = mediaSession?.diagnostics()
     fun localAddressLabel(): String = LanAddress.primaryHostAddress() ?: "未连接 Wi-Fi / 有线网"
     fun appVersion(): String = BuildConfig.VERSION_NAME

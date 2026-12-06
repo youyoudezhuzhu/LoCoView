@@ -132,9 +132,32 @@ class RoomSession(
         port: Int,
         password: String?,
     ): com.jzh.locoview.core.model.JoinOutcome {
-        val c = com.jzh.locoview.room.client.RoomClient(container.clock, profile, scope)
+        val c = com.jzh.locoview.room.client.RoomClient(
+            clock = container.clock,
+            initialProfile = profile,
+            scope = scope,
+            socketFactory = { createLanSocket(context) },
+        )
         client = c
         return c.join(host, port, password)
+    }
+
+    /**
+     * 优先在当前 Wi-Fi / 以太网 Network 上创建 TCP Socket，绕开 Android 双通道加速/移动数据/VPN
+     * 偶发把 192.168.x.x 局域网连接路由错网卡的问题。
+     */
+    private fun createLanSocket(ctx: Context): java.net.Socket {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return java.net.Socket()
+        val lanNetwork = runCatching {
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+                val isLan = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                isLan && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+        }.getOrNull()
+        return runCatching { lanNetwork?.socketFactory?.createSocket() }.getOrNull() ?: java.net.Socket()
     }
 
     /** 房间状态变化时更新局域网广播（成员数/共享状态/房间名）。 */

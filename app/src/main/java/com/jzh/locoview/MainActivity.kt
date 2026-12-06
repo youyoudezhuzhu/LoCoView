@@ -496,6 +496,7 @@ private fun LoCoViewRoot(
                             onDetachSurface = viewModel::detachSurfaceIfSame,
                             onSetMuted = viewModel::setMuted,
                             onSetDisplayMode = viewModel::setDisplayMode,
+                            onRequestQuality = viewModel::requestQuality,
                             onEnterPip = { mainActivity?.tryEnterPip() },
                             onSendChat = viewModel::sendChat,
                             onKick = viewModel::kick,
