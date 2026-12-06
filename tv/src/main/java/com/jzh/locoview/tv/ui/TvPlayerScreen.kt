@@ -170,30 +170,44 @@ fun TvPlayerScreen(
         }
     }
 
-    var renderedFrames by remember { mutableLongStateOf(0L) }
+    // 仅在等待首帧或 OSD 菜单可见时轮询指标；正常全屏观影时完全零轮询、零根节点重组，
+    // 彻底消除 TV 盒子每 600ms 一次的周期性卡顿。
+    var hasFirstFrame by remember { mutableStateOf(false) }
     var latencyMs by remember { mutableLongStateOf(0L) }
     var diagnostics by remember { mutableStateOf<TvMediaSession.Diagnostics?>(null) }
-    LaunchedEffect(isSharing) {
-        while (isSharing) {
-            val m = metricsProvider()
-            renderedFrames = m?.framesRendered ?: 0L
-            latencyMs = m?.e2eLatencyMs?.toLong()?.coerceAtLeast(0L) ?: 0L
-            diagnostics = diagnosticsProvider()
-            delay(600)
+    LaunchedEffect(isSharing, osdVisible) {
+        if (!isSharing) {
+            hasFirstFrame = false
+            diagnostics = null
+            return@LaunchedEffect
         }
-        renderedFrames = 0L
-        diagnostics = null
+        while (true) {
+            val m = metricsProvider()
+            val rendered = m?.framesRendered ?: 0L
+            if (rendered > 0L && !hasFirstFrame) hasFirstFrame = true
+            if (osdVisible) {
+                latencyMs = m?.e2eLatencyMs?.toLong()?.coerceAtLeast(0L) ?: 0L
+                diagnostics = diagnosticsProvider()
+                delay(1_000)
+            } else if (!hasFirstFrame) {
+                delay(250)
+            } else {
+                break
+            }
+        }
     }
 
-    val diagLine = diagnostics?.let { d ->
-        buildString {
-            append("渲染 ${d.framesRendered} · 丢帧 ${d.framesDropped} · 解码错误 ${d.decoderErrors}")
-            append(" · 丢包 ${(d.lossRate * 1000).roundToInt() / 10.0}%")
-            append(" · 音频缓冲 ${d.audioBufferMs.roundToInt()}ms")
-            if (d.audioUnderruns > 0) append(" · 欠载 ${d.audioUnderruns}")
-            append(" · 内存 ${d.javaHeapMb}/${d.nativeHeapMb}MB")
+    val diagLine = if (osdVisible) {
+        diagnostics?.let { d ->
+            buildString {
+                append("渲染 ${d.framesRendered} · 丢帧 ${d.framesDropped} · 解码错误 ${d.decoderErrors}")
+                append(" · 丢包 ${(d.lossRate * 1000).roundToInt() / 10.0}%")
+                append(" · 音频缓冲 ${d.audioBufferMs.roundToInt()}ms")
+                if (d.audioUnderruns > 0) append(" · 欠载 ${d.audioUnderruns}")
+                append(" · Java堆 ${d.javaHeapMb}MB")
+            }
         }
-    }
+    } else null
 
     BoxWithConstraints(
         modifier = Modifier
@@ -273,7 +287,7 @@ fun TvPlayerScreen(
         }
 
         // 等待共享或缓冲提示
-        if (!isSharing || renderedFrames == 0L) {
+        if (!isSharing || !hasFirstFrame) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(
                     color = TvPalette.Amber,

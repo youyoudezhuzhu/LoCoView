@@ -426,160 +426,166 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(aspect, scaleMode, snapThresholdPx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val startX = down.position.x
-                    val touchSlop = viewConfiguration.touchSlop
-                    var mode = PlayerGestureMode.NONE
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var lastX = down.position.x
-                    var lastY = down.position.y
+            .background(Color.Black),
+    ) {
+        // 手势层仅包住视频画布，不拦截顶部/底部控制栏按钮（避免左下角清晰度菜单被父层同一帧关掉）。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(aspect, scaleMode, snapThresholdPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startX = down.position.x
+                        val touchSlop = viewConfiguration.touchSlop
+                        var mode = PlayerGestureMode.NONE
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lastX = down.position.x
+                        var lastY = down.position.y
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressedChanges = event.changes.filter { it.pressed }
-                        val pressedCount = pressedChanges.size
-                        if (pressedCount == 0) break
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedChanges = event.changes.filter { it.pressed }
+                            val pressedCount = pressedChanges.size
+                            if (pressedCount == 0) break
 
-                        if (pressedCount >= 2) {
-                            // 仅双指时触发缩放与拖拽平移
-                            mode = PlayerGestureMode.PINCH
-                            val gestureZoom = event.calculateZoom()
-                            val pan = event.calculatePan()
-                            val nextZoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
-                            zoom = nextZoom
-                            if (nextZoom <= 1.01f) {
-                                zoom = 1f
-                                panX = 0f
-                                panY = 0f
-                            } else {
+                            if (pressedCount >= 2) {
+                                // 仅双指时触发缩放与拖拽平移
+                                mode = PlayerGestureMode.PINCH
+                                val gestureZoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val nextZoom = (zoom * gestureZoom).coerceIn(1f, 2.5f)
+                                zoom = nextZoom
+                                if (nextZoom <= 1.01f) {
+                                    zoom = 1f
+                                    panX = 0f
+                                    panY = 0f
+                                } else {
+                                    val vw = (textureRef?.width ?: size.width).toFloat()
+                                    val vh = (textureRef?.height ?: size.height).toFloat()
+                                    val tf = computeVideoTransform(vw, vh, aspect, scaleMode, nextZoom, detectedCrop)
+                                    val maxX = tf?.maxPanX ?: 0f
+                                    val maxY = tf?.maxPanY ?: 0f
+                                    panX = (panX + pan.x).coerceIn(-maxX, maxX)
+                                    panY = (panY + pan.y).coerceIn(-maxY, maxY)
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (mode != PlayerGestureMode.PINCH) {
+                                val ch = pressedChanges.first()
+                                val dx = ch.position.x - lastX
+                                val dy = ch.position.y - lastY
+                                lastX = ch.position.x
+                                lastY = ch.position.y
+                                totalDx += dx
+                                totalDy += dy
+
+                                if (mode == PlayerGestureMode.NONE) {
+                                    val dist = kotlin.math.hypot(totalDx, totalDy)
+                                    if (dist > touchSlop && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
+                                        mode = if (startX < size.width / 2f) {
+                                            PlayerGestureMode.BRIGHTNESS
+                                        } else {
+                                            PlayerGestureMode.VOLUME
+                                        }
+                                    } else if (dist > touchSlop) {
+                                        mode = PlayerGestureMode.IGNORED
+                                    }
+                                }
+
+                                when (mode) {
+                                    PlayerGestureMode.BRIGHTNESS -> {
+                                        val delta = -dy / (size.height * 0.65f).coerceAtLeast(1f)
+                                        val next = (brightness + delta).coerceIn(0.02f, 1f)
+                                        brightness = next
+                                        activityWindow?.let { win ->
+                                            win.attributes = win.attributes.apply { screenBrightness = next }
+                                        }
+                                        gestureHudKind = GestureHudKind.BRIGHTNESS
+                                        gestureHudValue = next
+                                        gestureHudSeq++
+                                        ch.consume()
+                                    }
+                                    PlayerGestureMode.VOLUME -> {
+                                        val delta = -dy / (size.height * 0.65f).coerceAtLeast(1f)
+                                        val next = (volume + delta).coerceIn(0f, 1f)
+                                        volume = next
+                                        val nextMuted = next <= 0.005f
+                                        if (nextMuted != muted) {
+                                            muted = nextMuted
+                                            onSetMuted(nextMuted)
+                                        }
+                                        onSetVolume(next)
+                                        gestureHudKind = GestureHudKind.VOLUME
+                                        gestureHudValue = next
+                                        gestureHudSeq++
+                                        ch.consume()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+
+                        when (mode) {
+                            PlayerGestureMode.PINCH -> if (zoom > 1.01f) {
                                 val vw = (textureRef?.width ?: size.width).toFloat()
                                 val vh = (textureRef?.height ?: size.height).toFloat()
-                                val tf = computeVideoTransform(vw, vh, aspect, scaleMode, nextZoom, detectedCrop)
-                                val maxX = tf?.maxPanX ?: 0f
-                                val maxY = tf?.maxPanY ?: 0f
-                                panX = (panX + pan.x).coerceIn(-maxX, maxX)
-                                panY = (panY + pan.y).coerceIn(-maxY, maxY)
-                            }
-                            event.changes.forEach { it.consume() }
-                        } else if (mode != PlayerGestureMode.PINCH) {
-                            val ch = pressedChanges.first()
-                            val dx = ch.position.x - lastX
-                            val dy = ch.position.y - lastY
-                            lastX = ch.position.x
-                            lastY = ch.position.y
-                            totalDx += dx
-                            totalDy += dy
-
-                            if (mode == PlayerGestureMode.NONE) {
-                                val dist = kotlin.math.hypot(totalDx, totalDy)
-                                if (dist > touchSlop && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
-                                    mode = if (startX < size.width / 2f) {
-                                        PlayerGestureMode.BRIGHTNESS
-                                    } else {
-                                        PlayerGestureMode.VOLUME
-                                    }
-                                } else if (dist > touchSlop) {
-                                    mode = PlayerGestureMode.IGNORED
+                                val tf = computeVideoTransform(vw, vh, aspect, scaleMode, zoom, detectedCrop)
+                                if (tf != null) {
+                                    panX = snapPan(panX, tf.maxPanX, snapThresholdPx)
+                                    panY = snapPan(panY, tf.maxPanY, snapThresholdPx)
                                 }
                             }
-
-                            when (mode) {
-                                PlayerGestureMode.BRIGHTNESS -> {
-                                    val delta = -dy / (size.height * 0.65f).coerceAtLeast(1f)
-                                    val next = (brightness + delta).coerceIn(0.02f, 1f)
-                                    brightness = next
-                                    activityWindow?.let { win ->
-                                        win.attributes = win.attributes.apply { screenBrightness = next }
-                                    }
-                                    gestureHudKind = GestureHudKind.BRIGHTNESS
-                                    gestureHudValue = next
-                                    gestureHudSeq++
-                                    ch.consume()
+                            PlayerGestureMode.NONE -> {
+                                if (qualityOpen) {
+                                    qualityOpen = false
+                                } else {
+                                    controlsVisible = !controlsVisible
                                 }
-                                PlayerGestureMode.VOLUME -> {
-                                    val delta = -dy / (size.height * 0.65f).coerceAtLeast(1f)
-                                    val next = (volume + delta).coerceIn(0f, 1f)
-                                    volume = next
-                                    val nextMuted = next <= 0.005f
-                                    if (nextMuted != muted) {
-                                        muted = nextMuted
-                                        onSetMuted(nextMuted)
-                                    }
-                                    onSetVolume(next)
-                                    gestureHudKind = GestureHudKind.VOLUME
-                                    gestureHudValue = next
-                                    gestureHudSeq++
-                                    ch.consume()
+                            }
+                            else -> Unit
+                        }
+                    }
+                },
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        var boundSurface: Surface? = null
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                boundSurface?.release()
+                                val surf = Surface(st)
+                                boundSurface = surf
+                                applyVideoMatrix(this@apply, aspect, scaleMode, zoom, panX, panY, detectedCrop)
+                                onAttachSurface(surf)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                applyVideoMatrix(this@apply, aspect, scaleMode, zoom, panX, panY, detectedCrop)
+                            }
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                boundSurface?.let { surf ->
+                                    onDetachSurface(surf)
+                                    runCatching { surf.release() }
                                 }
-                                else -> Unit
+                                boundSurface = null
+                                return true
                             }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                         }
+                        textureRef = this
                     }
-
-                    when (mode) {
-                        PlayerGestureMode.PINCH -> if (zoom > 1.01f) {
-                            val vw = (textureRef?.width ?: size.width).toFloat()
-                            val vh = (textureRef?.height ?: size.height).toFloat()
-                            val tf = computeVideoTransform(vw, vh, aspect, scaleMode, zoom, detectedCrop)
-                            if (tf != null) {
-                                panX = snapPan(panX, tf.maxPanX, snapThresholdPx)
-                                panY = snapPan(panY, tf.maxPanY, snapThresholdPx)
-                            }
-                        }
-                        PlayerGestureMode.NONE -> {
-                            if (qualityOpen) {
-                                qualityOpen = false
-                            } else {
-                                controlsVisible = !controlsVisible
-                            }
-                        }
-                        else -> Unit
-                    }
-                }
-            },
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = true
-                    var boundSurface: Surface? = null
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                            boundSurface?.release()
-                            val surf = Surface(st)
-                            boundSurface = surf
-                            applyVideoMatrix(this@apply, aspect, scaleMode, zoom, panX, panY, detectedCrop)
-                            onAttachSurface(surf)
-                        }
-
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                            applyVideoMatrix(this@apply, aspect, scaleMode, zoom, panX, panY, detectedCrop)
-                        }
-
-                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            boundSurface?.let { surf ->
-                                onDetachSurface(surf)
-                                runCatching { surf.release() }
-                            }
-                            boundSurface = null
-                            return true
-                        }
-
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                    }
-                    textureRef = this
-                }
-            },
-            update = { tv ->
-                textureRef = tv
-                applyVideoMatrix(tv, aspect, scaleMode, zoom, panX, panY, detectedCrop)
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+                },
+                update = { tv ->
+                    textureRef = tv
+                    applyVideoMatrix(tv, aspect, scaleMode, zoom, panX, panY, detectedCrop)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         if (rendered == 0L) {
             Column(

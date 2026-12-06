@@ -382,11 +382,14 @@ class TvMediaSession(
         scope.launch(Dispatchers.IO) { runCatching { sub.requestKeyFrame() } }
     }
 
-    /** 当前播放性能快照，用于 TV 菜单上的诊断行与 `adb logcat -s TvPerf`。 */
-    fun diagnostics(): Diagnostics {
+    /**
+     * 当前播放性能快照（无锁读取，不与解码线程争抢 decoderLock）。
+     * UI 线程调用时传 `includeNativeHeap = false` 避免遍历 native 分配器造成 TV 掉帧。
+     */
+    fun diagnostics(includeNativeHeap: Boolean = false): Diagnostics {
         val rx = receiver?.stats()
         val au = audio?.stats()
-        val dec = synchronized(decoderLock) { decoder?.stats() }
+        val dec = decoder?.stats()
         val rt = Runtime.getRuntime()
         return Diagnostics(
             framesRendered = metrics.framesRendered,
@@ -401,15 +404,16 @@ class TvMediaSession(
             endToEndLatencyMs = metrics.e2eLatencyMs,
             clockTrusted = metrics.clockTrusted,
             javaHeapMb = (rt.totalMemory() - rt.freeMemory()) / MB,
-            nativeHeapMb = Debug.getNativeHeapAllocatedSize() / MB,
+            nativeHeapMb = if (includeNativeHeap) Debug.getNativeHeapAllocatedSize() / MB else 0L,
         )
     }
 
     private fun logPerf() {
-        val d = diagnostics()
+        val d = diagnostics(includeNativeHeap = true)
         L.i(
             TAG_PERF,
-            "render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
+            "codec=${decoder?.activeCodecName.orEmpty()}" +
+                " render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
                 " rx=${d.packetsReceived} lost=${d.packetsLost} loss=${(d.lossRate * 1000).toInt() / 10.0}%" +
                 " audioBuf=${d.audioBufferMs.toInt()}ms underrun=${d.audioUnderruns} anchored=${d.audioAnchored}" +
                 " lat=${d.endToEndLatencyMs.toInt()}ms clock=${d.clockTrusted}" +

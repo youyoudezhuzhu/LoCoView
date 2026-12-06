@@ -28,8 +28,10 @@ class VideoDecoder(
     private var surface: Surface? = null
     private var width = 0
     private var height = 0
-    private var decodedFrames = 0L
-    private var errorCount = 0L
+    @Volatile private var decodedFrames = 0L
+    @Volatile private var errorCount = 0L
+    @Volatile var activeCodecName: String = ""
+        private set
 
     /**
      * 渲染时刻决策器（System.nanoTime 基准）。
@@ -100,6 +102,7 @@ class VideoDecoder(
         this.width = safeW
         this.height = safeH
         decodedFrames = 0
+        activeCodecName = name
         L.i(TAG, "解码器就绪 $name ${safeW}x$safeH")
     }
 
@@ -233,10 +236,23 @@ class VideoDecoder(
     private fun findDecoder(mime: String, width: Int, height: Int): String? {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val candidates = list.codecInfos.filter { info ->
-            !info.isEncoder && info.supportedTypes.any { it.equals(mime, true) }
+            !info.isEncoder &&
+                !info.name.endsWith(".secure", ignoreCase = true) &&
+                info.supportedTypes.any { it.equals(mime, true) }
         }
-        // 硬件优先（跳过 OMX.google / c2.android 软解）
-        return candidates.firstOrNull { !it.name.startsWith("OMX.google") && !it.name.startsWith("c2.android") }?.name
+        // 严格硬件优先（Android 10+ 原生 isHardwareAccelerated && !isSoftwareOnly），
+        // 避免部分电视盒子把 DRM .secure 或非 OMX.google 命名的软解器排在前面导致卡顿。
+        return candidates.firstOrNull { info ->
+            info.isHardwareAccelerated &&
+                !info.isSoftwareOnly &&
+                !info.name.startsWith("OMX.google", ignoreCase = true) &&
+                !info.name.startsWith("c2.android", ignoreCase = true)
+        }?.name
+            ?: candidates.firstOrNull { info ->
+                !info.isSoftwareOnly &&
+                    !info.name.startsWith("OMX.google", ignoreCase = true) &&
+                    !info.name.startsWith("c2.android", ignoreCase = true)
+            }?.name
             ?: candidates.firstOrNull()?.name
     }
 
