@@ -1,12 +1,15 @@
 package com.jzh.locoview.tv.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,13 +20,17 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,9 +41,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jzh.locoview.core.model.DanmakuSettings
@@ -68,107 +78,181 @@ fun TvSettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(TvPalette.Ink)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 42.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .tvCinemaBackdrop()
+            .padding(horizontal = 48.dp, vertical = 28.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // 顶部返回栏
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             TvActionChip(
-                label = "返回",
+                label = "返回首页",
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 onClick = onBack,
                 modifier = Modifier.focusRequester(backFocus),
             )
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(18.dp))
             Text(
-                text = "TV 设置（精简观影版）",
+                text = "TV 设置",
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                 color = TvPalette.OnInk,
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = "$addressLabel · v$version",
+                text = "局域网 $addressLabel · v$version",
                 style = MaterialTheme.typography.bodySmall,
                 color = TvPalette.OnInkMuted,
             )
         }
 
-        // 1. 观影身份（头像 + 昵称）
-        TvSettingRow(title = "电视观影身份", subtitle = "头像与昵称会显示在房间聊天和弹幕中") {
-            TvActionChip(
-                label = "${profile?.avatar ?: "📺"} ${profile?.nickname ?: "客厅电视"} · 修改",
-                onClick = { editProfileOpen = true },
-            )
-        }
+        Spacer(Modifier.height(22.dp))
 
-        // 2. 消息模式
-        TvSettingRow(title = "默认消息模式", subtitle = "观影时屏幕叠加的消息样式") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MessageDisplayMode.entries.forEach { mode ->
-                    TvActionChip(
-                        label = when (mode) {
-                            MessageDisplayMode.LIVE -> "直播留言"
-                            MessageDisplayMode.DANMAKU -> "滚动弹幕"
-                            MessageDisplayMode.OFF -> "纯净无字"
-                        },
-                        selected = prefs.displayMode == mode,
-                        onClick = { onSetDisplayMode(mode) },
-                    )
+        // 双栏客厅大屏布局：左侧身份与更新卡，右侧分组设置项
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            // 左栏：观影身份与设备信息卡
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = TvPalette.InkRaised.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, TvPalette.Hairline),
+                modifier = Modifier
+                    .width(280.dp)
+                    .fillMaxHeight(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(TvPalette.Amber.copy(alpha = 0.24f), TvPalette.InkCard),
+                                    ),
+                                )
+                                .border(2.dp, TvPalette.Amber.copy(alpha = 0.5f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(profile?.avatar ?: "📺", fontSize = 44.sp)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = profile?.nickname ?: "客厅电视",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = TvPalette.OnInk,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "房间聊天与弹幕将显示此身份",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TvPalette.OnInkMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        TvActionChip(
+                            label = "修改头像与昵称",
+                            icon = Icons.Rounded.Edit,
+                            onClick = { editProfileOpen = true },
+                            selected = true,
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = updateLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TvPalette.OnInkMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                        TvActionChip(
+                            label = "检查版本更新",
+                            icon = Icons.Rounded.SystemUpdate,
+                            onClick = onCheckUpdate,
+                        )
+                    }
                 }
             }
-        }
 
-        // 3. 同步策略
-        TvSettingRow(title = "播放同步策略", subtitle = "局域网稳定选「实时」，Wi-Fi 偶发波动选「稳定」") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SyncMode.entries.forEach { mode ->
-                    TvActionChip(
-                        label = mode.labelZh,
-                        selected = prefs.syncMode == mode,
-                        onClick = { onSetSyncMode(mode) },
-                    )
+            // 右栏：精简观影与弹幕设置
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                TvSettingRow(title = "默认消息模式", subtitle = "观影时屏幕叠加的消息样式") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MessageDisplayMode.entries.forEach { mode ->
+                            TvActionChip(
+                                label = when (mode) {
+                                    MessageDisplayMode.LIVE -> "直播留言"
+                                    MessageDisplayMode.DANMAKU -> "滚动弹幕"
+                                    MessageDisplayMode.OFF -> "纯净无字"
+                                },
+                                selected = prefs.displayMode == mode,
+                                onClick = { onSetDisplayMode(mode) },
+                            )
+                        }
+                    }
+                }
+
+                TvSettingRow(title = "播放同步策略", subtitle = "局域网稳定选「实时」，Wi-Fi 偶发波动选「稳定」") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SyncMode.entries.forEach { mode ->
+                            TvActionChip(
+                                label = mode.labelZh,
+                                selected = prefs.syncMode == mode,
+                                onClick = { onSetSyncMode(mode) },
+                            )
+                        }
+                    }
+                }
+
+                TvSettingRow(title = "弹幕字号", subtitle = "适配电视客厅观看距离") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(14, 18, 22, 26).forEach { sp ->
+                            TvActionChip(
+                                label = "${sp}sp",
+                                selected = prefs.danmaku.fontSizeSp == sp,
+                                onClick = { onUpdateDanmaku(prefs.danmaku.copy(fontSizeSp = sp)) },
+                            )
+                        }
+                    }
+                }
+
+                TvSettingRow(title = "弹幕显示发送者", subtitle = "在滚动弹幕前高亮显示发言人名字") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvActionChip(
+                            label = "显示名字",
+                            selected = prefs.danmaku.showNickname,
+                            onClick = { onUpdateDanmaku(prefs.danmaku.copy(showNickname = true)) },
+                        )
+                        TvActionChip(
+                            label = "仅正文",
+                            selected = !prefs.danmaku.showNickname,
+                            onClick = { onUpdateDanmaku(prefs.danmaku.copy(showNickname = false)) },
+                        )
+                    }
                 }
             }
-        }
-
-        // 4. 弹幕字号 & 发送者昵称
-        TvSettingRow(title = "弹幕字号", subtitle = "适配电视观看距离") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf(14, 18, 22, 26).forEach { sp ->
-                    TvActionChip(
-                        label = "${sp}sp",
-                        selected = prefs.danmaku.fontSizeSp == sp,
-                        onClick = { onUpdateDanmaku(prefs.danmaku.copy(fontSizeSp = sp)) },
-                    )
-                }
-            }
-        }
-
-        TvSettingRow(title = "弹幕显示发送者", subtitle = "在弹幕前显示发言人昵称") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvActionChip(
-                    label = "显示名字",
-                    selected = prefs.danmaku.showNickname,
-                    onClick = { onUpdateDanmaku(prefs.danmaku.copy(showNickname = true)) },
-                )
-                TvActionChip(
-                    label = "仅正文",
-                    selected = !prefs.danmaku.showNickname,
-                    onClick = { onUpdateDanmaku(prefs.danmaku.copy(showNickname = false)) },
-                )
-            }
-        }
-
-        TvSettingRow(title = "在线更新", subtitle = updateLabel) {
-            TvActionChip(label = "检查更新", onClick = onCheckUpdate)
         }
     }
 
     if (editProfileOpen && profile != null) {
         var nick by remember(profile.nickname) { mutableStateOf(profile.nickname) }
         var avatar by remember(profile.avatar) { mutableStateOf(profile.avatar) }
-        // 打开时直接把焦点放到当前头像：既能看到当前选择，也避免先聚焦昵称框弹出软键盘。
         val initialAvatar = UserProfile.AVATAR_CHOICES.firstOrNull { it == profile.avatar }
             ?: UserProfile.AVATAR_CHOICES.first()
         val initialAvatarIndex = UserProfile.AVATAR_CHOICES.indexOf(initialAvatar).coerceAtLeast(0)
@@ -250,15 +334,12 @@ private fun TvAvatarChoice(
         onClick = onClick,
         modifier = modifier.size(52.dp),
         shape = RoundedCornerShape(14.dp),
-        containerColor = if (selected) TvPalette.AmberContainer.copy(alpha = 0.8f) else TvPalette.InkCard,
+        containerColor = TvPalette.InkCard,
+        focusedColor = TvPalette.Amber,
         selected = selected,
-    ) { focused ->
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = emoji,
-                fontSize = 26.sp,
-                color = if (focused) TvPalette.OnAmber else TvPalette.OnInk,
-            )
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(text = emoji, fontSize = 24.sp)
         }
     }
 }
@@ -269,19 +350,29 @@ private fun TvSettingRow(
     subtitle: String,
     control: @Composable () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(TvPalette.InkCard, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-            .padding(horizontal = 24.dp, vertical = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = TvPalette.InkRaised.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, TvPalette.Hairline.copy(alpha = 0.8f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = TvPalette.OnInk)
-            Spacer(Modifier.height(4.dp))
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TvPalette.OnInkMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TvPalette.OnInk,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TvPalette.OnInkMuted)
+            }
+            Spacer(Modifier.width(16.dp))
+            control()
         }
-        Spacer(Modifier.width(16.dp))
-        control()
     }
 }

@@ -4,6 +4,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -110,60 +118,71 @@ private fun TvApp(viewModel: TvViewModel) {
     }
 
     Box(Modifier.fillMaxSize().background(TvPalette.Ink)) {
-        when (route) {
-            TvRoute.HOME -> TvHomeScreen(
-                profile = profile,
-                rooms = rooms,
-                addressLabel = viewModel.localAddressLabel(),
-                busy = roomUi.busy,
-                pendingJoin = pendingJoin,
-                onJoinRoom = { r -> viewModel.join(r.hostAddress, r.controlPort, name = r.name, hasPassword = r.hasPassword) },
-                onManualJoin = { h, p -> viewModel.join(h, p) },
-                onRefresh = viewModel::refreshDiscovery,
-                onOpenSettings = { route = TvRoute.SETTINGS },
-                onSubmitPassword = viewModel::submitJoinPassword,
-                onDismissPassword = viewModel::dismissJoinPassword,
-            )
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+            label = "tvRoute",
+        ) { currentRoute ->
+            when (currentRoute) {
+                TvRoute.HOME -> TvHomeScreen(
+                    profile = profile,
+                    rooms = rooms,
+                    addressLabel = viewModel.localAddressLabel(),
+                    busy = roomUi.busy,
+                    pendingJoin = pendingJoin,
+                    onJoinRoom = { r -> viewModel.join(r.hostAddress, r.controlPort, name = r.name, hasPassword = r.hasPassword) },
+                    onManualJoin = { h, p -> viewModel.join(h, p) },
+                    onRefresh = viewModel::refreshDiscovery,
+                    onOpenSettings = { route = TvRoute.SETTINGS },
+                    onSubmitPassword = viewModel::submitJoinPassword,
+                    onDismissPassword = viewModel::dismissJoinPassword,
+                )
 
-            TvRoute.PLAYER -> TvPlayerScreen(
-                state = roomUi,
-                prefs = prefs,
-                metricsProvider = viewModel::mediaMetrics,
-                diagnosticsProvider = viewModel::mediaDiagnostics,
-                onAttachSurface = viewModel::attachSurface,
-                onDetachSurface = viewModel::detachSurfaceIfSame,
-                onSetMuted = viewModel::setMuted,
-                onSetDisplayMode = viewModel::setDisplayMode,
-                onRequestQuality = viewModel::requestQuality,
-                onSendChat = viewModel::sendChat,
-                onLeave = viewModel::leaveRoom,
-            )
+                TvRoute.PLAYER -> TvPlayerScreen(
+                    state = roomUi,
+                    prefs = prefs,
+                    metricsProvider = viewModel::mediaMetrics,
+                    diagnosticsProvider = viewModel::mediaDiagnostics,
+                    onAttachSurface = viewModel::attachSurface,
+                    onDetachSurface = viewModel::detachSurfaceIfSame,
+                    onSetMuted = viewModel::setMuted,
+                    onSetDisplayMode = viewModel::setDisplayMode,
+                    onRequestQuality = viewModel::requestQuality,
+                    onSendChat = viewModel::sendChat,
+                    onLeave = viewModel::leaveRoom,
+                )
 
-            TvRoute.SETTINGS -> TvSettingsScreen(
-                profile = profile,
-                prefs = prefs,
-                addressLabel = viewModel.localAddressLabel(),
-                version = viewModel.appVersion(),
-                updateLabel = updateLabel,
-                onUpdateProfile = viewModel::updateProfile,
-                onCheckUpdate = { viewModel.checkForUpdates(manual = true) },
-                onSetDisplayMode = viewModel::setDisplayMode,
-                onSetSyncMode = viewModel::setSyncMode,
-                onUpdateDanmaku = viewModel::updateDanmaku,
-                onBack = { route = TvRoute.HOME },
-            )
+                TvRoute.SETTINGS -> TvSettingsScreen(
+                    profile = profile,
+                    prefs = prefs,
+                    addressLabel = viewModel.localAddressLabel(),
+                    version = viewModel.appVersion(),
+                    updateLabel = updateLabel,
+                    onUpdateProfile = viewModel::updateProfile,
+                    onCheckUpdate = { viewModel.checkForUpdates(manual = true) },
+                    onSetDisplayMode = viewModel::setDisplayMode,
+                    onSetSyncMode = viewModel::setSyncMode,
+                    onUpdateDanmaku = viewModel::updateDanmaku,
+                    onBack = { route = TvRoute.HOME },
+                )
+            }
         }
 
-        toast?.let { msg ->
+        AnimatedVisibility(
+            visible = toast != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 28.dp),
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 28.dp)
                     .clip(CircleShape)
-                    .background(Color(0xE61C1B22))
-                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                    .background(Color(0xEB181C24))
+                    .padding(horizontal = 24.dp, vertical = 11.dp),
             ) {
-                Text(msg, color = TvPalette.Amber, style = MaterialTheme.typography.bodyMedium)
+                Text(toast.orEmpty(), color = TvPalette.Amber, style = MaterialTheme.typography.bodyMedium)
             }
         }
 

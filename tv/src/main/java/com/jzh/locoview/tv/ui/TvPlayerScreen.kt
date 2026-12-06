@@ -7,9 +7,15 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -326,11 +332,11 @@ fun TvPlayerScreen(
             }
         }
 
-        // TV 顶部状态条
+        // TV 顶部状态条（平滑滑入/滑出）
         AnimatedVisibility(
             visible = osdVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Row(
@@ -372,102 +378,124 @@ fun TvPlayerScreen(
             }
         }
 
-        // 底部 TV 控制栏 + 快捷聊天 / 画质子面板
+        // 底部 TV 悬浮磨砂影院控制坞 + 快捷聊天 / 画质 / 画幅子面板
         AnimatedVisibility(
             visible = osdVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))))
-                    .padding(horizontal = 36.dp, vertical = 22.dp),
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                    .padding(horizontal = 32.dp, vertical = 20.dp),
             ) {
-                if (subPanel == TvSubPanel.QUICK_CHAT) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 14.dp),
-                    ) {
-                        items(ChatMessage.QUICK_REACTIONS) { emoji ->
-                            TvActionChip(
-                                label = emoji,
-                                onClick = { onSendChat(emoji); osdPing++ },
-                                modifier = if (emoji == ChatMessage.QUICK_REACTIONS.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
-                            )
-                        }
-                        items(TV_QUICK_PHRASES) { phrase ->
-                            TvActionChip(
-                                label = phrase,
-                                onClick = { onSendChat(phrase); osdPing++ },
-                            )
-                        }
-                        item {
-                            TvActionChip(
-                                label = "手动输入…",
-                                onClick = { customChatOpen = true },
-                                selected = true,
-                            )
-                        }
-                    }
-                } else if (subPanel == TvSubPanel.QUALITY) {
-                    val curLabel = sharing?.qualityLabel.orEmpty()
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 14.dp),
-                    ) {
-                        items(TvQualityPreset.entries) { q ->
-                            val selected = curLabel.contains(q.label, ignoreCase = true)
-                            TvActionChip(
-                                label = q.label,
-                                selected = selected,
-                                onClick = {
-                                    onRequestQuality(q)
-                                    subPanel = TvSubPanel.NONE
-                                    osdPing++
-                                },
-                                modifier = if (q == TvQualityPreset.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
-                            )
-                        }
-                    }
-                } else if (subPanel == TvSubPanel.SCALE) {
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = TvPalette.InkGlass,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Column(
-                        modifier = Modifier.padding(bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(TvScaleMode.entries) { mode ->
-                                TvActionChip(
-                                    label = mode.label,
-                                    selected = scaleMode == mode,
-                                    onClick = {
-                                        scaleMode = mode
-                                        osdPing++
-                                    },
-                                    modifier = if (mode == TvScaleMode.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
-                                )
+                        AnimatedContent(
+                            targetState = subPanel,
+                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                            label = "tvSubPanel",
+                        ) { panel ->
+                            when (panel) {
+                                TvSubPanel.NONE -> Spacer(Modifier.height(0.dp))
+                                TvSubPanel.QUICK_CHAT -> {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        contentPadding = PaddingValues(bottom = 14.dp),
+                                    ) {
+                                        items(ChatMessage.QUICK_REACTIONS) { emoji ->
+                                            TvActionChip(
+                                                label = emoji,
+                                                onClick = { onSendChat(emoji); osdPing++ },
+                                                modifier = if (emoji == ChatMessage.QUICK_REACTIONS.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
+                                            )
+                                        }
+                                        items(TV_QUICK_PHRASES) { phrase ->
+                                            TvActionChip(
+                                                label = phrase,
+                                                onClick = { onSendChat(phrase); osdPing++ },
+                                            )
+                                        }
+                                        item {
+                                            TvActionChip(
+                                                label = "手动输入…",
+                                                onClick = { customChatOpen = true },
+                                                selected = true,
+                                            )
+                                        }
+                                    }
+                                }
+                                TvSubPanel.QUALITY -> {
+                                    val curLabel = sharing?.qualityLabel.orEmpty()
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        contentPadding = PaddingValues(bottom = 14.dp),
+                                    ) {
+                                        items(TvQualityPreset.entries) { q ->
+                                            val selected = curLabel.contains(q.label, ignoreCase = true)
+                                            TvActionChip(
+                                                label = q.label,
+                                                selected = selected,
+                                                onClick = {
+                                                    onRequestQuality(q)
+                                                    subPanel = TvSubPanel.NONE
+                                                    osdPing++
+                                                },
+                                                modifier = if (q == TvQualityPreset.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
+                                            )
+                                        }
+                                    }
+                                }
+                                TvSubPanel.SCALE -> {
+                                    Column(
+                                        modifier = Modifier.padding(bottom = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(TvScaleMode.entries) { mode ->
+                                                TvActionChip(
+                                                    label = mode.label,
+                                                    selected = scaleMode == mode,
+                                                    onClick = {
+                                                        scaleMode = mode
+                                                        osdPing++
+                                                    },
+                                                    modifier = if (mode == TvScaleMode.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
+                                                )
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(TV_ZOOM_PRESETS) { pct ->
+                                                TvActionChip(
+                                                    label = "$pct%",
+                                                    selected = zoomPercent == pct,
+                                                    onClick = {
+                                                        zoomPercent = pct
+                                                        osdPing++
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = scaleMode.hint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TvPalette.OnInkMuted.copy(alpha = 0.72f),
+                                        )
+                                    }
+                                }
                             }
                         }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(TV_ZOOM_PRESETS) { pct ->
-                                TvActionChip(
-                                    label = "$pct%",
-                                    selected = zoomPercent == pct,
-                                    onClick = {
-                                        zoomPercent = pct
-                                        osdPing++
-                                    },
-                                )
-                            }
-                        }
-                        Text(
-                            text = scaleMode.hint,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TvPalette.OnInkMuted.copy(alpha = 0.7f),
-                        )
-                    }
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -545,6 +573,8 @@ fun TvPlayerScreen(
                         icon = Icons.AutoMirrored.Rounded.ExitToApp,
                         onClick = onLeave,
                     )
+                }
+            }
                 }
             }
         }
