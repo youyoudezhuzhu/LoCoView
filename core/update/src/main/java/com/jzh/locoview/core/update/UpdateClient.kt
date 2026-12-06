@@ -22,8 +22,13 @@ import java.net.URL
  * （GitHub 会忽略预发布版本），而是拉取 releases 列表后按版本号挑选最高版本。
  */
 object UpdateClient {
+    private const val REPO_PATH = "youyoudezhuzhu/LoCoView"
     private const val RELEASES_URL =
-        "https://api.github.com/repos/youyoudezhuzhu/LoCoView/releases?per_page=30"
+        "https://api.github.com/repos/$REPO_PATH/releases?per_page=30"
+    private const val RELEASES_ATOM_URL =
+        "https://github.com/$REPO_PATH/releases.atom"
+    private const val DOWNLOAD_BASE_URL =
+        "https://github.com/$REPO_PATH/releases/download"
 
     suspend fun checkForUpdate(
         currentVersion: String,
@@ -37,12 +42,23 @@ object UpdateClient {
                 ?: UpdateCheckResult.UpToDate
         } catch (e: CancellationException) {
             throw e
-        } catch (e: UpdateHttpException) {
-            UpdateCheckResult.Failed(e.message ?: "检查更新失败")
-        } catch (e: IOException) {
-            UpdateCheckResult.Failed("无法连接更新服务，请检查网络后重试")
-        } catch (e: Throwable) {
-            UpdateCheckResult.Failed("检查更新失败：${e.message ?: "未知错误"}")
+        } catch (primaryError: Throwable) {
+            // GitHub REST API 未认证每 IP 仅 60 次/小时，共享代理节点极易触发 403 限流；
+            // 自动回退到不限流的 releases.atom 源，按规范命名拼接 Release APK 直链。
+            try {
+                val atom = fetcher.get(RELEASES_ATOM_URL)
+                parseReleasesAtom(atom, currentVersion, channel)
+                    ?.let { UpdateCheckResult.Available(it) }
+                    ?: UpdateCheckResult.UpToDate
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                when (primaryError) {
+                    is UpdateHttpException -> UpdateCheckResult.Failed(primaryError.message ?: "检查更新失败")
+                    is IOException -> UpdateCheckResult.Failed("无法连接更新服务，请检查网络后重试")
+                    else -> UpdateCheckResult.Failed("检查更新失败：${primaryError.message ?: "未知错误"}")
+                }
+            }
         }
     }
 
@@ -73,6 +89,64 @@ object UpdateClient {
             }
         }
         return best
+    }
+
+    /**
+     * 兜底解析器：从 GitHub `releases.atom`（不受 60次/小时 REST API 限流）挑选比
+     * [currentVersion] 新的最高版本，并按本项目命名规范拼出对应渠道的签名 APK 直链。
+     */
+    internal fun parseReleasesAtom(
+        xml: String,
+        currentVersion: String,
+        channel: UpdateChannel,
+    ): UpdateInfo? {
+        val entryRegex = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL))
+        val tagLinkRegex = Regex("""href="https://github\.com/[^"]+/releases/tag/([^"]+)"""")
+        val contentRegex = Regex("<content[^>]*>(.*?)</content>", setOf(RegexOption.DOT_MATCHES_ALL))
+        var best: UpdateInfo? = null
+        for (match in entryRegex.findAll(xml)) {
+            val entry = match.groupValues[1]
+            val tag = tagLinkRegex.find(entry)?.groupValues?.get(1)?.trim() ?: continue
+            if (tag.isEmpty()) continue
+            val version = tag.removePrefix("v")
+            if (!isNewerVersion(version, currentVersion)) continue
+            val apkName = when (channel) {
+                UpdateChannel.TV -> "LoCoView-TV-$tag-release.apk"
+                UpdateChannel.APP -> "LoCoView-$tag-release.apk"
+            }
+            val rawNotes = contentRegex.find(entry)?.groupValues?.get(1).orEmpty()
+            val notes = decodeAtomHtmlToText(rawNotes)
+            val info = UpdateInfo(
+                versionName = version,
+                tagName = tag,
+                notes = notes,
+                asset = UpdateAsset(
+                    name = apkName,
+                    url = "$DOWNLOAD_BASE_URL/$tag/$apkName",
+                    sizeBytes = 0L,
+                ),
+                releaseUrl = "https://github.com/$REPO_PATH/releases/tag/$tag",
+            )
+            if (best == null || compareVersions(info.versionName, best.versionName) > 0) {
+                best = info
+            }
+        }
+        return best
+    }
+
+    private fun decodeAtomHtmlToText(raw: String): String {
+        if (raw.isBlank()) return ""
+        val unescaped = raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+        return unescaped
+            .replace(Regex("(?i)<(br|/p|/li|/h[1-6]|/blockquote)\\s*/?>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     internal fun selectAsset(assets: List<UpdateAsset>, channel: UpdateChannel): UpdateAsset? {

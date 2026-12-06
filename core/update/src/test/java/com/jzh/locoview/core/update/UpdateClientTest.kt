@@ -87,4 +87,43 @@ class UpdateClientTest {
         assertNull(UpdateClient.parseReleases(json, "0.1.0", UpdateChannel.TV))
         assertNotNull(UpdateClient.parseReleases(json, "0.1.0", UpdateChannel.APP))
     }
+
+    @Test
+    fun `falls back to releases atom when rest api is rate limited`() = kotlinx.coroutines.runBlocking {
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/youyoudezhuzhu/LoCoView/releases/tag/v0.1.0-alpha.19"/>
+                <title>v0.1.0-alpha.19</title>
+                <content type="html">&lt;h2&gt;更新&lt;/h2&gt;&lt;p&gt;修复卡顿&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/youyoudezhuzhu/LoCoView/releases/tag/v0.1.0-alpha.18"/>
+                <title>v0.1.0-alpha.18</title>
+                <content type="html">&lt;p&gt;旧版&lt;/p&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val fetcher = HttpFetcher { url ->
+            if (url.contains("api.github.com")) {
+                throw UpdateHttpException("检查更新过于频繁，请稍后再试")
+            }
+            atomXml
+        }
+        val appRes = UpdateClient.checkForUpdate("0.1.0-alpha.18", UpdateChannel.APP, fetcher)
+        val appAvail = appRes as? UpdateCheckResult.Available
+        assertNotNull(appAvail)
+        assertEquals("0.1.0-alpha.19", appAvail.info.versionName)
+        assertEquals("LoCoView-v0.1.0-alpha.19-release.apk", appAvail.info.asset.name)
+        assertEquals(
+            "https://github.com/youyoudezhuzhu/LoCoView/releases/download/v0.1.0-alpha.19/LoCoView-v0.1.0-alpha.19-release.apk",
+            appAvail.info.asset.url,
+        )
+
+        val tvRes = UpdateClient.checkForUpdate("0.1.0-alpha.18", UpdateChannel.TV, fetcher)
+        val tvAvail = tvRes as? UpdateCheckResult.Available
+        assertNotNull(tvAvail)
+        assertEquals("LoCoView-TV-v0.1.0-alpha.19-release.apk", tvAvail.info.asset.name)
+    }
 }

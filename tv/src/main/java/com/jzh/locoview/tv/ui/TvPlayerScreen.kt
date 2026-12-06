@@ -1,8 +1,12 @@
 package com.jzh.locoview.tv.ui
 
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -32,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -97,6 +102,8 @@ import com.jzh.locoview.tv.TvPrefs
 import com.jzh.locoview.tv.TvQualityPreset
 import com.jzh.locoview.tv.TvRoomUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 private enum class TvSubPanel { NONE, QUICK_CHAT, QUALITY, SCALE }
@@ -128,8 +135,11 @@ fun TvPlayerScreen(
 
     var osdVisible by remember { mutableStateOf(true) }
     var subPanel by remember { mutableStateOf(TvSubPanel.NONE) }
-    var scaleMode by remember { mutableStateOf(TvScaleMode.FREE) }
+    var scaleMode by remember { mutableStateOf(TvScaleMode.FIT) }
     var zoomPercent by remember { mutableIntStateOf(100) }
+    var autoCrop by remember { mutableStateOf(TvContentCrop()) }
+    var autoCropTrigger by remember { mutableIntStateOf(0) }
+    var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
     var muted by remember { mutableStateOf(false) }
     var customChatOpen by remember { mutableStateOf(false) }
     var osdPing by remember { mutableLongStateOf(0L) }
@@ -259,24 +269,56 @@ fun TvPlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         if (isSharing) {
+            // 智能去黑边：与手机端一致，仅在切入「去黑边」或重新触发时单次 PixelCopy 采样（96x54），
+            // 识别成功即锁定不再轮询，零常驻 CPU/GPU 负担；若遇纯黑转场最多重试 3 次。
+            LaunchedEffect(scaleMode, autoCropTrigger, isSharing, hasFirstFrame) {
+                if (scaleMode != TvScaleMode.AUTO_CROP || !isSharing || !hasFirstFrame) return@LaunchedEffect
+                val mainHandler = Handler(Looper.getMainLooper())
+                repeat(4) { attempt ->
+                    if (attempt > 0) delay(600)
+                    val sv = surfaceViewRef ?: return@repeat
+                    if (!sv.holder.surface.isValid) return@repeat
+                    val sample = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
+                    val copyCode = suspendCancellableCoroutine<Int> { cont ->
+                        runCatching {
+                            PixelCopy.request(sv, sample, { code ->
+                                if (cont.isActive) cont.resume(code)
+                            }, mainHandler)
+                        }.onFailure {
+                            if (cont.isActive) cont.resume(PixelCopy.ERROR_UNKNOWN)
+                        }
+                    }
+                    val detected = if (copyCode == PixelCopy.SUCCESS) detectTvBlackBars(sample) else null
+                    sample.recycle()
+                    if (detected != null) {
+                        autoCrop = detected
+                        return@LaunchedEffect
+                    }
+                }
+            }
+
             val surfaceSize = computeTvSurfaceSize(
                 videoAspect = aspect,
                 viewWidthDp = maxWidth.value,
                 viewHeightDp = maxHeight.value,
                 mode = scaleMode,
                 zoomPercent = zoomPercent,
+                crop = autoCrop,
             )
             // requiredSize 允许 SurfaceView 超出屏幕，超出部分由外层 clipToBounds 裁掉；
-            // 若用 Modifier.size 会被父约束夹住，贴边/放大就永远不起作用。
-            val surfaceMod = Modifier.requiredSize(
-                width = surfaceSize.widthDp.dp,
-                height = surfaceSize.heightDp.dp,
-            )
+            // 若用 Modifier.size 会被父约束夹住，裁剪/去黑边/放大就永远不起作用。
+            val surfaceMod = Modifier
+                .requiredSize(
+                    width = surfaceSize.widthDp.dp,
+                    height = surfaceSize.heightDp.dp,
+                )
+                .offset(x = surfaceSize.offsetXDp.dp, y = surfaceSize.offsetYDp.dp)
 
             AndroidView(
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
                         keepScreenOn = true
+                        surfaceViewRef = this
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) {
                                 onAttachSurface(holder.surface)
@@ -472,6 +514,7 @@ fun TvPlayerScreen(
                                                     selected = scaleMode == mode,
                                                     onClick = {
                                                         scaleMode = mode
+                                                        if (mode == TvScaleMode.AUTO_CROP) autoCropTrigger++
                                                         osdPing++
                                                     },
                                                     modifier = if (mode == TvScaleMode.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
