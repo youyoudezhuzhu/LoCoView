@@ -96,6 +96,8 @@ class AudioPlayer(
             )
             .setBufferSizeInBytes(bufferBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
+            // 优先走低延迟混音通道，避免 Android TV / HDMI 默认落入 400–500ms 深缓冲通道导致视频调度卡顿丢帧。
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
         if (t.state != AudioTrack.STATE_INITIALIZED) {
             runCatching { t.release() }

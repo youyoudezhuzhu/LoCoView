@@ -543,9 +543,9 @@ class MediaSession(
                     decision.waitMs.toDouble(),
                 )
                 val aheadNs = targetLocalNs - audioLocalNs
-                // 映射异常（例如首次校准）时不要冻结画面。
-                if (aheadNs > 1_500_000_000L) System.nanoTime()
-                else System.nanoTime() + aheadNs.coerceAtMost(500_000_000L)
+                // 限制未来排帧不超过 45ms，避免高延迟蓝牙/外放音频把 Surface BufferQueue 占满反压硬解器。
+                if (aheadNs > 250_000_000L) System.nanoTime()
+                else System.nanoTime() + aheadNs.coerceAtMost(45_000_000L)
             }
             VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
             VideoScheduler.Decision.RESYNC -> {

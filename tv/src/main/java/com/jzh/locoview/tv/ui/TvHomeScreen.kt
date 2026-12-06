@@ -100,7 +100,7 @@ fun TvHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .tvCinemaBackdrop()
-            .padding(horizontal = 48.dp, vertical = 28.dp),
+            .padding(horizontal = 44.dp, vertical = 20.dp),
     ) {
         // 顶部影院导航条
         Row(
@@ -209,7 +209,7 @@ fun TvHomeScreen(
             )
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(14.dp))
 
         if (rooms.isEmpty()) {
             TvEmptyRadarStage(
@@ -220,7 +220,7 @@ fun TvHomeScreen(
                 modifier = Modifier.weight(1f),
             )
         } else {
-            // 上半区：当前落焦房间的沉浸式 Hero 焦点舞台（Apple TV / Infuse 风格）
+            // 上半区：当前落焦房间的沉浸式 Hero 焦点舞台（严格适配 960x540dp 1080p 电视高度，不裁切）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,7 +241,7 @@ fun TvHomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
 
             // 下半区：横向 16:9 影厅海报轨道
             Row(
@@ -260,10 +260,11 @@ fun TvHomeScreen(
                     color = TvPalette.OnInkMuted,
                 )
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(6.dp))
 
+            // 预留 16dp 左右内边距，防止首张卡片 1.06x 聚焦放大时左侧边框被 LazyRow 裁切。
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -342,7 +343,7 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                         ),
                     ),
                 )
-                .padding(horizontal = 34.dp, vertical = 26.dp),
+                .padding(horizontal = 28.dp, vertical = 16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -361,7 +362,7 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                                     if (room.sharing.active) TvPalette.MintContainer
                                     else TvPalette.InkHigh
                                 )
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
                         ) {
                             TvLiveDot(active = room.sharing.active, pulse = room.sharing.active)
                             Spacer(Modifier.width(7.dp))
@@ -381,7 +382,7 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(TvPalette.AmberContainer)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Icon(Icons.Rounded.Lock, null, tint = TvPalette.Amber, modifier = Modifier.size(13.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -390,20 +391,20 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     Text(
                         text = room.name,
-                        style = MaterialTheme.typography.displaySmall.copy(
+                        style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 34.sp,
+                            fontSize = 28.sp,
                         ),
                         color = TvPalette.OnInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -411,38 +412,38 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                     ) {
                         Text(
                             text = "${room.hostAvatar} 房主 ${room.hostNickname}",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = TvPalette.OnInkMuted,
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Groups, null, tint = TvPalette.OnInkMuted, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Groups, null, tint = TvPalette.OnInkMuted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "${room.memberCount} / ${room.maxMembers} 人在座",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = TvPalette.OnInkMuted,
                             )
                         }
                         Text(
                             text = room.hostAddress,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = TvPalette.OnInkMuted.copy(alpha = 0.65f),
                         )
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (busy) {
                             CircularProgressIndicator(
                                 color = TvPalette.Amber,
                                 strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text("正在连接放映室…", style = MaterialTheme.typography.labelLarge, color = TvPalette.Amber)
                         } else {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = TvPalette.Amber, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.PlayArrow, null, tint = TvPalette.Amber, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "按确认键立即进入观影",
@@ -453,10 +454,10 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                     }
                 }
 
-                // 右侧巨幅柔光头像徽章
+                // 右侧柔光头像徽章
                 Box(
                     modifier = Modifier
-                        .size(112.dp)
+                        .size(84.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
@@ -469,7 +470,7 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                         .border(1.5.dp, TvPalette.Amber.copy(alpha = 0.35f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = room.hostAvatar, fontSize = 52.sp)
+                    Text(text = room.hostAvatar, fontSize = 40.sp)
                 }
             }
         }
@@ -485,7 +486,7 @@ private fun TvCinemaRoomCard(
 ) {
     TvFocusableSurface(
         onClick = onClick,
-        modifier = modifier.size(width = 296.dp, height = 152.dp),
+        modifier = modifier.size(width = 280.dp, height = 132.dp),
         shape = RoundedCornerShape(20.dp),
         focusedScale = 1.06f,
         onFocusStateChanged = { if (it) onFocused() },

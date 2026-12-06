@@ -92,10 +92,11 @@ class TvMediaSession(
         val rc = RoomClock(clock, clockSync, profile)
         rc.refresh()
         roomClock = rc
+        // TV 端音频 HAL 缓冲通常比手机更大，放宽视频迟到容差到至少 120ms，避免误丢大量已解码帧。
         scheduler = VideoScheduler(
             clock,
-            maxLateMs = profile.videoLateDropMs.toLong(),
-            resyncThresholdMs = profile.videoResyncMs.toLong(),
+            maxLateMs = maxOf(profile.videoLateDropMs.toLong(), 120L),
+            resyncThresholdMs = maxOf(profile.videoResyncMs.toLong(), 600L),
         )
 
         activeUserId = userId
@@ -348,8 +349,11 @@ class TvMediaSession(
         return when (decision.decision) {
             VideoScheduler.Decision.WAIT -> {
                 val aheadNs = targetLocalNs - audioLocalNs
-                if (aheadNs > 1_500_000_000L) System.nanoTime()
-                else System.nanoTime() + aheadNs.coerceAtMost(500_000_000L)
+                // 严禁向 SurfaceFlinger 排入超过 45ms 的未来帧：
+                // TV 音频缓冲高达 400–500ms 时，若把帧排到 300–500ms 之后，SurfaceView BufferQueue（仅 4–8 块）
+                // 会立刻被占满，反压堵死硬解器并引发连锁掉帧与 RESYNC。
+                if (aheadNs > 250_000_000L) System.nanoTime()
+                else System.nanoTime() + aheadNs.coerceAtMost(45_000_000L)
             }
             VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
             VideoScheduler.Decision.RESYNC -> {
