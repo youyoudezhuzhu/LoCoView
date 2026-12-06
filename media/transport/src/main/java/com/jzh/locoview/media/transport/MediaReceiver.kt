@@ -62,7 +62,7 @@ class MediaReceiver(
     private val videoReassembler = Reassembler(maxInFlight = 32, ttlNanos = 200_000_000L)
     private val audioReassembler = Reassembler(maxInFlight = 64, ttlNanos = 120_000_000L)
     /** 关键帧分片多、后到的 P 帧可能先收齐；按 frameId 还原发送顺序。 */
-    private val videoOrderer = FrameOrderer(maxWaitMs = 30, maxBuffered = 8)
+    private val videoOrderer = FrameOrderer(maxWaitMs = 50, maxBuffered = 12)
 
     private val packetsReceived = AtomicLong(0)
     private val packetsLost = AtomicLong(0)
@@ -207,6 +207,8 @@ class MediaReceiver(
 
     private companion object {
         const val TAG = "MediaReceiver"
-        const val KEYFRAME_REQUEST_MS = 3_000L
+        // 健康码流兜底关键帧间隔：仅在长达 10 秒完全未见 IDR 时补请求，
+        // 避免每 3 秒对正常流强插 IDR 造成码率尖峰与微卡顿（断帧时会立即走 onVideoStreamBroken）。
+        const val KEYFRAME_REQUEST_MS = 10_000L
     }
 }

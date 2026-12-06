@@ -189,8 +189,9 @@ fun TvSettingsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 TvSettingRow(title = "默认消息模式", subtitle = "观影时屏幕叠加的消息样式") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

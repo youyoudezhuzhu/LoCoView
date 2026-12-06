@@ -119,11 +119,23 @@ class VideoDecoder(
         config: Boolean = false,
     ): Boolean {
         val c = codec ?: return false
-        val idx = try {
+        // 入队前先排空已解码输出，释放解码器内部槽位；若输入队列仍暂时满，再排空重试一次，
+        // 避免误判失败触发 waitingForKeyFrame 定格与关键帧风暴。
+        drain()
+        var idx = try {
             c.dequeueInputBuffer(INPUT_TIMEOUT_US)
         } catch (t: Throwable) {
             errorCount++
             return false
+        }
+        if (idx < 0) {
+            drain()
+            idx = try {
+                c.dequeueInputBuffer(INPUT_TIMEOUT_US)
+            } catch (t: Throwable) {
+                errorCount++
+                return false
+            }
         }
         if (idx < 0) return false
         val buf = c.getInputBuffer(idx)

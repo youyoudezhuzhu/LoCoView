@@ -188,6 +188,7 @@ class ScreenVideoEncoder(
             setInteger(MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, n.bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, n.fps)
+            runCatching { setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, n.fps.toFloat()) }
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         }
         codec.configure(minimal, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)

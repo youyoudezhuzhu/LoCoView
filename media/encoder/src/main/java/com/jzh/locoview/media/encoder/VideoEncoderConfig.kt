@@ -139,6 +139,10 @@ object VideoEncoderConfig {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, n.bitrate)
         setInteger(MediaFormat.KEY_FRAME_RATE, n.fps)
+        // 关键：120Hz/144Hz 高刷手机通过 VirtualDisplay 会按屏幕原生刷新率向编码器灌帧，
+        // KEY_FRAME_RATE 仅作码控参考并不会抽帧；必须设置 KEY_MAX_FPS_TO_ENCODER（API 29+）
+        // 在 GraphicBufferSource 阶段硬限输入帧率，防止推流飙到 120fps/22Mbps 压垮 60Hz 电视硬解。
+        runCatching { setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, n.fps.toFloat()) }
         // GOP 2s：观看者随机加入时需要尽快拿到关键帧（scrcpy 默认 10s 太长）
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         // CBR 不是所有编码器都支持；不支持的设备上强行设置会让 configure 直接抛异常。

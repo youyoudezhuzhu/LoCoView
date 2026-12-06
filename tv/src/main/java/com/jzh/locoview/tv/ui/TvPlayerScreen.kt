@@ -412,7 +412,7 @@ fun TvPlayerScreen(
                                 TvSubPanel.QUICK_CHAT -> {
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        contentPadding = PaddingValues(bottom = 14.dp),
+                                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 14.dp),
                                     ) {
                                         items(ChatMessage.QUICK_REACTIONS) { emoji ->
                                             TvActionChip(
@@ -440,7 +440,7 @@ fun TvPlayerScreen(
                                     val curLabel = sharing?.qualityLabel.orEmpty()
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        contentPadding = PaddingValues(bottom = 14.dp),
+                                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 14.dp),
                                     ) {
                                         items(TvQualityPreset.entries) { q ->
                                             val selected = curLabel.contains(q.label, ignoreCase = true)
@@ -462,7 +462,10 @@ fun TvPlayerScreen(
                                         modifier = Modifier.padding(bottom = 14.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                        ) {
                                             items(TvScaleMode.entries) { mode ->
                                                 TvActionChip(
                                                     label = mode.label,
@@ -475,7 +478,10 @@ fun TvPlayerScreen(
                                                 )
                                             }
                                         }
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                        ) {
                                             items(TV_ZOOM_PRESETS) { pct ->
                                                 TvActionChip(
                                                     label = "$pct%",
@@ -497,24 +503,27 @@ fun TvPlayerScreen(
                             }
                         }
 
+                val dockChipPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 画幅标签会随倍率变长；操作区可横向滚动，退出按钮固定在右侧，
-                    // 避免窄屏电视上把「退出房间」挤成两行。
+                    // 操作区可横向滚动并预留四周焦点放大安全区，避免 1.06× 落焦态边缘被容器裁切；
+                    // 文案保持紧凑，标准 960dp TV 上 6 个按钮一屏完整展示。
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TvActionChip(
-                            label = "快捷聊天",
+                            label = "聊天",
                             icon = Icons.Rounded.ChatBubbleOutline,
                             selected = subPanel == TvSubPanel.QUICK_CHAT,
+                            padding = dockChipPadding,
                             onClick = {
                                 subPanel = if (subPanel == TvSubPanel.QUICK_CHAT) TvSubPanel.NONE else TvSubPanel.QUICK_CHAT
                                 osdPing++
@@ -525,6 +534,7 @@ fun TvPlayerScreen(
                             label = sharing?.qualityLabel?.ifBlank { "清晰度" } ?: "清晰度",
                             icon = Icons.Rounded.HighQuality,
                             selected = subPanel == TvSubPanel.QUALITY,
+                            padding = dockChipPadding,
                             onClick = {
                                 subPanel = if (subPanel == TvSubPanel.QUALITY) TvSubPanel.NONE else TvSubPanel.QUALITY
                                 osdPing++
@@ -532,11 +542,12 @@ fun TvPlayerScreen(
                         )
                         TvActionChip(
                             label = buildString {
-                                append("画幅：${scaleMode.label}")
+                                append(scaleMode.label)
                                 if (zoomPercent != 100) append(" $zoomPercent%")
                             },
                             icon = Icons.Rounded.AspectRatio,
                             selected = subPanel == TvSubPanel.SCALE,
+                            padding = dockChipPadding,
                             onClick = {
                                 subPanel = if (subPanel == TvSubPanel.SCALE) TvSubPanel.NONE else TvSubPanel.SCALE
                                 osdPing++
@@ -548,8 +559,9 @@ fun TvPlayerScreen(
                             MessageDisplayMode.OFF -> "纯净"
                         }
                         TvActionChip(
-                            label = "消息：$modeLabel",
+                            label = modeLabel,
                             icon = Icons.Rounded.Subtitles,
+                            padding = dockChipPadding,
                             onClick = {
                                 val entries = MessageDisplayMode.entries
                                 val next = entries[(prefs.displayMode.ordinal + 1) % entries.size]
@@ -561,6 +573,7 @@ fun TvPlayerScreen(
                             label = if (muted) "已静音" else "有声",
                             icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             selected = muted,
+                            padding = dockChipPadding,
                             onClick = {
                                 muted = !muted
                                 onSetMuted(muted)
@@ -569,8 +582,9 @@ fun TvPlayerScreen(
                         )
                     }
                     TvActionChip(
-                        label = "退出房间",
+                        label = "退出",
                         icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                        padding = dockChipPadding,
                         onClick = onLeave,
                     )
                 }

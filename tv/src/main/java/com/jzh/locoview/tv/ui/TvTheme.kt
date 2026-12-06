@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +53,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 
 object TvPalette {
@@ -90,10 +94,26 @@ private val TvColorScheme = darkColorScheme(
 
 @Composable
 fun TvCinemaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = TvColorScheme,
-        content = content,
-    )
+    val baseDensity = LocalDensity.current
+    val config = LocalConfiguration.current
+    // 标准 Android TV 10 英尺参考坐标系为 960×540dp（1080p@2x / 4K@4x）。
+    // 部分电视厂商把 1080p 上报为 3x（仅 640×360dp）或开启系统大字号，导致所有页面整体偏大溢出；
+    // 按实际像素按需回调 density 保证至少 960×540dp 画布，并限制 fontScale <= 1.05f。
+    val effectiveDensity = remember(baseDensity, config.screenWidthDp, config.screenHeightDp) {
+        val widthPx = config.screenWidthDp * baseDensity.density
+        val heightPx = config.screenHeightDp * baseDensity.density
+        val scaleForW = if (config.screenWidthDp in 1 until 960 && widthPx > 0f) widthPx / 960f else baseDensity.density
+        val scaleForH = if (config.screenHeightDp in 1 until 540 && heightPx > 0f) heightPx / 540f else baseDensity.density
+        val targetDensity = minOf(baseDensity.density, scaleForW, scaleForH).coerceAtLeast(1f)
+        val targetFontScale = baseDensity.fontScale.coerceAtMost(1.05f)
+        Density(density = targetDensity, fontScale = targetFontScale)
+    }
+    CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+        MaterialTheme(
+            colorScheme = TvColorScheme,
+            content = content,
+        )
+    }
 }
 
 /**
