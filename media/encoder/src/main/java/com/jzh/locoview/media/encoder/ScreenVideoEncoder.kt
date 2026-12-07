@@ -99,28 +99,32 @@ class ScreenVideoEncoder(
             ) {
                 try {
                     val buf: ByteBuffer? = codec.getOutputBuffer(index)
-                    if (buf != null && info.size > 0) {
+                    val out = if (buf != null && info.size > 0) {
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
-                        val out = ByteArray(info.size)
-                        buf.get(out)
-                        val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                        val isKey = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                        ByteArray(info.size).also { buf.get(it) }
+                    } else null
+                    val flags = info.flags
+                    val size = info.size
+                    val ptsUs = info.presentationTimeUs
+                    // 拷贝出 ES 字节后立刻归还硬件编码器输出缓冲，再回调下游，
+                    // 避免下游发包/锁竞争反压阻塞编码器流水线。
+                    codec.releaseOutputBuffer(index, false)
+                    if (out != null) {
+                        val isConfig = flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        val isKey = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                         if (isConfig) {
                             codecConfig = out
                         } else {
-                            // 使用硬件编码器输入的 VSync presentationTimeUs 增量推进采集时刻，
-                            // 既保留 clock.nanos() 同基准（供 RoomClock 同步），又彻底消除 I/P 帧编码耗时波动带来的 PTS 抖动。
                             val nowNs = clock.nanos()
-                            val captureNanos = deriveCaptureNanos(nowNs, info.presentationTimeUs)
-                            lastLatencyMs = if (lastPresentedUs > 0 && info.presentationTimeUs > 0) {
-                                ((nowNs / 1_000) - info.presentationTimeUs).toDouble() / 1000.0
+                            val captureNanos = deriveCaptureNanos(nowNs, ptsUs)
+                            lastLatencyMs = if (lastPresentedUs > 0 && ptsUs > 0) {
+                                ((nowNs / 1_000) - ptsUs).toDouble() / 1000.0
                             } else 0.0
-                            if (info.presentationTimeUs > 0) lastPresentedUs = info.presentationTimeUs
+                            if (ptsUs > 0) lastPresentedUs = ptsUs
                             encodedFrames.incrementAndGet()
                             if (isKey) keyFrames.incrementAndGet()
-                            totalBytes.addAndGet(info.size.toLong())
-                            // 关键帧前补发 SPS/PPS，保证中途加入者能解码
+                            totalBytes.addAndGet(size.toLong())
                             if (isKey) {
                                 codecConfig?.let { cfg ->
                                     onEncodedFrame(cfg, captureNanos, false, true)
@@ -129,8 +133,8 @@ class ScreenVideoEncoder(
                             onEncodedFrame(out, captureNanos, isKey, false)
                         }
                     }
-                    codec.releaseOutputBuffer(index, false)
                 } catch (t: Throwable) {
+                    runCatching { codec.releaseOutputBuffer(index, false) }
                     L.w(TAG, "输出处理失败: ${t.message}")
                 }
                 val s = Stats(

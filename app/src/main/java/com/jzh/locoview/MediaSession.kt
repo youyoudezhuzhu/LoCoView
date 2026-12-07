@@ -24,6 +24,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -99,7 +101,16 @@ class MediaSession(
     @Volatile private var lastDecodedPtsNanos = -1L
     /** 最近一次送进解码器的 PTS；用于把时钟估计抖动造成的回退抹平。 */
     private var lastSubmittedPtsNanos = 0L
-    private val framePacer = FramePacer()
+    private val framePacer = FramePacer.forTargetBufferMs(
+        bufferMs = when {
+            profile.audioBufferMs <= 60 -> 65L
+            profile.audioBufferMs >= 110 -> 160L
+            else -> 110L
+        },
+    )
+    private val videoQueue = ArrayBlockingQueue<Reassembler.Frame>(32)
+    @Volatile private var decodeRunning = false
+    @Volatile private var decodeThread: Thread? = null
     /** 最近一帧从"共享者采集时刻"到"本机收到并送入解码"的估算延迟（ms）。 */
     @Volatile private var lastE2eMs = 0.0
     /** 调度器判定严重失步，等下一帧到来时重置解码器。 */
@@ -195,7 +206,7 @@ class MediaSession(
             listener = object : MediaReceiver.Listener {
                 override fun onVideoFrame(frame: Reassembler.Frame) {
                     lastMediaPacketAtMs.set(clock.millis())
-                    handleVideoFrame(frame)
+                    enqueueVideoFrame(frame)
                 }
 
                 override fun onAudioFrame(frame: Reassembler.Frame, receivedNanos: Long) {
@@ -210,13 +221,13 @@ class MediaSession(
                 override fun onVideoStreamBroken() {
                     // 参考链断了：必须停解，继续喂 P 帧只会让花屏/拖影越过下一个 IDR。
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
-                    // 与"3 秒没关键帧"的超时请求分开计数：报告里两者比例能区分
-                    // 「丢包打断参考链」和「关键帧迟迟不到」。
                     diagnostics.inc(DiagnosticsCollector.Names.STREAM_BROKEN)
+                    videoQueue.clear()
                     synchronized(decoderLock) {
                         waitingForKeyFrame = true
                         pendingResync = false
                         lastSubmittedPtsNanos = 0
+                        framePacer.reset()
                         decoder?.reset()
                     }
                     requestKeyFrameInternal()
@@ -227,6 +238,7 @@ class MediaSession(
             sharedSocket = createdSub?.receiveSocket,
         )
         receiver = recv
+        startDecodeThread(myGen)
         recv.start()
 
         // 每 2 秒刷新一次房间时钟（时钟本身在控制通道里持续采样）
@@ -441,6 +453,38 @@ class MediaSession(
         }
     }
 
+    private fun enqueueVideoFrame(frame: Reassembler.Frame) {
+        if (videoQueue.offer(frame)) return
+        videoQueue.poll()
+        if (!videoQueue.offer(frame)) {
+            videoQueue.clear()
+            videoQueue.offer(frame)
+        }
+        if (!frame.config && !frame.keyFrame) {
+            requestKeyFrameInternal()
+        }
+    }
+
+    private fun startDecodeThread(myGen: Long) {
+        decodeRunning = true
+        val t = Thread({
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
+            while (decodeRunning && generation.get() == myGen) {
+                val frame = try {
+                    videoQueue.poll(100, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    break
+                } ?: continue
+                if (!decodeRunning || generation.get() != myGen) break
+                handleVideoFrame(frame)
+            }
+        }, "locoview-vdec").apply {
+            isDaemon = true
+            start()
+        }
+        decodeThread = t
+    }
+
     private fun handleVideoFrame(frame: Reassembler.Frame) {
         val rc = roomClock
         val targetLocal = rc?.toLocalPresentationNanos(frame.captureNanos) ?: clock.nanos()
@@ -495,9 +539,9 @@ class MediaSession(
             if (frame.keyFrame) waitingForKeyFrame = false
 
             // 所有编码帧都送入解码器（丢 P 帧会破坏参考链）；
-            // 若送入失败（输入队列满或缓冲不足），必须立即暂停解码等待下一个 IDR，
-            // 否则后续 P 帧引用缺失帧会在硬解器里渲染出方块状花屏。
-            val submitted = dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame, config = false)
+            // 直接使用发送端原始单调 captureNanos，避免 RoomClock 每 2 秒刷新破坏帧间距。
+            val rawMediaNs = if (frame.captureNanos > 0L) frame.captureNanos else clock.nanos()
+            val submitted = dec.submitFrame(frame.payload, monotonicPts(rawMediaNs), frame.keyFrame, config = false)
             if (!submitted) {
                 L.w(TAG, "解码器未接收该帧(key=${frame.keyFrame}, ${frame.payload.size}B)，等待下一个关键帧以避免花屏")
                 waitingForKeyFrame = true
@@ -529,37 +573,12 @@ class MediaSession(
      */
     private fun renderTimestampFor(presentationTimeUs: Long): Long {
         val nowNs = System.nanoTime()
-        val targetLocalNs = presentationTimeUs * 1_000
-        val audioLocalNs = audioPresentationLocalNanos()
-        if (audioLocalNs > 0L && roomClock?.isTrusted == true) {
-            val sched = scheduler
-            if (sched != null) {
-                val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
-                metrics.onAvSkew((targetLocalNs - audioLocalNs) / 1000)
-                diagnostics.record(
-                    DiagnosticsCollector.Names.AV_SKEW_MS,
-                    (targetLocalNs - audioLocalNs) / 1e6,
-                )
-                when (decision.decision) {
-                    VideoScheduler.Decision.WAIT -> {
-                        diagnostics.record(
-                            DiagnosticsCollector.Names.SCHED_WAIT_MS,
-                            decision.waitMs.toDouble(),
-                        )
-                    }
-                    VideoScheduler.Decision.RENDER_NOW -> Unit
-                    VideoScheduler.Decision.RESYNC -> {
-                        // 记下来，下一帧到来时真正重置解码器；在这里直接 reset 会动到
-                        // 正在执行的 drain()。
-                        pendingResync = true
-                        framePacer.reset()
-                        return VideoDecoder.DROP_FRAME
-                    }
-                    VideoScheduler.Decision.DROP -> return VideoDecoder.DROP_FRAME
-                }
-            }
+        // 单一统一播放时间轴：由 FramePacer 唯一决策上屏时刻或迟到丢帧，不再与第二套调度器打架。
+        val decision = framePacer.schedule(nowNs, presentationTimeUs)
+        if (decision.drop) {
+            return VideoDecoder.DROP_FRAME
         }
-        return framePacer.schedule(nowNs, presentationTimeUs)
+        return decision.renderNs
     }
 
     /** 当前"能被听到"的音频对应的本地单调时刻；没有音频时返回 0。 */
@@ -642,6 +661,11 @@ class MediaSession(
 
     fun stop() {
         generation.incrementAndGet()
+        decodeRunning = false
+        val dt = decodeThread
+        decodeThread = null
+        dt?.interrupt()
+        videoQueue.clear()
         clockRefreshJob?.cancel()
         clockRefreshJob = null
         statsSampleJob?.cancel()
@@ -654,6 +678,7 @@ class MediaSession(
         receiver = null
         runCatching { recv?.stop() }
         runCatching { sub?.close() }
+        runCatching { dt?.join(300) }
         synchronized(decoderLock) {
             runCatching { decoder?.release() }
             decoder = null

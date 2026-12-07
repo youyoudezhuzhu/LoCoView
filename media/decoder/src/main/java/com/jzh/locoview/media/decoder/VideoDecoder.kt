@@ -4,9 +4,12 @@ import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.UserFacingException
+import java.util.concurrent.locks.LockSupport
 
 /**
  * 硬件视频解码器封装。
@@ -23,12 +26,17 @@ import com.jzh.locoview.core.common.UserFacingException
 class VideoDecoder(
     private val onOutputAvailable: (presentationTimeUs: Long) -> Unit,
     private val onFrameDropped: () -> Unit = {},
+    /** SurfaceFlinger 真正完成 VSync 上屏时的回调（区分“提交解码”与“真实显示”）。 */
+    private val onFramePresented: ((presentationTimeUs: Long, renderedNanoTime: Long) -> Unit)? = null,
 ) {
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
+    private var renderedCallbackThread: HandlerThread? = null
+    @Volatile private var active = false
     private var width = 0
     private var height = 0
     @Volatile private var decodedFrames = 0L
+    @Volatile private var presentedFrames = 0L
     @Volatile private var errorCount = 0L
     @Volatile var activeCodecName: String = ""
         private set
@@ -92,16 +100,31 @@ class VideoDecoder(
         }
         try {
             c.configure(fmt, surfaceHolder, null, 0)
+            val presentedCb = onFramePresented
+            if (presentedCb != null) {
+                val ht = HandlerThread("locoview-frame-rendered").apply { start() }
+                renderedCallbackThread = ht
+                runCatching {
+                    c.setOnFrameRenderedListener({ _, presentationTimeUs, nanoTime ->
+                        presentedFrames++
+                        presentedCb.invoke(presentationTimeUs, nanoTime)
+                    }, Handler(ht.looper))
+                }
+            }
             c.start()
         } catch (t: Throwable) {
             runCatching { c.release() }
+            runCatching { renderedCallbackThread?.quitSafely() }
+            renderedCallbackThread = null
             throw t
         }
         codec = c
         surface = surfaceHolder
+        active = true
         this.width = safeW
         this.height = safeH
         decodedFrames = 0
+        presentedFrames = 0
         activeCodecName = name
         L.i(TAG, "解码器就绪 $name ${safeW}x$safeH")
     }
@@ -194,8 +217,18 @@ class VideoDecoder(
                             onFrameDropped()
                         } else {
                             // 关键：带时间戳的 releaseOutputBuffer 才会在指定时刻上屏。
-                            // 时间戳必须用 System.nanoTime 基准，且不能明显早于现在。
+                            // 若目标上屏时刻超前 >30ms（如 110ms 抗抖动缓冲），先在独立解码线程侧温和等待至
+                            // 临近上屏前 30ms 再提交给 SurfaceFlinger，避免占满 TV 4–8 帧的 SurfaceView BufferQueue。
                             val at = scheduled ?: System.nanoTime()
+                            var waitNs = at - System.nanoTime() - SURFACE_RELEASE_LEAD_NS
+                            while (waitNs > 1_000_000L && active && !Thread.currentThread().isInterrupted) {
+                                LockSupport.parkNanos(waitNs.coerceAtMost(15_000_000L))
+                                waitNs = at - System.nanoTime() - SURFACE_RELEASE_LEAD_NS
+                            }
+                            if (!active) {
+                                runCatching { c.releaseOutputBuffer(outIdx, false) }
+                                return
+                            }
                             val safeAt = maxOf(at, System.nanoTime() + 1_000_000L)
                             runCatching { c.releaseOutputBuffer(outIdx, safeAt) }
                             decodedFrames++
@@ -234,16 +267,25 @@ class VideoDecoder(
 
     @Synchronized
     fun release() {
+        active = false
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         codec = null
         surface = null
+        runCatching { renderedCallbackThread?.quitSafely() }
+        renderedCallbackThread = null
         L.d(TAG, "解码器已释放")
     }
 
-    fun stats(): Stats = Stats(decodedFrames, errorCount, width, height)
+    fun stats(): Stats = Stats(decodedFrames, errorCount, width, height, presentedFrames)
 
-    data class Stats(val decodedFrames: Long, val errors: Long, val width: Int, val height: Int)
+    data class Stats(
+        val decodedFrames: Long,
+        val errors: Long,
+        val width: Int,
+        val height: Int,
+        val presentedFrames: Long = decodedFrames,
+    )
 
     private fun findDecoder(mime: String, width: Int, height: Int): String? {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -316,5 +358,7 @@ class VideoDecoder(
         private const val TAG = "VideoDecoder"
         private const val INPUT_TIMEOUT_US = 10_000L
         private const val DRAIN_TIMEOUT_US = 0L
+        /** 提前交给 SurfaceFlinger 的最大超前量（30ms ≈ 2 帧 @ 60fps），永不撑爆 TV BufferQueue。 */
+        private const val SURFACE_RELEASE_LEAD_NS = 30_000_000L
     }
 }

@@ -145,6 +145,8 @@ object VideoEncoderConfig {
         runCatching { setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, n.fps.toFloat()) }
         // GOP 2s：观看者随机加入时需要尽快拿到关键帧（scrcpy 默认 10s 太长）
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        // 显式关闭 B 帧（API 29+），避免实时推流引入重排延迟与 PTS 乱序。
+        runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
         // CBR 不是所有编码器都支持；不支持的设备上强行设置会让 configure 直接抛异常。
         val encoderInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .firstOrNull { it.name == n.encoderName }
