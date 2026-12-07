@@ -22,6 +22,7 @@ import com.jzh.locoview.core.update.UpdateCheckResult
 import com.jzh.locoview.core.update.UpdateClient
 import com.jzh.locoview.core.update.UpdateInfo
 import com.jzh.locoview.core.update.UpdateUiState
+import com.jzh.locoview.media.decoder.VideoDecoder
 import com.jzh.locoview.room.client.RoomClient
 import com.jzh.locoview.room.discovery.RoomScanner
 import com.jzh.locoview.sync.multidevice.SyncMetrics
@@ -93,6 +94,7 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
 
     private var client: RoomClient? = null
     private var mediaSession: TvMediaSession? = null
+    private var sessionLifecycleJob: Job? = null
     private var observerJobs: List<Job> = emptyList()
     private var leaving = false
     @Volatile private var activeSurface: Surface? = null
@@ -297,8 +299,14 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         session.onError = { msg -> _events.tryEmit(TvUiEvent.Message(msg)) }
         mediaSession = session
         _room.value = _room.value.copy(watching = true)
-        viewModelScope.launch(Dispatchers.IO) {
+        val prevJob = sessionLifecycleJob
+        sessionLifecycleJob = viewModelScope.launch(Dispatchers.IO) {
+            // 关键：切画质/重启会话时必须等旧 TvMediaSession 完全释放解码器与 Surface，
+            // 否则新旧 OMX 解码器并发抢占同一个 Surface 会抛 IllegalArgumentException 导致黑屏。
+            runCatching { prevJob?.join() }
+            if (mediaSession !== session) return@launch
             val ticket = rc.currentTicket() ?: room.mediaToken.takeIf { it.isNotBlank() }
+            activeSurface?.takeIf { it.isValid }?.let { VideoDecoder.SurfaceProvider.set(it) }
             session.start(
                 port = sharing.mediaPort,
                 sharing = sharing,
@@ -317,7 +325,11 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         if (_room.value.watching) _room.value = _room.value.copy(watching = false)
         if (session != null) {
             session.markStopping()
-            mediaScope.launch(Dispatchers.IO) { runCatching { session.stop() } }
+            val prevJob = sessionLifecycleJob
+            sessionLifecycleJob = mediaScope.launch(Dispatchers.IO) {
+                runCatching { prevJob?.join() }
+                runCatching { session.stop() }
+            }
         }
     }
 

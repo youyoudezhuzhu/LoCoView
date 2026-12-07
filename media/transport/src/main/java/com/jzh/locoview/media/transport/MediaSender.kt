@@ -254,7 +254,8 @@ class MediaSender(
         private const val TAG = "MediaSender"
         /** 视频 60fps + 音频 ~47fps 合计约 107 帧/秒；24 帧约 220ms 缓冲。 */
         const val DEFAULT_QUEUE_CAPACITY = 24
-        private const val BURST_PACING_CHUNK = 32
+        // 电视端 Wi-Fi 接收缓冲偏小，大关键帧每 16 个分片（~22KB）停顿 1ms，大幅降低突发丢包引发的解码重置。
+        private const val BURST_PACING_CHUNK = 16
         private const val BURST_PACING_MS = 1L
     }
 }

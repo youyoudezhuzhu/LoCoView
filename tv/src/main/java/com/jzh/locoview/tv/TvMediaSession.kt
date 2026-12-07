@@ -69,7 +69,13 @@ class TvMediaSession(
     private var watchdogJob: Job? = null
 
     @Volatile private var lastSubmittedPtsNanos = 0L
+    @Volatile private var lastScheduledRenderNs = 0L
+    @Volatile private var lastScheduledPtsUs = 0L
     @Volatile private var pendingResync = false
+    @Volatile private var prevPerfRenderCount = 0L
+    @Volatile private var prevPerfLogMs = 0L
+    private val jankFrames = AtomicLong(0L)
+    private val burstFrames = AtomicLong(0L)
 
     var onError: (String) -> Unit = {}
 
@@ -153,10 +159,12 @@ class TvMediaSession(
                 override fun onNeedKeyFrame() = requestKeyFrameViaSubscriber()
 
                 override fun onVideoStreamBroken() {
+                    L.w(TAG, "视频参考链断裂，重置解码器等待关键帧")
                     synchronized(decoderLock) {
                         waitingForKeyFrame = true
                         pendingResync = false
                         lastSubmittedPtsNanos = 0
+                        lastScheduledRenderNs = 0L
                         decoder?.reset()
                     }
                     requestKeyFrameViaSubscriber()
@@ -199,7 +207,10 @@ class TvMediaSession(
 
     fun attachSurface(surface: Surface) {
         synchronized(decoderLock) {
+            val sameSurface = VideoDecoder.SurfaceProvider.current() === surface
             VideoDecoder.SurfaceProvider.set(surface)
+            // 若同一个 Surface 上解码器已就绪，跳过重复销毁重建（避免 MStar/MTK OMX 重复 configure 报错）。
+            if (sameSurface && decoder != null) return
             if (videoWidth > 0 && videoHeight > 0) initDecoderLocked()
         }
     }
@@ -221,8 +232,14 @@ class TvMediaSession(
         if (w <= 0 || h <= 0) return
         val surf = VideoDecoder.SurfaceProvider.current()
         if (surf == null || !surf.isValid) return
+        val hadPrevDecoder = decoder != null
         runCatching { decoder?.release() }
         decoder = null
+        // 联发科/MStar 电视芯片（OMX.MS.AVC.Decoder）释放旧解码器后 Surface 解绑有异步延迟，
+        // 紧接着 configure 新解码器可能抛 IllegalArgumentException；若首次失败等待 80ms 重试一次。
+        if (hadPrevDecoder) {
+            runCatching { Thread.sleep(40) }
+        }
         val dec = VideoDecoder(
             onOutputAvailable = { _ -> metrics.framesRendered = metrics.framesRendered + 1 },
             onFrameDropped = { metrics.framesDropped = metrics.framesDropped + 1 },
@@ -234,9 +251,33 @@ class TvMediaSession(
             waitingForKeyFrame = true
             pendingResync = false
             lastSubmittedPtsNanos = 0
+            lastScheduledRenderNs = 0L
+            lastScheduledPtsUs = 0L
             requestKeyFrameViaSubscriber()
         } catch (t: Throwable) {
             runCatching { dec.release() }
+            if (hadPrevDecoder) {
+                runCatching { Thread.sleep(80) }
+                val retryDec = VideoDecoder(
+                    onOutputAvailable = { _ -> metrics.framesRendered = metrics.framesRendered + 1 },
+                    onFrameDropped = { metrics.framesDropped = metrics.framesDropped + 1 },
+                ).apply { renderAtProvider = ::renderTimestampFor }
+                try {
+                    retryDec.configure(videoMime, w, h, csd = csd)
+                    decoder = retryDec
+                    waitingForKeyFrame = true
+                    pendingResync = false
+                    lastSubmittedPtsNanos = 0
+                    lastScheduledRenderNs = 0L
+                    lastScheduledPtsUs = 0L
+                    requestKeyFrameViaSubscriber()
+                    return
+                } catch (t2: Throwable) {
+                    runCatching { retryDec.release() }
+                    L.e(TAG, "TV 解码器重试初始化仍失败: ${t2.message}", t2)
+                    return
+                }
+            }
             L.e(TAG, "TV 解码器初始化失败: ${t.message}", t)
         }
     }
@@ -337,29 +378,59 @@ class TvMediaSession(
     }
 
     private fun renderTimestampFor(presentationTimeUs: Long): Long {
+        val nowNs = System.nanoTime()
         val targetLocalNs = presentationTimeUs * 1_000
-        val player = audio ?: return System.nanoTime()
+        val player = audio ?: return paceRenderTime(nowNs, presentationTimeUs, 0L)
         val anchorLocal = audioAnchorLocalNs
         if (anchorLocal == 0L || !player.audioClock.isAnchored || roomClock?.isTrusted != true) {
-            return System.nanoTime()
+            return paceRenderTime(nowNs, presentationTimeUs, 0L)
         }
         val audioLocalNs = anchorLocal + (player.audioClock.mediaTimeNanos() - audioAnchorMediaNs)
-        val sched = scheduler ?: return System.nanoTime()
+        val sched = scheduler ?: return paceRenderTime(nowNs, presentationTimeUs, 0L)
         val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
         return when (decision.decision) {
             VideoScheduler.Decision.WAIT -> {
                 val aheadNs = targetLocalNs - audioLocalNs
-                // 平滑封顶在 45ms，防止 SurfaceView BufferQueue 被占满反压硬解器；
-                // 不做 250ms 阶跃跳变，避免 aheadNs 在 250ms 附近波动时出现 45ms<->0ms 帧间隔撕裂。
-                System.nanoTime() + aheadNs.coerceIn(0L, 45_000_000L)
+                // 平滑封顶在 45ms，并结合帧步调平滑，避免网络到达抖动导致两帧落入同一 VSync。
+                paceRenderTime(nowNs, presentationTimeUs, aheadNs.coerceIn(0L, 45_000_000L))
             }
-            VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
+            VideoScheduler.Decision.RENDER_NOW -> paceRenderTime(nowNs, presentationTimeUs, 0L)
             VideoScheduler.Decision.RESYNC -> {
                 pendingResync = true
+                lastScheduledRenderNs = 0L
                 VideoDecoder.DROP_FRAME
             }
             VideoScheduler.Decision.DROP -> VideoDecoder.DROP_FRAME
         }
+    }
+
+    /**
+     * 帧步调平滑（Frame Pacing）：
+     * 按源端相邻帧 PTS 差值等间距推进渲染时间戳，避免 Wi-Fi 到达抖动把相邻帧挤进同一个 60Hz VSync。
+     */
+    private fun paceRenderTime(nowNs: Long, ptsUs: Long, desiredLeadNs: Long): Long {
+        val prevRender = lastScheduledRenderNs
+        val prevPts = lastScheduledPtsUs
+        lastScheduledPtsUs = ptsUs
+        val rawTarget = nowNs + desiredLeadNs
+        if (prevRender <= 0L || prevPts <= 0L || ptsUs <= prevPts) {
+            lastScheduledRenderNs = rawTarget
+            return rawTarget
+        }
+        val ptsDeltaNs = (ptsUs - prevPts).coerceIn(8_000L, 50_000L) * 1_000L
+        val paced = prevRender + ptsDeltaNs
+        val drift = rawTarget - paced
+        val result = if (kotlin.math.abs(drift) <= 25_000_000L) {
+            val nudge = drift.coerceIn(-1_000_000L, 1_000_000L)
+            maxOf(nowNs + 1_000_000L, paced + nudge)
+        } else {
+            rawTarget
+        }
+        lastScheduledRenderNs = result
+        val deltaRenderMs = (result - prevRender) / 1_000_000L
+        if (deltaRenderMs > 28L) jankFrames.incrementAndGet()
+        else if (deltaRenderMs < 8L) burstFrames.incrementAndGet()
+        return result
     }
 
     fun requestKeyFrameViaSubscriber() {
@@ -412,9 +483,21 @@ class TvMediaSession(
 
     private fun logPerf() {
         val d = diagnostics(includeNativeHeap = true)
+        val nowMs = clock.millis()
+        val dtMs = if (prevPerfLogMs > 0L) (nowMs - prevPerfLogMs).coerceAtLeast(1L) else 0L
+        val fps = if (dtMs > 0L) {
+            val df = (d.framesRendered - prevPerfRenderCount).coerceAtLeast(0L)
+            String.format("%.1f", df * 1000.0 / dtMs)
+        } else {
+            "-"
+        }
+        prevPerfRenderCount = d.framesRendered
+        prevPerfLogMs = nowMs
+        val jank = jankFrames.getAndSet(0L)
+        val burst = burstFrames.getAndSet(0L)
         L.i(
             TAG_PERF,
-            "codec=${decoder?.activeCodecName.orEmpty()}" +
+            "codec=${decoder?.activeCodecName.orEmpty()} fps=$fps jank=$jank burst=$burst" +
                 " render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
                 " rx=${d.packetsReceived} lost=${d.packetsLost} loss=${(d.lossRate * 1000).toInt() / 10.0}%" +
                 " audioBuf=${d.audioBufferMs.toInt()}ms underrun=${d.audioUnderruns} anchored=${d.audioAnchored}" +
