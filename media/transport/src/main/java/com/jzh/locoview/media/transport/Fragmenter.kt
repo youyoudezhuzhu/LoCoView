@@ -16,7 +16,12 @@ package com.jzh.locoview.media.transport
  */
 class Fragmenter(
     private val track: Int,
-    private val maxPayloadBytes: Int = MediaEnvelope.MAX_PAYLOAD_BYTES,
+    private val maxPayloadBytes: Int = if (track == MediaEnvelope.TRACK_VIDEO) {
+        MediaEnvelope.MAX_FEC_DATA_BYTES
+    } else {
+        MediaEnvelope.MAX_PAYLOAD_BYTES
+    },
+    private val enableFec: Boolean = (track == MediaEnvelope.TRACK_VIDEO),
 ) {
     private var seq: Int = 0
     private var frameId: Long = 0
@@ -60,6 +65,42 @@ class Fragmenter(
                 captureNanos = captureNanos,
             )
             out += Fragment(MediaEnvelope.write(h, data, off, len), h)
+        }
+        // 为多片视频帧生成每 8 片一组的 XOR FEC 校验包：
+        // 组内任意丢 1 个分片时接收端可 0ms 当场恢复，消除 Wi-Fi 随机丢包引发的断流重置卡顿。
+        if (enableFec && !config && fragCount >= 2) {
+            val groupSize = MediaEnvelope.FEC_GROUP_SIZE
+            val groupCount = (fragCount + groupSize - 1) / groupSize
+            for (g in 0 until groupCount) {
+                val start = g * groupSize
+                val end = minOf(start + groupSize, fragCount)
+                var maxLen = 0
+                for (i in start until end) {
+                    val len = minOf(maxPayloadBytes, length - i * maxPayloadBytes)
+                    if (len > maxLen) maxLen = len
+                }
+                val fecPayload = ByteArray(2 + maxLen)
+                for (i in start until end) {
+                    val off = offset + i * maxPayloadBytes
+                    val len = minOf(maxPayloadBytes, length - i * maxPayloadBytes)
+                    fecPayload[0] = (fecPayload[0].toInt() xor ((len ushr 8) and 0xFF)).toByte()
+                    fecPayload[1] = (fecPayload[1].toInt() xor (len and 0xFF)).toByte()
+                    for (b in 0 until len) {
+                        fecPayload[2 + b] = (fecPayload[2 + b].toInt() xor data[off + b].toInt()).toByte()
+                    }
+                }
+                val fh = MediaEnvelope.Header(
+                    version = MediaEnvelope.VERSION,
+                    flags = flags,
+                    track = track,
+                    seq = seq++ and 0xFFFF,
+                    frameId = fid,
+                    fragIndex = fragCount + g,
+                    fragCount = fragCount,
+                    captureNanos = captureNanos,
+                )
+                out += Fragment(MediaEnvelope.write(fh, fecPayload), fh)
+            }
         }
         return out
     }

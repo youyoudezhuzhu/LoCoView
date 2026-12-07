@@ -514,6 +514,7 @@ class TvMediaSession(
             packetsReceived = rx?.packetsReceived ?: 0L,
             packetsLost = rx?.packetsLost ?: 0L,
             lossRate = rx?.lossRate ?: 0.0,
+            fecRecovered = rx?.fecRecovered ?: 0L,
             audioUnderruns = au?.underruns ?: 0L,
             audioBufferMs = au?.bufferDepthMs ?: 0.0,
             audioAnchored = au?.anchored ?: false,
@@ -556,7 +557,7 @@ class TvMediaSession(
                 " lead=${leadMs}ms reanchor=${framePacer.reanchorCount} decQ=${videoQueue.size}" +
                 " ptsGap=$ptsSummary rxGap=$rxSummary renGap=$renSummary presGap=$presentSummary" +
                 " render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
-                " rx=${d.packetsReceived} lost=${d.packetsLost} loss=${(d.lossRate * 1000).toInt() / 10.0}%" +
+                " rx=${d.packetsReceived} lost=${d.packetsLost} loss=${(d.lossRate * 1000).toInt() / 10.0}% fecRec=${d.fecRecovered}" +
                 " audioBuf=${d.audioBufferMs.toInt()}ms underrun=${d.audioUnderruns} lat=${d.endToEndLatencyMs.toInt()}ms" +
                 " java=${d.javaHeapMb}MB native=${d.nativeHeapMb}MB",
         )
@@ -569,6 +570,7 @@ class TvMediaSession(
         val packetsReceived: Long,
         val packetsLost: Long,
         val lossRate: Double,
+        val fecRecovered: Long,
         val audioUnderruns: Long,
         val audioBufferMs: Double,
         val audioAnchored: Boolean,

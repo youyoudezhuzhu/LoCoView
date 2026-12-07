@@ -171,14 +171,16 @@ class MediaReceiver(
         val rx = packetsReceived.get()
         val lost = packetsLost.get()
         val total = rx + lost
+        val st = videoReassembler.stats()
         return Stats(
             packetsReceived = rx,
             packetsLost = lost,
             lossRate = if (total > 0) lost.toDouble() / total else 0.0,
-            videoFrames = videoReassembler.stats().deliveredFrames,
-            videoDroppedIncomplete = videoReassembler.stats().droppedIncomplete,
+            videoFrames = st.deliveredFrames,
+            videoDroppedIncomplete = st.droppedIncomplete,
             audioFrames = audioReassembler.stats().deliveredFrames,
             bytesReceived = bytesReceived.get(),
+            fecRecovered = st.fecRecoveredPackets,
         )
     }
 
@@ -190,6 +192,7 @@ class MediaReceiver(
         val videoDroppedIncomplete: Long,
         val audioFrames: Long,
         val bytesReceived: Long = 0,
+        val fecRecovered: Long = 0,
     )
 
     fun stop() {

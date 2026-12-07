@@ -34,6 +34,7 @@ class Reassembler(
         val droppedIncomplete: Long = 0,
         val duplicateFragments: Long = 0,
         val reorderedFragments: Long = 0,
+        val fecRecoveredPackets: Long = 0,
     )
 
     private class Slot(
@@ -41,6 +42,7 @@ class Reassembler(
         val parts: Array<ByteArray?>,
         var received: Int = 0,
         val createdAtNanos: Long,
+        var fecGroups: MutableMap<Int, ByteArray>? = null,
     ) {
         var lastSeq: Int = -1
     }
@@ -67,16 +69,30 @@ class Reassembler(
             slots.remove(h.frameId)
             return null
         }
-        if (slot.parts[h.fragIndex] != null) {
-            stats = stats.copy(duplicateFragments = stats.duplicateFragments + 1)
-            return null
+        if (h.isFec) {
+            val g = h.fecGroupIndex
+            val map = slot.fecGroups ?: HashMap<Int, ByteArray>(4).also { slot.fecGroups = it }
+            if (map.containsKey(g)) {
+                stats = stats.copy(duplicateFragments = stats.duplicateFragments + 1)
+                return null
+            }
+            map[g] = parsed.payload
+            tryRecoverGroup(slot, g)
+        } else {
+            if (slot.parts[h.fragIndex] != null) {
+                stats = stats.copy(duplicateFragments = stats.duplicateFragments + 1)
+                return null
+            }
+            if (h.seq != ((slot.lastSeq + 1) and 0xFFFF) && slot.lastSeq >= 0) {
+                stats = stats.copy(reorderedFragments = stats.reorderedFragments + 1)
+            }
+            slot.lastSeq = h.seq
+            slot.parts[h.fragIndex] = parsed.payload
+            slot.received++
+            if (slot.fecGroups != null) {
+                tryRecoverGroup(slot, h.fragIndex / MediaEnvelope.FEC_GROUP_SIZE)
+            }
         }
-        if (h.seq != ((slot.lastSeq + 1) and 0xFFFF) && slot.lastSeq >= 0) {
-            stats = stats.copy(reorderedFragments = stats.reorderedFragments + 1)
-        }
-        slot.lastSeq = h.seq
-        slot.parts[h.fragIndex] = parsed.payload
-        slot.received++
 
         if (slot.received == slot.header.fragCount) {
             slots.remove(h.frameId)
@@ -100,6 +116,42 @@ class Reassembler(
             )
         }
         return null
+    }
+
+    /** 若第 [groupIdx] 组内恰好缺失 1 个数据分片且已收到该组 FEC 包，则用 XOR 当场恢复。 */
+    private fun tryRecoverGroup(slot: Slot, groupIdx: Int) {
+        val fecPayload = slot.fecGroups?.get(groupIdx) ?: return
+        if (fecPayload.size < 2) return
+        val start = groupIdx * MediaEnvelope.FEC_GROUP_SIZE
+        val end = minOf(start + MediaEnvelope.FEC_GROUP_SIZE, slot.header.fragCount)
+        if (start >= end) return
+        var missingIdx = -1
+        for (i in start until end) {
+            if (slot.parts[i] == null) {
+                if (missingIdx >= 0) return // 缺失 >=2 个分片，单校验无法恢复
+                missingIdx = i
+            }
+        }
+        if (missingIdx < 0) return // 组内分片已全部到达
+
+        var recLen = ((fecPayload[0].toInt() and 0xFF) shl 8) or (fecPayload[1].toInt() and 0xFF)
+        val maxDataLen = fecPayload.size - 2
+        val outBuf = ByteArray(maxDataLen)
+        System.arraycopy(fecPayload, 2, outBuf, 0, maxDataLen)
+        for (i in start until end) {
+            if (i == missingIdx) continue
+            val part = slot.parts[i] ?: return
+            val len = part.size
+            recLen = recLen xor len
+            val limit = minOf(len, maxDataLen)
+            for (b in 0 until limit) {
+                outBuf[b] = (outBuf[b].toInt() xor part[b].toInt()).toByte()
+            }
+        }
+        if (recLen !in 0..maxDataLen) return
+        slot.parts[missingIdx] = outBuf.copyOf(recLen)
+        slot.received++
+        stats = stats.copy(fecRecoveredPackets = stats.fecRecoveredPackets + 1)
     }
 
     /** 定期调用：清理超时未收齐的槽位（实时场景不等重传，直接丢）。 */

@@ -90,7 +90,7 @@ class TransportTest {
     @Test
     fun `丢片时重组不出帧并计入统计`() {
         val frame = ByteArray(4_000) { 1 }
-        val frag = Fragmenter(MediaEnvelope.TRACK_VIDEO)
+        val frag = Fragmenter(MediaEnvelope.TRACK_VIDEO, enableFec = false)
         val parts = frag.fragment(frame, 0, frame.size, captureNanos = 1L, keyFrame = true)
         val re = Reassembler()
         // 故意少喂最后一片

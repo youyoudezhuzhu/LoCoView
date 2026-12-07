@@ -36,6 +36,9 @@ object MediaEnvelope {
     /** 单个 UDP 载荷上限。以太网 MTU 1500 - IP 20 - UDP 8 = 1472，留余量给未来加密头。 */
     const val MAX_DATAGRAM_BYTES = 1200
     const val MAX_PAYLOAD_BYTES = MAX_DATAGRAM_BYTES - HEADER_BYTES
+    /** 启用帧内 XOR FEC 时每个数据分片上限（预留 2 字节存储分片真实长度的异或值）。 */
+    const val MAX_FEC_DATA_BYTES = MAX_PAYLOAD_BYTES - 2
+    const val FEC_GROUP_SIZE = 8
 
     const val TRACK_VIDEO = 0
     const val TRACK_AUDIO = 1
@@ -60,6 +63,9 @@ object MediaEnvelope {
         val isConfig get() = flags and FLAG_CONFIG != 0
         val isDiscontinuity get() = flags and FLAG_DISCONTINUITY != 0
         val isEndOfFrame get() = flags and FLAG_END_OF_FRAME != 0
+        /** fragIndex >= fragCount 表示帧内第 (fragIndex - fragCount) 组的 XOR FEC 校验包。 */
+        val isFec get() = fragIndex >= fragCount
+        val fecGroupIndex get() = fragIndex - fragCount
     }
 
     fun write(header: Header, payload: ByteArray, offset: Int = 0, length: Int = payload.size): ByteArray {
@@ -93,7 +99,10 @@ object MediaEnvelope {
         val fragIndex = bb.short.toInt() and 0xFFFF
         val fragCount = bb.short.toInt() and 0xFFFF
         val captureNanos = bb.long
-        if (fragCount == 0 || fragIndex >= fragCount) return null
+        if (fragCount == 0) return null
+        val maxFecGroups = (fragCount + FEC_GROUP_SIZE - 1) / FEC_GROUP_SIZE
+        val isValidFec = track == TRACK_VIDEO && fragCount >= 2 && fragIndex in fragCount until (fragCount + maxFecGroups)
+        if (fragIndex >= fragCount && !isValidFec) return null
         val payloadLen = length - HEADER_BYTES
         val payload = ByteArray(payloadLen)
         System.arraycopy(data, HEADER_BYTES, payload, 0, payloadLen)
