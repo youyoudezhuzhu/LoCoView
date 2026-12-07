@@ -62,7 +62,7 @@ class MediaReceiver(
     private val videoReassembler = Reassembler(maxInFlight = 32, ttlNanos = 200_000_000L)
     private val audioReassembler = Reassembler(maxInFlight = 64, ttlNanos = 120_000_000L)
     /** 关键帧分片多、后到的 P 帧可能先收齐；按 frameId 还原发送顺序。 */
-    private val videoOrderer = FrameOrderer(maxWaitMs = 50, maxBuffered = 12)
+    private val videoOrderer = FrameOrderer(maxWaitMs = 80, maxBuffered = 16)
 
     private val packetsReceived = AtomicLong(0)
     private val packetsLost = AtomicLong(0)
@@ -119,6 +119,7 @@ class MediaReceiver(
                 out.frames.any { it.discontinuity && !it.keyFrame && !it.config }
             if (out.gap || senderBroken) {
                 // 丢了参考帧（本地空洞或发送端队列丢帧标记）：先让上层请求 IDR 并暂停解码，避免花屏/拖影扩散。
+                L.w(TAG, "视频流断层: localGap=${out.gap} senderDiscontinuity=$senderBroken frameId=${frame.frameId} key=${frame.keyFrame}")
                 lastKeyFrameAtMs = clock.millis()
                 listener.onVideoStreamBroken()
             }

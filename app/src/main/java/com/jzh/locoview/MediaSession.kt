@@ -14,6 +14,7 @@ import com.jzh.locoview.sync.audio.AudioClock
 import com.jzh.locoview.sync.multidevice.RoomClock
 import com.jzh.locoview.sync.multidevice.SyncMetrics
 import com.jzh.locoview.sync.multidevice.SyncProfile
+import com.jzh.locoview.sync.video.FramePacer
 import com.jzh.locoview.sync.video.VideoScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,8 +99,7 @@ class MediaSession(
     @Volatile private var lastDecodedPtsNanos = -1L
     /** 最近一次送进解码器的 PTS；用于把时钟估计抖动造成的回退抹平。 */
     private var lastSubmittedPtsNanos = 0L
-    @Volatile private var lastScheduledRenderNs = 0L
-    @Volatile private var lastScheduledPtsUs = 0L
+    private val framePacer = FramePacer()
     /** 最近一帧从"共享者采集时刻"到"本机收到并送入解码"的估算延迟（ms）。 */
     @Volatile private var lastE2eMs = 0.0
     /** 调度器判定严重失步，等下一帧到来时重置解码器。 */
@@ -531,55 +531,35 @@ class MediaSession(
         val nowNs = System.nanoTime()
         val targetLocalNs = presentationTimeUs * 1_000
         val audioLocalNs = audioPresentationLocalNanos()
-        if (audioLocalNs <= 0L || roomClock?.isTrusted != true) return paceRenderTime(nowNs, presentationTimeUs, 0L)
-        val sched = scheduler ?: return paceRenderTime(nowNs, presentationTimeUs, 0L)
-        val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
-        metrics.onAvSkew((targetLocalNs - audioLocalNs) / 1000)
-        diagnostics.record(
-            DiagnosticsCollector.Names.AV_SKEW_MS,
-            (targetLocalNs - audioLocalNs) / 1e6,
-        )
-        return when (decision.decision) {
-            VideoScheduler.Decision.WAIT -> {
+        if (audioLocalNs > 0L && roomClock?.isTrusted == true) {
+            val sched = scheduler
+            if (sched != null) {
+                val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
+                metrics.onAvSkew((targetLocalNs - audioLocalNs) / 1000)
                 diagnostics.record(
-                    DiagnosticsCollector.Names.SCHED_WAIT_MS,
-                    decision.waitMs.toDouble(),
+                    DiagnosticsCollector.Names.AV_SKEW_MS,
+                    (targetLocalNs - audioLocalNs) / 1e6,
                 )
-                val aheadNs = targetLocalNs - audioLocalNs
-                paceRenderTime(nowNs, presentationTimeUs, aheadNs.coerceIn(0L, 45_000_000L))
+                when (decision.decision) {
+                    VideoScheduler.Decision.WAIT -> {
+                        diagnostics.record(
+                            DiagnosticsCollector.Names.SCHED_WAIT_MS,
+                            decision.waitMs.toDouble(),
+                        )
+                    }
+                    VideoScheduler.Decision.RENDER_NOW -> Unit
+                    VideoScheduler.Decision.RESYNC -> {
+                        // 记下来，下一帧到来时真正重置解码器；在这里直接 reset 会动到
+                        // 正在执行的 drain()。
+                        pendingResync = true
+                        framePacer.reset()
+                        return VideoDecoder.DROP_FRAME
+                    }
+                    VideoScheduler.Decision.DROP -> return VideoDecoder.DROP_FRAME
+                }
             }
-            VideoScheduler.Decision.RENDER_NOW -> paceRenderTime(nowNs, presentationTimeUs, 0L)
-            VideoScheduler.Decision.RESYNC -> {
-                // 记下来，下一帧到来时真正重置解码器；在这里直接 reset 会动到
-                // 正在执行的 drain()。
-                pendingResync = true
-                lastScheduledRenderNs = 0L
-                VideoDecoder.DROP_FRAME
-            }
-            VideoScheduler.Decision.DROP -> VideoDecoder.DROP_FRAME
         }
-    }
-
-    private fun paceRenderTime(nowNs: Long, ptsUs: Long, desiredLeadNs: Long): Long {
-        val prevRender = lastScheduledRenderNs
-        val prevPts = lastScheduledPtsUs
-        lastScheduledPtsUs = ptsUs
-        val rawTarget = nowNs + desiredLeadNs
-        if (prevRender <= 0L || prevPts <= 0L || ptsUs <= prevPts) {
-            lastScheduledRenderNs = rawTarget
-            return rawTarget
-        }
-        val ptsDeltaNs = (ptsUs - prevPts).coerceIn(8_000L, 50_000L) * 1_000L
-        val paced = prevRender + ptsDeltaNs
-        val drift = rawTarget - paced
-        val result = if (kotlin.math.abs(drift) <= 25_000_000L) {
-            val nudge = drift.coerceIn(-1_000_000L, 1_000_000L)
-            maxOf(nowNs + 1_000_000L, paced + nudge)
-        } else {
-            rawTarget
-        }
-        lastScheduledRenderNs = result
-        return result
+        return framePacer.schedule(nowNs, presentationTimeUs)
     }
 
     /** 当前"能被听到"的音频对应的本地单调时刻；没有音频时返回 0。 */

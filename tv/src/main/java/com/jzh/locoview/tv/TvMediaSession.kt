@@ -14,6 +14,7 @@ import com.jzh.locoview.sync.clock.ClockSync
 import com.jzh.locoview.sync.multidevice.RoomClock
 import com.jzh.locoview.sync.multidevice.SyncMetrics
 import com.jzh.locoview.sync.multidevice.SyncProfile
+import com.jzh.locoview.sync.video.FramePacer
 import com.jzh.locoview.sync.video.VideoScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,12 +70,16 @@ class TvMediaSession(
     private var watchdogJob: Job? = null
 
     @Volatile private var lastSubmittedPtsNanos = 0L
-    @Volatile private var lastScheduledRenderNs = 0L
-    @Volatile private var lastScheduledPtsUs = 0L
     @Volatile private var pendingResync = false
+    private val framePacer = FramePacer()
     @Volatile private var prevPerfRenderCount = 0L
     @Volatile private var prevPerfLogMs = 0L
-    private val jankFrames = AtomicLong(0L)
+    @Volatile private var prevRxFrameNs = 0L
+    @Volatile private var prevPtsUs = 0L
+    @Volatile private var prevRenderNs = 0L
+    private val rxGaps = GapRing()
+    private val ptsGaps = GapRing()
+    private val renGaps = GapRing()
     private val burstFrames = AtomicLong(0L)
 
     var onError: (String) -> Unit = {}
@@ -164,7 +169,9 @@ class TvMediaSession(
                         waitingForKeyFrame = true
                         pendingResync = false
                         lastSubmittedPtsNanos = 0
-                        lastScheduledRenderNs = 0L
+                        framePacer.reset()
+                        prevRenderNs = 0L
+                        prevPtsUs = 0L
                         decoder?.reset()
                     }
                     requestKeyFrameViaSubscriber()
@@ -251,8 +258,9 @@ class TvMediaSession(
             waitingForKeyFrame = true
             pendingResync = false
             lastSubmittedPtsNanos = 0
-            lastScheduledRenderNs = 0L
-            lastScheduledPtsUs = 0L
+            framePacer.reset()
+            prevRenderNs = 0L
+            prevPtsUs = 0L
             requestKeyFrameViaSubscriber()
         } catch (t: Throwable) {
             runCatching { dec.release() }
@@ -268,8 +276,9 @@ class TvMediaSession(
                     waitingForKeyFrame = true
                     pendingResync = false
                     lastSubmittedPtsNanos = 0
-                    lastScheduledRenderNs = 0L
-                    lastScheduledPtsUs = 0L
+                    framePacer.reset()
+                    prevRenderNs = 0L
+                    prevPtsUs = 0L
                     requestKeyFrameViaSubscriber()
                     return
                 } catch (t2: Throwable) {
@@ -351,17 +360,19 @@ class TvMediaSession(
                 requestKeyFrameViaSubscriber()
             }
             if (frame.config) {
-                val firstCsd = csd.isEmpty()
                 csd = listOf(frame.payload)
-                if (firstCsd && metrics.framesRendered == 0L) {
-                    initDecoderLocked()
-                    if (decoder !== dec) return
-                }
+                // 已有解码器时直接送入带内 SPS/PPS 配置帧，避免首次收到 CSD 时无意义销毁重建 OMX 解码器。
                 decoder?.submitFrame(frame.payload, 0L, keyFrame = true, config = true)
                 return
             }
             if (waitingForKeyFrame && !frame.keyFrame) return
             if (frame.keyFrame) waitingForKeyFrame = false
+
+            val nowRxNs = System.nanoTime()
+            if (prevRxFrameNs > 0L) {
+                rxGaps.add(((nowRxNs - prevRxFrameNs) / 1_000_000L).toInt())
+            }
+            prevRxFrameNs = nowRxNs
 
             val submitted = dec.submitFrame(frame.payload, monotonicPts(targetLocal), frame.keyFrame, config = false)
             if (!submitted) {
@@ -380,57 +391,38 @@ class TvMediaSession(
     private fun renderTimestampFor(presentationTimeUs: Long): Long {
         val nowNs = System.nanoTime()
         val targetLocalNs = presentationTimeUs * 1_000
-        val player = audio ?: return paceRenderTime(nowNs, presentationTimeUs, 0L)
+        val player = audio
         val anchorLocal = audioAnchorLocalNs
-        if (anchorLocal == 0L || !player.audioClock.isAnchored || roomClock?.isTrusted != true) {
-            return paceRenderTime(nowNs, presentationTimeUs, 0L)
-        }
-        val audioLocalNs = anchorLocal + (player.audioClock.mediaTimeNanos() - audioAnchorMediaNs)
-        val sched = scheduler ?: return paceRenderTime(nowNs, presentationTimeUs, 0L)
-        val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
-        return when (decision.decision) {
-            VideoScheduler.Decision.WAIT -> {
-                val aheadNs = targetLocalNs - audioLocalNs
-                // 平滑封顶在 45ms，并结合帧步调平滑，避免网络到达抖动导致两帧落入同一 VSync。
-                paceRenderTime(nowNs, presentationTimeUs, aheadNs.coerceIn(0L, 45_000_000L))
+        if (player != null && anchorLocal != 0L && player.audioClock.isAnchored && roomClock?.isTrusted == true) {
+            val audioLocalNs = anchorLocal + (player.audioClock.mediaTimeNanos() - audioAnchorMediaNs)
+            val sched = scheduler
+            if (sched != null) {
+                val decision = sched.decide(frameMediaNs = targetLocalNs, audioMediaNs = audioLocalNs)
+                when (decision.decision) {
+                    VideoScheduler.Decision.RESYNC -> {
+                        pendingResync = true
+                        framePacer.reset()
+                        prevRenderNs = 0L
+                        prevPtsUs = 0L
+                        return VideoDecoder.DROP_FRAME
+                    }
+                    VideoScheduler.Decision.DROP -> return VideoDecoder.DROP_FRAME
+                    VideoScheduler.Decision.WAIT, VideoScheduler.Decision.RENDER_NOW -> Unit
+                }
             }
-            VideoScheduler.Decision.RENDER_NOW -> paceRenderTime(nowNs, presentationTimeUs, 0L)
-            VideoScheduler.Decision.RESYNC -> {
-                pendingResync = true
-                lastScheduledRenderNs = 0L
-                VideoDecoder.DROP_FRAME
-            }
-            VideoScheduler.Decision.DROP -> VideoDecoder.DROP_FRAME
         }
-    }
-
-    /**
-     * 帧步调平滑（Frame Pacing）：
-     * 按源端相邻帧 PTS 差值等间距推进渲染时间戳，避免 Wi-Fi 到达抖动把相邻帧挤进同一个 60Hz VSync。
-     */
-    private fun paceRenderTime(nowNs: Long, ptsUs: Long, desiredLeadNs: Long): Long {
-        val prevRender = lastScheduledRenderNs
-        val prevPts = lastScheduledPtsUs
-        lastScheduledPtsUs = ptsUs
-        val rawTarget = nowNs + desiredLeadNs
-        if (prevRender <= 0L || prevPts <= 0L || ptsUs <= prevPts) {
-            lastScheduledRenderNs = rawTarget
-            return rawTarget
+        val outNs = framePacer.schedule(nowNs, presentationTimeUs)
+        if (prevPtsUs > 0L && presentationTimeUs > prevPtsUs) {
+            ptsGaps.add(((presentationTimeUs - prevPtsUs) / 1_000L).toInt())
         }
-        val ptsDeltaNs = (ptsUs - prevPts).coerceIn(8_000L, 50_000L) * 1_000L
-        val paced = prevRender + ptsDeltaNs
-        val drift = rawTarget - paced
-        val result = if (kotlin.math.abs(drift) <= 25_000_000L) {
-            val nudge = drift.coerceIn(-1_000_000L, 1_000_000L)
-            maxOf(nowNs + 1_000_000L, paced + nudge)
-        } else {
-            rawTarget
+        prevPtsUs = presentationTimeUs
+        if (prevRenderNs > 0L) {
+            val renDeltaMs = ((outNs - prevRenderNs) / 1_000_000L).toInt()
+            renGaps.add(renDeltaMs)
+            if (renDeltaMs < 8) burstFrames.incrementAndGet()
         }
-        lastScheduledRenderNs = result
-        val deltaRenderMs = (result - prevRender) / 1_000_000L
-        if (deltaRenderMs > 28L) jankFrames.incrementAndGet()
-        else if (deltaRenderMs < 8L) burstFrames.incrementAndGet()
-        return result
+        prevRenderNs = outNs
+        return outNs
     }
 
     fun requestKeyFrameViaSubscriber() {
@@ -493,15 +485,18 @@ class TvMediaSession(
         }
         prevPerfRenderCount = d.framesRendered
         prevPerfLogMs = nowMs
-        val jank = jankFrames.getAndSet(0L)
         val burst = burstFrames.getAndSet(0L)
+        val ptsSummary = ptsGaps.snapshotAndReset()
+        val rxSummary = rxGaps.snapshotAndReset()
+        val renSummary = renGaps.snapshotAndReset()
+        val leadMs = framePacer.lastLeadMs(System.nanoTime()).toInt()
         L.i(
             TAG_PERF,
-            "codec=${decoder?.activeCodecName.orEmpty()} fps=$fps jank=$jank burst=$burst" +
+            "codec=${decoder?.activeCodecName.orEmpty()} fps=$fps burst=$burst lead=${leadMs}ms" +
+                " ptsGap=$ptsSummary rxGap=$rxSummary renGap=$renSummary" +
                 " render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
                 " rx=${d.packetsReceived} lost=${d.packetsLost} loss=${(d.lossRate * 1000).toInt() / 10.0}%" +
-                " audioBuf=${d.audioBufferMs.toInt()}ms underrun=${d.audioUnderruns} anchored=${d.audioAnchored}" +
-                " lat=${d.endToEndLatencyMs.toInt()}ms clock=${d.clockTrusted}" +
+                " audioBuf=${d.audioBufferMs.toInt()}ms underrun=${d.audioUnderruns} lat=${d.endToEndLatencyMs.toInt()}ms" +
                 " java=${d.javaHeapMb}MB native=${d.nativeHeapMb}MB",
         )
     }
@@ -583,6 +578,33 @@ class TvMediaSession(
         lastKeyFrameRequestAtMs.set(0L)
         keyFrameRequestScheduled.set(false)
         lastPerfLogAtMs = 0L
+    }
+
+    /** 零分配固定大小间隔采样环：用于每 10 秒输出 p50/p95/max 帧间隔分布（ms）。 */
+    private class GapRing(private val capacity: Int = 256) {
+        private val buf = IntArray(capacity)
+        private var count = 0
+        private var cursor = 0
+
+        @Synchronized
+        fun add(ms: Int) {
+            buf[cursor] = ms.coerceIn(0, 9_999)
+            cursor = (cursor + 1) % capacity
+            if (count < capacity) count++
+        }
+
+        @Synchronized
+        fun snapshotAndReset(): String {
+            if (count == 0) return "-"
+            val copy = buf.copyOf(count)
+            count = 0
+            cursor = 0
+            copy.sort()
+            val p50 = copy[(copy.size - 1) * 50 / 100]
+            val p95 = copy[(copy.size - 1) * 95 / 100]
+            val max = copy.last()
+            return "$p50/$p95/$max"
+        }
     }
 
     private companion object {

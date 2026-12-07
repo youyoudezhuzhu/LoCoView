@@ -54,6 +54,9 @@ class ScreenVideoEncoder(
     private val keyFrames = AtomicLong(0)
     private val totalBytes = AtomicLong(0)
     @Volatile private var lastPresentedUs = 0L
+    @Volatile private var ptsAnchorCodecUs = 0L
+    @Volatile private var ptsAnchorClockNs = 0L
+    @Volatile private var lastCaptureNanos = 0L
     @Volatile private var lastLatencyMs = 0.0
 
     /** 缓存的 SPS/PPS（Annex-B，含起始码）。 */
@@ -106,10 +109,12 @@ class ScreenVideoEncoder(
                         if (isConfig) {
                             codecConfig = out
                         } else {
-                            // 采集时刻打点：见类注释 2
-                            val captureNanos = clock.nanos()
+                            // 使用硬件编码器输入的 VSync presentationTimeUs 增量推进采集时刻，
+                            // 既保留 clock.nanos() 同基准（供 RoomClock 同步），又彻底消除 I/P 帧编码耗时波动带来的 PTS 抖动。
+                            val nowNs = clock.nanos()
+                            val captureNanos = deriveCaptureNanos(nowNs, info.presentationTimeUs)
                             lastLatencyMs = if (lastPresentedUs > 0 && info.presentationTimeUs > 0) {
-                                ((captureNanos / 1_000) - info.presentationTimeUs).toDouble() / 1000.0
+                                ((nowNs / 1_000) - info.presentationTimeUs).toDouble() / 1000.0
                             } else 0.0
                             if (info.presentationTimeUs > 0) lastPresentedUs = info.presentationTimeUs
                             encodedFrames.incrementAndGet()
@@ -194,6 +199,36 @@ class ScreenVideoEncoder(
         codec.configure(minimal, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
     }
 
+    /**
+     * 将编码器 `info.presentationTimeUs`（SurfaceFlinger 硬件 VSync 时间戳）映射到本机 `clock.nanos()` 基准：
+     * - 仅采信单调递增且偏差正常的增量；若编码器输出 0 或跳变 >500ms，则回退到 `nowNs` 重锚。
+     */
+    private fun deriveCaptureNanos(nowNs: Long, codecPtsUs: Long): Long {
+        if (codecPtsUs <= 0L) {
+            lastCaptureNanos = maxOf(nowNs, lastCaptureNanos + 1_000_000L)
+            return lastCaptureNanos
+        }
+        val prevCodec = ptsAnchorCodecUs
+        if (prevCodec <= 0L || codecPtsUs <= prevCodec) {
+            ptsAnchorCodecUs = codecPtsUs
+            ptsAnchorClockNs = nowNs
+            lastCaptureNanos = maxOf(nowNs, lastCaptureNanos + 1_000_000L)
+            return lastCaptureNanos
+        }
+        val mapped = ptsAnchorClockNs + (codecPtsUs - prevCodec) * 1_000L
+        val driftNs = mapped - nowNs
+        // 若编码器 PTS 与单调钟漂移超过 120ms（如设备不支持真实 VSync PTS 或画面久停后恢复），重新锚定。
+        if (kotlin.math.abs(driftNs) > 120_000_000L) {
+            ptsAnchorCodecUs = codecPtsUs
+            ptsAnchorClockNs = nowNs
+            lastCaptureNanos = maxOf(nowNs, lastCaptureNanos + 1_000_000L)
+            return lastCaptureNanos
+        }
+        val out = maxOf(mapped, lastCaptureNanos + 1_000_000L)
+        lastCaptureNanos = out
+        return out
+    }
+
     /** 请求立即产出关键帧（新观看者加入时调用）。 */
     fun requestKeyFrame() {
         val c = codec ?: return
@@ -224,6 +259,9 @@ class ScreenVideoEncoder(
         thread = null
         handler = null
         negotiated = null
+        ptsAnchorCodecUs = 0L
+        ptsAnchorClockNs = 0L
+        lastCaptureNanos = 0L
         L.i(TAG, "编码器已停止")
     }
 
