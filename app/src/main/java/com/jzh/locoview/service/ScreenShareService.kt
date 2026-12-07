@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.jzh.locoview.LoCoViewApp
 import com.jzh.locoview.MainActivity
@@ -38,6 +39,8 @@ import com.jzh.locoview.core.common.L
  * 重启服务只会造成一个"幽灵通知"。所以显式不 sticky。
  */
 class ScreenShareService : Service() {
+
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -71,7 +74,31 @@ class ScreenShareService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
         )
         foreground.value = true
+        acquireScreenWakeLock()
         L.i(TAG, "已进入前台（type=mediaProjection）")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireScreenWakeLock() {
+        val wl = screenWakeLock ?: run {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+                "locoview:ScreenShareKeepOn",
+            ).apply { setReferenceCounted(false) }.also { screenWakeLock = it }
+        }
+        if (!wl.isHeld) {
+            runCatching { wl.acquire() }
+                .onFailure { L.w(TAG, "获取亮屏 WakeLock 失败: ${it.message}") }
+        }
+    }
+
+    private fun releaseScreenWakeLock() {
+        val wl = screenWakeLock ?: return
+        if (wl.isHeld) {
+            runCatching { wl.release() }
+        }
+        screenWakeLock = null
     }
 
     private fun buildNotification(quality: String, viewers: Int): Notification {
@@ -110,6 +137,7 @@ class ScreenShareService : Service() {
     }
 
     override fun onDestroy() {
+        releaseScreenWakeLock()
         foreground.value = false
         onStopRequested = null
         L.i(TAG, "前台服务销毁")
