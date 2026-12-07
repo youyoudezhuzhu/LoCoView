@@ -349,11 +349,9 @@ class TvMediaSession(
         return when (decision.decision) {
             VideoScheduler.Decision.WAIT -> {
                 val aheadNs = targetLocalNs - audioLocalNs
-                // 严禁向 SurfaceFlinger 排入超过 45ms 的未来帧：
-                // TV 音频缓冲高达 400–500ms 时，若把帧排到 300–500ms 之后，SurfaceView BufferQueue（仅 4–8 块）
-                // 会立刻被占满，反压堵死硬解器并引发连锁掉帧与 RESYNC。
-                if (aheadNs > 250_000_000L) System.nanoTime()
-                else System.nanoTime() + aheadNs.coerceAtMost(45_000_000L)
+                // 平滑封顶在 45ms，防止 SurfaceView BufferQueue 被占满反压硬解器；
+                // 不做 250ms 阶跃跳变，避免 aheadNs 在 250ms 附近波动时出现 45ms<->0ms 帧间隔撕裂。
+                System.nanoTime() + aheadNs.coerceIn(0L, 45_000_000L)
             }
             VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
             VideoScheduler.Decision.RESYNC -> {

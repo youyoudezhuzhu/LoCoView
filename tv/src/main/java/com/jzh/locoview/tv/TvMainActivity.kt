@@ -163,6 +163,7 @@ private fun TvApp(viewModel: TvViewModel) {
                     onSetDisplayMode = viewModel::setDisplayMode,
                     onSetSyncMode = viewModel::setSyncMode,
                     onUpdateDanmaku = viewModel::updateDanmaku,
+                    onBuildDiagnosticsReport = viewModel::buildDiagnosticsReport,
                     onBack = { route = TvRoute.HOME },
                 )
             }

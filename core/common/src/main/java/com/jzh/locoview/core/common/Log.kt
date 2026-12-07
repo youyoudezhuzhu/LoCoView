@@ -1,6 +1,10 @@
 package com.jzh.locoview.core.common
 
 import android.util.Log
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 
 /**
  * 统一日志门面。
@@ -15,13 +19,44 @@ object L {
     @Volatile
     var verboseEnabled: Boolean = true
 
+    private const val MAX_RING_ENTRIES = 120
+    private val ring = ArrayDeque<String>(MAX_RING_ENTRIES)
+    private val timeFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+
+    private fun record(level: Char, tag: String, msg: String, t: Throwable? = null) {
+        val ts = timeFmt.get()?.format(Date()) ?: "--:--:--"
+        val err = t?.let { " (${it::class.simpleName}: ${it.message})" }.orEmpty()
+        val line = "$ts $level/$tag: $msg$err"
+        synchronized(ring) {
+            if (ring.size >= MAX_RING_ENTRIES) ring.removeFirst()
+            ring.addLast(line)
+        }
+    }
+
+    fun recentLogs(limit: Int = 80): List<String> = synchronized(ring) {
+        if (ring.isEmpty()) emptyList()
+        else ring.toList().takeLast(limit.coerceAtLeast(1))
+    }
+
     fun v(tag: String, msg: String) { if (verboseEnabled) Log.v(tag, msg) }
     fun d(tag: String, msg: String) { if (verboseEnabled) Log.d(tag, msg) }
-    fun i(tag: String, msg: String) = Log.i(tag, msg)
+    fun i(tag: String, msg: String) {
+        record('I', tag, msg)
+        Log.i(tag, msg)
+    }
 
     /** 用户可理解的失败：带异常但不打印整栈（栈进诊断日志，不进用户提示）。 */
-    fun w(tag: String, msg: String, t: Throwable? = null) = Log.w(tag, msg, t)
-    fun e(tag: String, msg: String, t: Throwable? = null) = Log.e(tag, msg, t)
+    fun w(tag: String, msg: String, t: Throwable? = null) {
+        record('W', tag, msg, t)
+        Log.w(tag, msg, t)
+    }
+
+    fun e(tag: String, msg: String, t: Throwable? = null) {
+        record('E', tag, msg, t)
+        Log.e(tag, msg, t)
+    }
 
     /**
      * 脱敏：密码、令牌、密码哈希一律不进日志。

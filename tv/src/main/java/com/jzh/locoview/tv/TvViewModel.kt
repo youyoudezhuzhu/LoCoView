@@ -5,6 +5,7 @@ import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jzh.locoview.core.common.AndroidMonotonicClock
+import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.model.ChatMessage
 import com.jzh.locoview.core.model.DanmakuSettings
 import com.jzh.locoview.core.model.JoinOutcome
@@ -390,6 +391,41 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     fun mediaDiagnostics(): TvMediaSession.Diagnostics? = mediaSession?.diagnostics()
     fun localAddressLabel(): String = LanAddress.primaryHostAddress() ?: "未连接 Wi-Fi / 有线网"
     fun appVersion(): String = BuildConfig.VERSION_NAME
+
+    fun buildDiagnosticsReport(): String = buildString {
+        appendLine("# LoCoView TV 诊断报告")
+        appendLine()
+        appendLine("应用版本: ${BuildConfig.VERSION_NAME}")
+        appendLine("设备: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+        appendLine("Android: API ${android.os.Build.VERSION.SDK_INT} (${android.os.Build.VERSION.RELEASE})")
+        appendLine("本机地址: ${localAddressLabel()}")
+        val r = _room.value.room
+        appendLine("房间: ${r?.summary?.name ?: "未加入"}")
+        appendLine("同步模式: ${_prefs.value.syncMode.labelZh}")
+        appendLine("生成时间(单调 ms): ${clock.millis()}")
+        appendLine()
+        val d = mediaSession?.diagnostics(includeNativeHeap = true)
+        if (d != null) {
+            appendLine("## 媒体播放快照")
+            appendLine("- 渲染帧数: ${d.framesRendered}")
+            appendLine("- 丢帧数: ${d.framesDropped}")
+            appendLine("- 解码错误: ${d.decoderErrors}")
+            appendLine("- 收包/丢包: ${d.packetsReceived} / ${d.packetsLost} (丢包率 ${String.format("%.2f", d.lossRate * 100)}%)")
+            appendLine("- 音频缓冲: ${d.audioBufferMs.toInt()}ms (欠载 ${d.audioUnderruns}, anchored=${d.audioAnchored})")
+            appendLine("- 端到端延迟: ${d.endToEndLatencyMs.toInt()}ms (clockTrusted=${d.clockTrusted})")
+            appendLine("- 内存: Java堆 ${d.javaHeapMb}MB / Native堆 ${d.nativeHeapMb}MB")
+            appendLine()
+        }
+        val logs = L.recentLogs(100)
+        if (logs.isNotEmpty()) {
+            appendLine("## 近期关键运行日志（最近 ${logs.size} 条）")
+            appendLine("```")
+            logs.forEach { appendLine(it) }
+            appendLine("```")
+            appendLine()
+        }
+        appendLine("> 说明：本报告不含聊天内容、房间密码、媒体数据。")
+    }
 
     // ---------------- 在线更新 ----------------
 

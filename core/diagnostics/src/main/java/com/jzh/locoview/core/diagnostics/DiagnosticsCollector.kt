@@ -1,5 +1,6 @@
 package com.jzh.locoview.core.diagnostics
 
+import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.MonotonicClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -141,6 +142,14 @@ class DiagnosticsCollector(
         appendLine()
         appendLine("## 瞬时值")
         gauges.toSortedMap().forEach { (k, v) -> appendLine("- $k = ${fmt(v)}") }
+        val logs = L.recentLogs(80)
+        if (logs.isNotEmpty()) {
+            appendLine()
+            appendLine("## 近期关键运行日志（最近 ${logs.size} 条）")
+            appendLine("```")
+            logs.forEach { appendLine(it) }
+            appendLine("```")
+        }
         appendLine()
         appendLine("> 说明：本报告不含聊天内容、房间密码、媒体数据。")
     }

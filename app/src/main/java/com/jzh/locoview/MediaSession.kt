@@ -543,9 +543,9 @@ class MediaSession(
                     decision.waitMs.toDouble(),
                 )
                 val aheadNs = targetLocalNs - audioLocalNs
-                // 限制未来排帧不超过 45ms，避免高延迟蓝牙/外放音频把 Surface BufferQueue 占满反压硬解器。
-                if (aheadNs > 250_000_000L) System.nanoTime()
-                else System.nanoTime() + aheadNs.coerceAtMost(45_000_000L)
+                // 平滑封顶在 45ms，避免高延迟音频把 Surface BufferQueue 占满反压硬解器；
+                // 不做 250ms 阶跃跳变，防止 aheadNs 在 250ms 附近波动时出现 45ms<->0ms 帧间隔撕裂。
+                System.nanoTime() + aheadNs.coerceIn(0L, 45_000_000L)
             }
             VideoScheduler.Decision.RENDER_NOW -> System.nanoTime()
             VideoScheduler.Decision.RESYNC -> {

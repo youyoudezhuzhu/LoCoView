@@ -1,7 +1,9 @@
 package com.jzh.locoview.tv.ui
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,6 +58,7 @@ import com.jzh.locoview.core.model.DanmakuSettings
 import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.sync.multidevice.SyncMode
+import com.jzh.locoview.tv.TvLogExportServer
 import com.jzh.locoview.tv.TvPrefs
 import kotlinx.coroutines.delay
 
@@ -68,10 +74,12 @@ fun TvSettingsScreen(
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetSyncMode: (SyncMode) -> Unit,
     onUpdateDanmaku: (DanmakuSettings) -> Unit,
+    onBuildDiagnosticsReport: () -> String,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     var editProfileOpen by remember { mutableStateOf(false) }
+    var logExportOpen by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { backFocus.requestFocus() } }
 
@@ -179,6 +187,11 @@ fun TvSettingsScreen(
                             label = "检查版本更新",
                             icon = Icons.Rounded.SystemUpdate,
                             onClick = onCheckUpdate,
+                        )
+                        TvActionChip(
+                            label = "扫码导出日志",
+                            icon = Icons.Rounded.QrCode2,
+                            onClick = { logExportOpen = true },
                         )
                     }
                 }
@@ -322,6 +335,92 @@ fun TvSettingsScreen(
             },
         )
     }
+
+    if (logExportOpen) {
+        TvLogExportDialog(
+            hostIp = addressLabel,
+            reportProvider = onBuildDiagnosticsReport,
+            onDismiss = { logExportOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun TvLogExportDialog(
+    hostIp: String,
+    reportProvider: () -> String,
+    onDismiss: () -> Unit,
+) {
+    var downloadUrl by remember { mutableStateOf<String?>(null) }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(hostIp) {
+        val validIp = hostIp.trim().takeIf { it.isNotEmpty() && !it.contains("未连接") }
+        if (validIp == null) {
+            errorMsg = "当前未连接局域网，无法启动日志导出服务"
+            onDispose { }
+        } else {
+            val server = TvLogExportServer(validIp, reportProvider)
+            runCatching {
+                val url = server.start()
+                downloadUrl = url
+                qrBitmap = TvLogExportServer.generateQrBitmap(url)
+            }.onFailure {
+                errorMsg = "启动日志服务失败：${it.message ?: "未知错误"}"
+            }
+            onDispose { server.stop() }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = TvPalette.InkHigh,
+        title = { Text("扫码下载 TV 诊断日志") },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                when {
+                    errorMsg != null -> {
+                        Text(errorMsg.orEmpty(), color = TvPalette.Coral)
+                    }
+                    qrBitmap != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White,
+                            modifier = Modifier.size(210.dp),
+                        ) {
+                            Image(
+                                bitmap = qrBitmap!!.asImageBitmap(),
+                                contentDescription = "TV 诊断日志下载二维码",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp),
+                            )
+                        }
+                        Text(
+                            text = "请用同一局域网下的手机微信/浏览器扫码下载",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TvPalette.OnInkMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = downloadUrl.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TvPalette.Amber,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = TvPalette.Amber) }
+        },
+    )
 }
 
 @Composable
