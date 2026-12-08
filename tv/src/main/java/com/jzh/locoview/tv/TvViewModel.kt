@@ -251,6 +251,13 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
                             } else if (lastFp != null && fp != lastFp) {
                                 stopWatching()
                                 startWatching()
+                            } else {
+                                val sh = st.summary.sharing
+                                // 旋转/切画质只更新期望尺寸：配置帧里的新 SPS 到达后再原地重建解码器，
+                                // 不再为分辨率变化重启整个会话（重启会黑屏数秒）。
+                                if (sh.captureWidth > 0 && sh.captureHeight > 0) {
+                                    mediaSession?.updateVideoSize(sh.captureWidth, sh.captureHeight)
+                                }
                             }
                         }
                         lastFp = fp
@@ -283,7 +290,8 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     private fun sharingFingerprint(st: RoomState): String? {
         val sh = st.summary.sharing
         if (!sh.active) return null
-        return "${st.sharerId?.value}|${sh.sharerAddress}|${sh.mediaPort}|${sh.captureWidth}x${sh.captureHeight}@${sh.captureFps}|${sh.codecMime}|${sh.audioSampleRate}x${sh.audioChannels}"
+        // 分辨率/帧率不进指纹：旋转或切画质时由配置帧驱动解码器原地重建，不重启会话。
+        return "${st.sharerId?.value}|${sh.sharerAddress}|${sh.mediaPort}|${sh.codecMime}|${sh.audioSampleRate}x${sh.audioChannels}"
     }
 
     fun startWatching() {

@@ -70,7 +70,11 @@ class RoomController(
     private var mediaHub: com.jzh.locoview.media.transport.MediaHub? = null
 
     /** 动态画质调节器（只在共享期间运行）。 */
-    private val adaptive = com.jzh.locoview.media.encoder.AdaptiveQuality()
+    // 弱网自动调节只降码率，不自动降分辨率：分辨率突变会打断所有观看端，
+    // 分辨率只由用户显式选择或屏幕旋转决定。
+    private val adaptive = com.jzh.locoview.media.encoder.AdaptiveQuality(
+        com.jzh.locoview.media.encoder.AdaptiveQuality.Config(allowResolutionDegrade = false),
+    )
     private var qualityJob: Job? = null
     /** 共享端每秒指标采样（只在共享期间运行）。 */
     private var statsJob: Job? = null

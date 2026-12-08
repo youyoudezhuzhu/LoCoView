@@ -4,6 +4,8 @@ import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.diagnostics.DiagnosticsCollector
 import com.jzh.locoview.core.model.SharingState
+import com.jzh.locoview.media.decoder.DecoderReconfigurePolicy
+import com.jzh.locoview.media.decoder.VideoCsdParser
 import com.jzh.locoview.media.decoder.VideoDecoder
 import com.jzh.locoview.media.renderer.AudioPlayer
 import com.jzh.locoview.media.transport.MediaEnvelope
@@ -26,6 +28,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -71,6 +74,17 @@ class MediaSession(
     @Volatile private var audioChannels = 2
     @Volatile private var videoWidth = 0
     @Volatile private var videoHeight = 0
+    /**
+     * 房间控制通道上报的期望尺寸（旋转/切画质）。
+     *
+     * 只用来在 SPS 到达前先按正确方向等待关键帧；解码器真正使用的尺寸以 SPS 解析结果为准。
+     * 记住最后一次上报值，避免房间状态每次因聊天/成员变化重发时把 SPS 解析出的尺寸覆盖回去。
+     */
+    @Volatile private var hintWidth = 0
+    @Volatile private var hintHeight = 0
+    /** 当前解码器实际配置的尺寸；与 [videoWidth]/[videoHeight] 不一致时需要在配置帧到达后重建。 */
+    @Volatile private var decoderWidth = 0
+    @Volatile private var decoderHeight = 0
     @Volatile private var videoMime = "video/avc"
     @Volatile private var waitingForKeyFrame = true
     /** 编码器下发的 SPS/PPS/VPS（Annex-B），用于正确配置解码器。 */
@@ -92,6 +106,9 @@ class MediaSession(
     private val audioFramesWritten = AtomicLong(0)
     private val lastMediaPacketAtMs = AtomicLong(0L)
     private val lastResubscribeAtMs = AtomicLong(0L)
+    /** 关键帧请求节流：解码器卡住时每帧都请求会把共享端刷爆，合并成 500ms 一次。 */
+    private val lastKeyFrameRequestAtMs = AtomicLong(0L)
+    private val keyFrameRequestScheduled = AtomicBoolean(false)
     @Volatile private var activeUserId: String? = null
     private var renderLoopJob: Job? = null
     private var clockRefreshJob: Job? = null
@@ -153,6 +170,8 @@ class MediaSession(
         videoMime = sharing.codecMime.ifBlank { "video/avc" }
         videoWidth = sharing.captureWidth
         videoHeight = sharing.captureHeight
+        hintWidth = videoWidth
+        hintHeight = videoHeight
 
         val rc = RoomClock(clock, clockSync, profile)
         rc.refresh()
@@ -170,6 +189,8 @@ class MediaSession(
         activeUserId = userId
         lastMediaPacketAtMs.set(clock.millis())
         lastResubscribeAtMs.set(0L)
+        lastKeyFrameRequestAtMs.set(0L)
+        keyFrameRequestScheduled.set(false)
         if (host != null && ticket != null && userId != null) {
             var attempt = 0
             while (generation.get() == myGen) {
@@ -366,6 +387,29 @@ class MediaSession(
         }
     }
 
+    /**
+     * 房间里的共享参数更新（旋转/切画质）时调用，**不重启接收会话**。
+     *
+     * 真正的解码器重建由紧随其后的配置帧驱动：SPS 里带着权威尺寸，
+     * 先解析再重建才能保证不会把新码流灌进旧尺寸的解码器。
+     * 这里只更新期望尺寸并让旧解码器先停下等关键帧，避免两者之间解码 P 帧花屏。
+     */
+    fun updateVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        // 房间状态会因聊天/成员变化反复重发；只有尺寸真的变了才处理。
+        if (width == hintWidth && height == hintHeight) return
+        hintWidth = width
+        hintHeight = height
+        // 先按房间上报的尺寸等待关键帧（不抢 decoderLock）；
+        // 解码器重建后使用配置帧里 SPS 解析出的权威尺寸。
+        videoWidth = width
+        videoHeight = height
+        if (decoder != null && (decoderWidth != width || decoderHeight != height)) {
+            waitingForKeyFrame = true
+            requestKeyFrameInternal()
+        }
+    }
+
     private fun initDecoder() {
         synchronized(decoderLock) { initDecoderLocked() }
     }
@@ -393,9 +437,12 @@ class MediaSession(
         try {
             dec.configure(videoMime, w, h, csd = csd)
             decoder = dec
+            decoderWidth = w
+            decoderHeight = h
             waitingForKeyFrame = true
             pendingResync = false
             lastSubmittedPtsNanos = 0
+            framePacer.reset()
             requestKeyFrameInternal()
             L.i(TAG, "解码器就绪 ${w}x$h $videoMime")
         } catch (t: Throwable) {
@@ -521,12 +568,37 @@ class MediaSession(
             }
 
             if (frame.config) {
-                val firstCsd = csd.isEmpty()
+                val previousCsd = csd
+                // 共享端旋转/切画质/换片源后会下发新的 SPS/PPS；尺寸以 SPS 为准。
+                val parsed = VideoCsdParser.parseSize(videoMime, frame.payload)
+                if (parsed != null) {
+                    videoWidth = parsed.width
+                    videoHeight = parsed.height
+                }
+                val csdChanged = previousCsd.isEmpty() ||
+                    !(previousCsd.size == 1 && previousCsd[0].contentEquals(frame.payload))
                 csd = listOf(frame.payload)
-                // 解码器若在拿到 SPS/PPS 之前就初始化了，且还没输出过画面，则用真实 CSD 重建。
-                if (firstCsd && metrics.framesRendered == 0L) {
+                val active = decoder
+                // 尺寸变了（或首次拿到真实 CSD）就必须重建解码器；
+                // 把新 SPS/PPS 当作带内数据喂给按旧尺寸配置的硬件解码器会直接卡死。
+                val rebuild = DecoderReconfigurePolicy.needsRebuild(
+                    hasDecoder = active != null,
+                    configuredWidth = decoderWidth,
+                    configuredHeight = decoderHeight,
+                    streamWidth = videoWidth,
+                    streamHeight = videoHeight,
+                    csdChanged = csdChanged,
+                    framesRendered = metrics.framesRendered,
+                )
+                if (rebuild) {
+                    if (videoWidth != decoderWidth || videoHeight != decoderHeight) {
+                        L.i(TAG, "视频尺寸变化 ${decoderWidth}x$decoderHeight → ${videoWidth}x$videoHeight，重建解码器")
+                    } else {
+                        L.i(TAG, "收到新的解码配置，重建解码器")
+                    }
                     initDecoderLocked()
-                    if (decoder !== dec) return
+                    // 新解码器已经用新 CSD 配置，等紧随其后的 IDR；不要把新 CSD 再塞给旧解码器。
+                    if (decoder !== active) return
                 }
                 decoder?.submitFrame(frame.payload, 0L, keyFrame = true, config = true)
                 return
@@ -545,6 +617,9 @@ class MediaSession(
             if (!submitted) {
                 L.w(TAG, "解码器未接收该帧(key=${frame.keyFrame}, ${frame.payload.size}B)，等待下一个关键帧以避免花屏")
                 waitingForKeyFrame = true
+                // 连关键帧都塞不进输入队列，说明解码器内部已经卡住（缓冲全被占住）。
+                // flush 一次把所有输入/输出缓冲归还，否则后续关键帧也进不去，画面永久停住。
+                if (frame.keyFrame) dec.reset()
                 requestKeyFrameInternal()
             }
         }
@@ -591,6 +666,26 @@ class MediaSession(
     }
 
     private fun requestKeyFrameInternal() {
+        val now = clock.millis()
+        val prev = lastKeyFrameRequestAtMs.get()
+        val waitMs = prev + KEYFRAME_REQUEST_INTERVAL_MS - now
+        if (waitMs > 0L) {
+            // 被节流的请求合并成一次「尾部请求」：解码器刚重建时不会白等一个完整间隔。
+            if (!keyFrameRequestScheduled.compareAndSet(false, true)) return
+            scope.launch(Dispatchers.IO) {
+                delay(waitMs)
+                keyFrameRequestScheduled.set(false)
+                if (!decodeRunning) return@launch
+                lastKeyFrameRequestAtMs.set(clock.millis())
+                deliverKeyFrameRequest()
+            }
+            return
+        }
+        if (!lastKeyFrameRequestAtMs.compareAndSet(prev, now)) return
+        deliverKeyFrameRequest()
+    }
+
+    private fun deliverKeyFrameRequest() {
         requestKeyFrameViaSubscriber()
         onNeedKeyFrame()
     }
@@ -687,6 +782,8 @@ class MediaSession(
             lastSubmittedPtsNanos = 0
             lastDecodedPtsNanos = -1
             csd = emptyList()
+            decoderWidth = 0
+            decoderHeight = 0
         }
         runCatching { audio?.release() }
         audio = null
@@ -701,5 +798,8 @@ class MediaSession(
         L.i(TAG, "媒体接收已停止")
     }
 
-    private companion object { const val TAG = "MediaSession" }
+    private companion object {
+        const val TAG = "MediaSession"
+        const val KEYFRAME_REQUEST_INTERVAL_MS = 500L
+    }
 }

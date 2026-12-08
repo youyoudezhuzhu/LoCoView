@@ -20,6 +20,7 @@ import com.jzh.locoview.media.encoder.VideoEncoderConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 屏幕共享完整管线：授权 → 采集 → 编码 → 音频 → 帧回调。
@@ -51,6 +52,11 @@ class ScreenSharePipeline(
 ) {
     private val capture = ScreenCaptureController(context)
     private var encoder: ScreenVideoEncoder? = null
+    /**
+     * 编码器代数：重建编码器后，旧编码器可能还有 1~2 帧在回调途中。
+     * 用代数把迟到的旧帧丢弃，避免新流里混进旧尺寸的帧导致观看端解码器卡死。
+     */
+    private val encoderGeneration = AtomicInteger(0)
     private var audio: InternalAudioCapture? = null
     private var audioThread: Thread? = null
 
@@ -151,7 +157,7 @@ class ScreenSharePipeline(
         } else {
             config
         }
-        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+        val enc = createEncoder()
         val negotiated = enc.start(startConfig, metrics.width, metrics.height)
         blackHeuristic?.updateSize(negotiated.width, negotiated.height)
         encoder = enc
@@ -205,7 +211,7 @@ class ScreenSharePipeline(
         blackHeuristic = null
         _blackScreen.value = false
 
-        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+        val enc = createEncoder()
         val negotiated = enc.start(config, metrics.width, metrics.height)
         encoder = enc
         val surface: Surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
@@ -319,6 +325,14 @@ class ScreenSharePipeline(
     private fun projectionForAudio(): android.media.projection.MediaProjection =
         capture.requireProjection()
 
+    /** 创建编码器并绑定当前代数；旧代数编码器迟到的输出会被丢弃。 */
+    private fun createEncoder(): ScreenVideoEncoder {
+        val generation = encoderGeneration.incrementAndGet()
+        return ScreenVideoEncoder(clock) { data: ByteArray, ts: Long, key: Boolean, cfg: Boolean ->
+            if (generation == encoderGeneration.get()) emitVideo(data, ts, key, cfg)
+        }
+    }
+
     /** 所有编码帧的统一出口：先做黑屏启发式统计，再交给真正的消费者。 */
     private fun emitVideo(data: ByteArray, captureNanos: Long, keyFrame: Boolean, config: Boolean) {
         if (!config) {
@@ -375,11 +389,26 @@ class ScreenSharePipeline(
     }
 
     /** 旋转稳定后检查尺寸；只有真的变了才重建，避免无谓打断编码。 */
-    private val rotationCheck = Runnable {
+    private val rotationCheck: Runnable = Runnable {
         val executor = rotationExecutor ?: return@Runnable
         executor.execute {
             if (!started || patternMode) return@execute
+            val first = capture.screenMetrics()
+            if (first.width == lastDisplayWidth && first.height == lastDisplayHeight) return@execute
+            // 旋转动画期间 DisplayListener 会反复回调，尺寸可能还是过渡值。
+            // 隔 300ms 再采一次，两次一致才重建；否则重新排队——
+            // 连环重建会让每个观看者反复断流、黑屏、请求关键帧。
+            try {
+                Thread.sleep(ROTATION_SETTLE_MS)
+            } catch (_: InterruptedException) {
+                return@execute
+            }
+            if (!started || patternMode) return@execute
             val m = capture.screenMetrics()
+            if (m.width != first.width || m.height != first.height) {
+                rotationHandler.postDelayed(rotationCheck, ROTATION_DEBOUNCE_MS)
+                return@execute
+            }
             if (m.width == lastDisplayWidth && m.height == lastDisplayHeight) return@execute
             val base = config ?: return@execute
             val (targetW, targetH) = RotationSizing.target(base, m.width, m.height)
@@ -437,11 +466,12 @@ class ScreenSharePipeline(
         // 失效，之后既不能重建也不能继续采集。改为原地 resize + 换 Surface。
         val old = encoder
         encoder = null
+        encoderGeneration.incrementAndGet()
         runCatching { old?.stop() }
 
         var newEnc: ScreenVideoEncoder? = null
         val result = runCatching {
-            val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+            val enc = createEncoder()
             newEnc = enc
             val negotiated = enc.start(target, metrics.width, metrics.height)
             val surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
@@ -491,7 +521,7 @@ class ScreenSharePipeline(
 
     /** 恢复原配置；成功返回 true。 */
     private fun rollback(base: SourceConfig, metrics: ScreenCaptureController.ScreenMetrics): Boolean {
-        val enc = ScreenVideoEncoder(clock) { data, ts, key, cfg -> emitVideo(data, ts, key, cfg) }
+        val enc = createEncoder()
         return runCatching {
             val n = enc.start(base, metrics.width, metrics.height)
             val surface = enc.surface ?: error("编码器初始化失败")
@@ -538,6 +568,7 @@ class ScreenSharePipeline(
         audio = null
         stopTestSources()
         runCatching { capture.release() }
+        encoderGeneration.incrementAndGet()
         runCatching { encoder?.stop() }
         encoder = null
         L.i(TAG, "屏幕共享管线已停止")
@@ -559,6 +590,7 @@ class ScreenSharePipeline(
         }
         audio = null
         runCatching { capture.release() }
+        encoderGeneration.incrementAndGet()
         runCatching { encoder?.stop() }
         encoder = null
         _blackScreen.value = false
@@ -591,5 +623,7 @@ class ScreenSharePipeline(
     private companion object {
         const val TAG = "ScreenSharePipeline"
         const val ROTATION_DEBOUNCE_MS = 650L
+        /** 旋转动画结束后再等一小段，确认尺寸不再变化才重建编码器。 */
+        const val ROTATION_SETTLE_MS = 300L
     }
 }

@@ -42,6 +42,13 @@ class AdaptiveQuality(private val config: Config = Config()) {
         val minSampleFrames: Long = 60,
         /** 降到这个高度就停止降分辨率。 */
         val fallbackHeight: Int = 720,
+        /**
+         * 是否允许自动降分辨率。
+         *
+         * 产品默认关闭：分辨率变化会让所有观看端重建解码器（电视芯片尤其慢），
+         * 用户也会觉得"画面自己在跳"。弱网只降码率；分辨率由用户显式选择/旋转决定。
+         */
+        val allowResolutionDegrade: Boolean = true,
     )
 
     /** 当前生效的编码参数；[maxBitrateBps] 是恢复时的上限。 */
@@ -131,6 +138,7 @@ class AdaptiveQuality(private val config: Config = Config()) {
             lastChangeMs = nowMs
             return Decision.Bitrate(newBitrate)
         }
+        if (!config.allowResolutionDegrade) return Decision.Keep
         val shortSide = minOf(settings.width, settings.height)
         if (shortSide > config.fallbackHeight && settings.width > 0 && settings.height > 0) {
             val scale = config.fallbackHeight.toDouble() / shortSide.toDouble()

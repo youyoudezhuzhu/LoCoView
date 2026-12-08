@@ -80,6 +80,23 @@ class AdaptiveQualityTest {
     }
 
     @Test
+    fun `resolution degrade can be disabled while bitrate floor is respected`() {
+        val q = AdaptiveQuality(
+            AdaptiveQuality.Config(
+                degradeStreak = 2,
+                cooldownMs = 5_000,
+                minSampleFrames = 10,
+                allowResolutionDegrade = false,
+            )
+        )
+        val floored = base.copy(bitrateBps = 1_500_000)
+        q.update(10_000, floored, mapOf("a" to Sample(0, 0)))
+        q.update(12_000, floored, mapOf("a" to Sample(50, 50)))
+        // 码率已到底且明确禁止自动降分辨率 → 保持现状，不重建编码器
+        assertSame(Decision.Keep, q.update(14_000, floored, mapOf("a" to Sample(100, 100))))
+    }
+
+    @Test
     fun `stable samples recover bitrate slowly and stop at ceiling`() {
         val q = governor()
         val low = base.copy(bitrateBps = 6_000_000)

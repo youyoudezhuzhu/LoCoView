@@ -5,6 +5,8 @@ import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.MonotonicClock
 import com.jzh.locoview.core.model.SharingState
+import com.jzh.locoview.media.decoder.DecoderReconfigurePolicy
+import com.jzh.locoview.media.decoder.VideoCsdParser
 import com.jzh.locoview.media.decoder.VideoDecoder
 import com.jzh.locoview.media.renderer.AudioPlayer
 import com.jzh.locoview.media.transport.MediaReceiver
@@ -53,6 +55,12 @@ class TvMediaSession(
     @Volatile private var audioChannels = 2
     @Volatile private var videoWidth = 0
     @Volatile private var videoHeight = 0
+    /** 房间控制通道上报的期望尺寸；解码器真正尺寸以 SPS 解析为准。 */
+    @Volatile private var hintWidth = 0
+    @Volatile private var hintHeight = 0
+    /** 当前解码器实际配置的尺寸；与 [videoWidth]/[videoHeight] 不一致时需要在配置帧到达后重建。 */
+    @Volatile private var decoderWidth = 0
+    @Volatile private var decoderHeight = 0
     @Volatile private var videoMime = "video/avc"
     @Volatile private var waitingForKeyFrame = true
     @Volatile private var csd: List<ByteArray> = emptyList()
@@ -114,6 +122,8 @@ class TvMediaSession(
         videoMime = sharing.codecMime.ifBlank { "video/avc" }
         videoWidth = sharing.captureWidth
         videoHeight = sharing.captureHeight
+        hintWidth = videoWidth
+        hintHeight = videoHeight
 
         val rc = RoomClock(clock, clockSync, profile)
         rc.refresh()
@@ -251,6 +261,26 @@ class TvMediaSession(
         }
     }
 
+    /**
+     * 房间共享参数更新（旋转/切画质）时调用，不重启接收会话。
+     * 解码器重建由随后的配置帧驱动（SPS 里的尺寸才是权威值）。
+     */
+    fun updateVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        // 房间状态会因聊天/成员变化反复重发；只有尺寸真的变了才处理。
+        if (width == hintWidth && height == hintHeight) return
+        hintWidth = width
+        hintHeight = height
+        // 先按房间上报的尺寸等待关键帧（不抢 decoderLock）；
+        // 解码器重建后使用配置帧里 SPS 解析出的权威尺寸。
+        videoWidth = width
+        videoHeight = height
+        if (decoder != null && (decoderWidth != width || decoderHeight != height)) {
+            waitingForKeyFrame = true
+            requestKeyFrameViaSubscriber()
+        }
+    }
+
     private fun initDecoderLocked() {
         val w = videoWidth
         val h = videoHeight
@@ -274,6 +304,8 @@ class TvMediaSession(
         try {
             dec.configure(videoMime, w, h, csd = csd)
             decoder = dec
+            decoderWidth = w
+            decoderHeight = h
             waitingForKeyFrame = true
             pendingResync = false
             lastSubmittedPtsNanos = 0
@@ -293,6 +325,8 @@ class TvMediaSession(
                 try {
                     retryDec.configure(videoMime, w, h, csd = csd)
                     decoder = retryDec
+                    decoderWidth = w
+                    decoderHeight = h
                     waitingForKeyFrame = true
                     pendingResync = false
                     lastSubmittedPtsNanos = 0
@@ -431,8 +465,41 @@ class TvMediaSession(
                 requestKeyFrameViaSubscriber()
             }
             if (frame.config) {
+                val previousCsd = csd
+                // 共享端旋转/切画质/换片源后会下发新的 SPS/PPS；尺寸以 SPS 为准。
+                val parsed = VideoCsdParser.parseSize(videoMime, frame.payload)
+                if (parsed != null) {
+                    videoWidth = parsed.width
+                    videoHeight = parsed.height
+                }
+                val csdChanged = previousCsd.isEmpty() ||
+                    !(previousCsd.size == 1 && previousCsd[0].contentEquals(frame.payload))
                 csd = listOf(frame.payload)
-                // 已有解码器时直接送入带内 SPS/PPS 配置帧，避免首次收到 CSD 时无意义销毁重建 OMX 解码器。
+                val active = decoder
+                // 尺寸变了（或首次拿到真实 CSD）就必须重建解码器；
+                // 把新 SPS/PPS 当作带内数据喂给按旧尺寸配置的 OMX 解码器会直接卡死。
+                val rebuild = DecoderReconfigurePolicy.needsRebuild(
+                    hasDecoder = active != null,
+                    configuredWidth = decoderWidth,
+                    configuredHeight = decoderHeight,
+                    streamWidth = videoWidth,
+                    streamHeight = videoHeight,
+                    csdChanged = csdChanged,
+                    framesRendered = metrics.framesRendered,
+                    // OMX 电视解码器销毁重建代价高：首段 CSD 带内下发即可，
+                    // 只有尺寸真的变了才重建。
+                    rebuildOnInitialCsd = false,
+                )
+                if (rebuild) {
+                    if (videoWidth != decoderWidth || videoHeight != decoderHeight) {
+                        L.i(TAG, "视频尺寸变化 ${decoderWidth}x$decoderHeight → ${videoWidth}x$videoHeight，重建解码器")
+                    } else {
+                        L.i(TAG, "收到新的解码配置，重建解码器")
+                    }
+                    initDecoderLocked()
+                    if (decoder !== active) return
+                }
+                // 尺寸未变时直接送入带内 SPS/PPS，避免无意义销毁重建 OMX 解码器。
                 decoder?.submitFrame(frame.payload, 0L, keyFrame = true, config = true)
                 return
             }
@@ -444,6 +511,8 @@ class TvMediaSession(
             val submitted = dec.submitFrame(frame.payload, monotonicPts(rawMediaNs), frame.keyFrame, config = false)
             if (!submitted) {
                 waitingForKeyFrame = true
+                // 连关键帧都塞不进输入队列，说明解码器内部已经卡住；flush 归还缓冲再等 IDR。
+                if (frame.keyFrame) dec.reset()
                 requestKeyFrameViaSubscriber()
             }
         }
@@ -634,6 +703,8 @@ class TvMediaSession(
             pendingResync = false
             lastSubmittedPtsNanos = 0
             csd = emptyList()
+            decoderWidth = 0
+            decoderHeight = 0
         }
         runCatching { audio?.release() }
         audio = null

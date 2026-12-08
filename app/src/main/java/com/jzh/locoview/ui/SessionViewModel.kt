@@ -128,6 +128,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private val mediaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var controller: RoomController? = null
     private var mediaSession: MediaSession? = null
+    /** 串行化观看会话的启动/停止：旧订阅必须先发完 UNSUBSCRIBE，新会话再 SUBSCRIBE。 */
+    private var sessionLifecycleJob: Job? = null
     private var observerJobs: List<Job> = emptyList()
     private var leaving = false
 
@@ -364,15 +366,20 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                     if (st != null) {
                         val sh = st.summary.sharing
                         val fp = if (sh.active && st.sharerId?.value != selfId) {
-                            "${st.sharerId?.value}|${sh.sharerAddress}|${sh.mediaPort}|${sh.captureWidth}x${sh.captureHeight}@${sh.captureFps}|${sh.codecMime}|${sh.audioSampleRate}x${sh.audioChannels}"
+                            // 只包含「必须重建会话」的参数：共享者、地址、端口、编码格式、音频参数。
+                            // 分辨率/帧率不进指纹——旋转或切画质时由配置帧驱动解码器原地重建，不再重启整个会话。
+                            "${st.sharerId?.value}|${sh.sharerAddress}|${sh.mediaPort}|${sh.codecMime}|${sh.audioSampleRate}x${sh.audioChannels}"
                         } else null
                         if (mediaSession != null) {
                             if (fp == null) {
                                 stopWatching()
                             } else if (lastSharingFingerprint != null && fp != lastSharingFingerprint) {
-                                // 共享者断联恢复/换网改 IP/旋转/切画质后参数变化：自动重启接收端，无需退房重进。
+                                // 共享者断联恢复/换网改 IP/切编码格式：重启接收端。
                                 stopWatching()
                                 startWatching()
+                            } else if (sh.captureWidth > 0 && sh.captureHeight > 0) {
+                                // 旋转/切画质：只更新期望尺寸，解码器等下一条 SPS 到达后再重建。
+                                mediaSession?.updateVideoSize(sh.captureWidth, sh.captureHeight)
                             }
                         }
                         lastSharingFingerprint = fp
@@ -502,9 +509,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         session.onError = { msg -> _events.tryEmit(UiEvent.Message(msg)) }
         mediaSession = session
         _room.value = _room.value.copy(watching = true, shareInfo = null)
+        val prevJob = sessionLifecycleJob
         // 订阅媒体流要发 UDP：在 Android 上不能在主线程做网络 IO
         // （否则 NetworkOnMainThreadException，观看必然失败）。
-        viewModelScope.launch(Dispatchers.IO) {
+        sessionLifecycleJob = mediaScope.launch(Dispatchers.IO) {
+            // 关键：必须等旧会话完全释放（发完 UNSUBSCRIBE、关掉解码器）再订阅。
+            // 否则旧会话迟到的 UNSUBSCRIBE 会把新订阅从共享端移除，表现为换分辨率后画面永久卡住。
+            runCatching { prevJob?.join() }
+            if (mediaSession !== session) return@launch
             session.start(
                 port = sharing.mediaPort,
                 sharing = sharing,
@@ -525,7 +537,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             session.markStopping()
             // MediaSubscriber.close() 会发 UDP UNSUBSCRIBE，AudioPlayer.release() 会 join 写线程，
             // 放到 IO 线程避免主线程 NetworkOnMainThreadException 与卡顿。
-            mediaScope.launch(Dispatchers.IO) {
+            val prevJob = sessionLifecycleJob
+            sessionLifecycleJob = mediaScope.launch(Dispatchers.IO) {
+                runCatching { prevJob?.join() }
                 runCatching { session.stop() }
             }
         }
