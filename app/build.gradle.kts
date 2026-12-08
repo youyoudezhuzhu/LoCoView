@@ -31,8 +31,8 @@ android {
         applicationId = "com.jzh.locoview"
         minSdk = 29
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.1.0-alpha.25"
+        versionCode = 26
+        versionName = "0.1.0-alpha.26"
         vectorDrawables { useSupportLibrary = true }
     }
     signingConfigs {
