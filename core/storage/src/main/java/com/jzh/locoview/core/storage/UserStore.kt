@@ -52,6 +52,8 @@ class UserStore(private val context: Context) {
         val RECENT_AVATARS = stringPreferencesKey("recent_avatars")
         /** 局域网去中心化浏览器门户开关（默认开启，无连接时几乎零开销）。 */
         val WEB_PORTAL_ENABLED = booleanPreferencesKey("web_portal_enabled")
+        /** TV 端渲染步调模式：VSYNC（默认，VSync 相位吸附） / IMMEDIATE（即时直出，排查补帧冲突）。 */
+        val TV_RENDER_MODE = stringPreferencesKey("tv_render_mode")
     }
 
     /** 首次启动时生成身份；之后只读。 */
@@ -160,6 +162,14 @@ class UserStore(private val context: Context) {
 
     suspend fun setWebPortalEnabled(value: Boolean) {
         context.userDataStore.edit { it[Keys.WEB_PORTAL_ENABLED] = value }
+    }
+
+    /** TV 端渲染步调模式：VSYNC / IMMEDIATE。 */
+    val tvRenderMode: Flow<String> =
+        context.userDataStore.data.map { it[Keys.TV_RENDER_MODE] ?: "VSYNC" }
+
+    suspend fun setTvRenderMode(value: String) {
+        context.userDataStore.edit { it[Keys.TV_RENDER_MODE] = value }
     }
 
     /**

@@ -51,10 +51,22 @@ enum class TvQualityPreset(val label: String, val wirePreset: String) {
     ORIGINAL("原画", "ORIGINAL"),
 }
 
+/** TV 端渲染步调模式：默认 VSync 相位吸附，即时直出用于兼容/排查老电视补帧冲突。 */
+enum class TvRenderMode(val label: String) {
+    VSYNC("VSync 对齐"),
+    IMMEDIATE("即时直出");
+
+    companion object {
+        fun fromName(raw: String?): TvRenderMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: VSYNC
+    }
+}
+
 data class TvPrefs(
     val displayMode: MessageDisplayMode = MessageDisplayMode.LIVE,
     val danmaku: DanmakuSettings = DanmakuSettings(fontSizeSp = 18, showNickname = true),
     val syncMode: SyncMode = SyncMode.SYNC,
+    val renderMode: TvRenderMode = TvRenderMode.VSYNC,
 )
 
 data class TvRoomUiState(
@@ -140,6 +152,13 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             userStore.syncMode.collect { raw ->
                 _prefs.value = _prefs.value.copy(syncMode = SyncMode.fromName(raw))
+            }
+        }
+        viewModelScope.launch {
+            userStore.tvRenderMode.collect { raw ->
+                val mode = TvRenderMode.fromName(raw)
+                _prefs.value = _prefs.value.copy(renderMode = mode)
+                mediaSession?.setImmediateRender(mode == TvRenderMode.IMMEDIATE)
             }
         }
         scanner.start()
@@ -256,7 +275,7 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
                                 // 旋转/切画质只更新期望尺寸：配置帧里的新 SPS 到达后再原地重建解码器，
                                 // 不再为分辨率变化重启整个会话（重启会黑屏数秒）。
                                 if (sh.captureWidth > 0 && sh.captureHeight > 0) {
-                                    mediaSession?.updateVideoSize(sh.captureWidth, sh.captureHeight)
+                                    mediaSession?.updateVideoSize(sh.captureWidth, sh.captureHeight, sh.captureFps)
                                 }
                             }
                         }
@@ -303,6 +322,8 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
             scope = mediaScope,
             clock = clock,
             profile = SyncProfile.of(_prefs.value.syncMode),
+            context = getApplication(),
+            immediateRender = _prefs.value.renderMode == TvRenderMode.IMMEDIATE,
         )
         session.onError = { msg -> _events.tryEmit(TvUiEvent.Message(msg)) }
         mediaSession = session
@@ -378,6 +399,12 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { userStore.setSyncMode(mode.name) }
     }
 
+    fun setRenderMode(mode: TvRenderMode) {
+        _prefs.value = _prefs.value.copy(renderMode = mode)
+        mediaSession?.setImmediateRender(mode == TvRenderMode.IMMEDIATE)
+        viewModelScope.launch { userStore.setTvRenderMode(mode.name) }
+    }
+
     fun updateDanmaku(settings: DanmakuSettings) {
         viewModelScope.launch { userStore.setDanmaku(settings) }
     }
@@ -422,6 +449,7 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         val r = _room.value.room
         appendLine("房间: ${r?.summary?.name ?: "未加入"}")
         appendLine("同步模式: ${_prefs.value.syncMode.labelZh}")
+        appendLine("渲染步调: ${_prefs.value.renderMode.label}")
         appendLine("生成时间(单调 ms): ${clock.millis()}")
         appendLine()
         val d = mediaSession?.diagnostics(includeNativeHeap = true)

@@ -162,6 +162,7 @@ private fun TvApp(viewModel: TvViewModel) {
                     onCheckUpdate = { viewModel.checkForUpdates(manual = true) },
                     onSetDisplayMode = viewModel::setDisplayMode,
                     onSetSyncMode = viewModel::setSyncMode,
+                    onSetRenderMode = viewModel::setRenderMode,
                     onUpdateDanmaku = viewModel::updateDanmaku,
                     onBuildDiagnosticsReport = viewModel::buildDiagnosticsReport,
                     onBack = { route = TvRoute.HOME },

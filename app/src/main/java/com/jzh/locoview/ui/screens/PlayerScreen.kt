@@ -97,6 +97,7 @@ import com.jzh.locoview.core.model.Member
 import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.core.model.RoomRole
 import com.jzh.locoview.sync.multidevice.SyncMetrics
+import com.jzh.locoview.sync.video.DisplayRefreshHelper
 import com.jzh.locoview.ui.AppPreferences
 import com.jzh.locoview.ui.RoomUiState
 import com.jzh.locoview.ui.components.Avatar
@@ -320,6 +321,7 @@ fun PlayerScreen(
         view.keepScreenOn = true
         onDispose {
             view.keepScreenOn = false
+            DisplayRefreshHelper.restoreDisplayMode(activityWindow)
             // 退出全屏播放器时恢复系统自动亮度。
             activityWindow?.let { win ->
                 win.attributes = win.attributes.apply {
@@ -332,6 +334,13 @@ fun PlayerScreen(
     val room = state.room
     val members = room?.members.orEmpty()
     val sharing = room?.summary?.sharing
+    val sourceFps = sharing?.captureFps ?: 0
+    LaunchedEffect(activityWindow, sourceFps) {
+        if (sourceFps in 15..240) {
+            DisplayRefreshHelper.applyPreferredDisplayMode(activityWindow, sourceFps)
+        }
+    }
+    var danmakuVerifyOn by remember { mutableStateOf(false) }
     val aspect = remember(sharing?.captureWidth, sharing?.captureHeight) {
         val w = sharing?.captureWidth ?: 0
         val h = sharing?.captureHeight ?: 0
@@ -622,6 +631,12 @@ fun PlayerScreen(
                     .fillMaxWidth(0.62f),
             )
         }
+        if (danmakuVerifyOn) {
+            DanmakuVerifyOverlay(
+                labelPrefix = "手机端 · ${sourceFps.takeIf { it > 0 } ?: 60}fps",
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // 顶部控制
         AnimatedVisibility(
@@ -743,6 +758,22 @@ fun PlayerScreen(
                     .padding(top = 26.dp, bottom = 14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (danmakuVerifyOn) LcPalette.Amber.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.14f)
+                            )
+                            .clickable { danmakuVerifyOn = !danmakuVerifyOn }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = if (danmakuVerifyOn) "停止测流畅" else "测流畅",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (danmakuVerifyOn) LcPalette.Amber else Color.White.copy(alpha = 0.85f),
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     DisplayModePicker(current = prefs.displayMode, onChange = onSetDisplayMode)
                 }
@@ -1068,7 +1099,7 @@ private data class FlyingDanmaku(
     val sender: String,
     val body: String,
     val lane: Int,
-    val bornMs: Long,
+    val bornNs: Long,
     val senderWidthPx: Float,
     val totalWidthPx: Float,
 )
@@ -1087,18 +1118,22 @@ internal fun DanmakuOverlay(
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             color = android.graphics.Color.WHITE
-            setShadowLayer(4f, 1.5f, 1.5f, 0xCC000000.toInt())
         }
     }
     val senderPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             color = 0xFFF5B759.toInt() // 暖琥珀色，突出发送者名字
-            setShadowLayer(4f, 1.5f, 1.5f, 0xCC000000.toInt())
+        }
+    }
+    val shadowPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            color = 0xC0000000.toInt()
         }
     }
     var size by remember { mutableStateOf(IntSize.Zero) }
-    var frame by remember { mutableLongStateOf(0L) }
+    var frameNs by remember { mutableLongStateOf(0L) }
 
     val fontPx = with(density) { settings.fontSizeSp.sp.toPx() }
     val lineHeight = fontPx * 1.55f
@@ -1109,6 +1144,8 @@ internal fun DanmakuOverlay(
         bodyPaint.alpha = a
         senderPaint.textSize = fontPx
         senderPaint.alpha = a
+        shadowPaint.textSize = fontPx
+        shadowPaint.alpha = (a * 3) / 4
     }
 
     val areaFraction = when (settings.area) {
@@ -1133,7 +1170,10 @@ internal fun DanmakuOverlay(
             seeded = true
             return@LaunchedEffect
         }
+        val alive = messages.mapTo(HashSet(messages.size)) { it.id }
+        seen.retainAll(alive)
         val fresh = messages.filter { seen.add(it.id) }.takeLast(8)
+        val baseNs = if (frameNs > 0L) frameNs else System.nanoTime()
         fresh.forEachIndexed { index, message ->
             val senderPrefix = if (settings.showNickname && message.senderNickname.isNotBlank()) {
                 "${message.senderNickname}："
@@ -1148,7 +1188,7 @@ internal fun DanmakuOverlay(
                 sender = senderPrefix,
                 body = body,
                 lane = lane,
-                bornMs = SystemClock.uptimeMillis() + index * 220L,
+                bornNs = baseNs + index * 220_000_000L,
                 senderWidthPx = senderW,
                 totalWidthPx = senderW + bodyW,
             )
@@ -1156,26 +1196,30 @@ internal fun DanmakuOverlay(
         if (items.size > 80) items.subList(0, items.size - 80).clear()
     }
 
-    LaunchedEffect(Unit) {
+    val hasItems = items.isNotEmpty()
+    LaunchedEffect(hasItems) {
+        if (!hasItems) return@LaunchedEffect
         while (true) {
-            withFrameNanos { frame = it }
+            withFrameNanos { frameNs = it }
         }
     }
 
-    LaunchedEffect(speed, size.width) {
+    LaunchedEffect(speed, size.width, hasItems) {
+        if (!hasItems) return@LaunchedEffect
         while (true) {
             delay(700)
-            val now = SystemClock.uptimeMillis()
+            val nowNs = if (frameNs > 0L) frameNs else System.nanoTime()
             val safeSpeed = speed.coerceAtLeast(40f)
             items.removeAll { item ->
-                val maxLife = ((size.width + item.totalWidthPx + 64f) / safeSpeed * 1000f).toLong()
-                now - item.bornMs > maxLife
+                val maxLifeNs = ((size.width + item.totalWidthPx + 64f) / safeSpeed * 1e9f).toLong()
+                nowNs - item.bornNs > maxLifeNs
             }
         }
     }
 
     Canvas(modifier.onSizeChanged { size = it }) {
-        val now = SystemClock.uptimeMillis()
+        // 严格使用 Choreographer VSync frameNs（零相位抖动），不再混用 uptimeMillis。
+        val nowNs = if (frameNs > 0L) frameNs else System.nanoTime()
         val w = this.size.width
         val h = this.size.height
         if (w <= 0 || h <= 0) return@Canvas
@@ -1183,22 +1227,128 @@ internal fun DanmakuOverlay(
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             items.forEach { item ->
-                val elapsed = (now - item.bornMs) / 1000f
+                val elapsed = (nowNs - item.bornNs) / 1e9f
                 if (elapsed < 0f) return@forEach
-                val x = w - elapsed * settings.speedPxPerSec * (w / 1080f).coerceIn(0.6f, 1.8f)
+                val x = w - elapsed * speed
                 if (x + item.totalWidthPx < 0f) return@forEach
                 val lane = (item.lane % lanes)
                 val y = topOffset + lane * lineHeight + fontPx
                 if (item.sender.isNotEmpty()) {
+                    native.drawText(item.sender, x + 1.5f, y + 1.5f, shadowPaint)
+                    native.drawText(item.body, x + item.senderWidthPx + 1.5f, y + 1.5f, shadowPaint)
                     native.drawText(item.sender, x, y, senderPaint)
                     native.drawText(item.body, x + item.senderWidthPx, y, bodyPaint)
                 } else {
+                    native.drawText(item.body, x + 1.5f, y + 1.5f, shadowPaint)
                     native.drawText(item.body, x, y, bodyPaint)
                 }
             }
         }
-        // 让 frame 参与重组（Canvas 每帧重绘）
-        if (frame < 0) drawCircle(Color.Transparent, 1f, Offset.Zero)
+        // 让 frameNs 参与重组（Canvas 每帧重绘）
+        if (frameNs < 0) drawCircle(Color.Transparent, 1f, Offset.Zero)
+    }
+}
+
+/**
+ * 手机端弹幕流畅度验证层（弹幕验证法）：
+ * 匀速横移三条验证弹幕与参考竖条，严格使用 `withFrameNanos` 驱动并实时输出 VSync 帧率/间隔/掉帧。
+ */
+@Composable
+private fun DanmakuVerifyOverlay(
+    labelPrefix: String,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val fontPx = with(density) { 15.sp.toPx() }
+    val textPaint = remember(fontPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = fontPx
+            color = android.graphics.Color.WHITE
+        }
+    }
+    val shadowPaint = remember(fontPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = fontPx
+            color = 0xCC000000.toInt()
+        }
+    }
+    val barPaint = remember { Paint().apply { color = 0xCCF5B759.toInt() } }
+    var frameNs by remember { mutableLongStateOf(0L) }
+    var startNs by remember { mutableLongStateOf(0L) }
+    var summary by remember { mutableStateOf("采样中…") }
+
+    LaunchedEffect(Unit) {
+        var prev = 0L
+        var count = 0
+        var sumMs = 0.0
+        var maxMs = 0.0
+        var janks = 0
+        var reportAt = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (startNs == 0L) startNs = now
+                if (prev > 0L) {
+                    val dtMs = (now - prev) / 1e6
+                    if (dtMs in 2.0..200.0) {
+                        count++
+                        sumMs += dtMs
+                        if (dtMs > maxMs) maxMs = dtMs
+                        if (dtMs > 25.0) janks++
+                    }
+                    if (reportAt == 0L) reportAt = now
+                    if (now - reportAt >= 500_000_000L && count > 0) {
+                        val avg = sumMs / count
+                        summary = String.format("%.1fHz · %.1fms · 最大 %.1fms · 掉帧 %d", 1000.0 / avg, avg, maxMs, janks)
+                        count = 0; sumMs = 0.0; maxMs = 0.0; janks = 0; reportAt = now
+                    }
+                }
+                prev = now
+                frameNs = now
+            }
+        }
+    }
+
+    Box(modifier = modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val now = frameNs
+            val t0 = startNs
+            if (now <= 0L || t0 <= 0L) return@Canvas
+            val elapsed = (now - t0) / 1e9f
+            val w = size.width
+            val h = size.height
+            val speed = (w / 4.0f).coerceAtLeast(180f)
+            val barX = (elapsed * speed) % (w + 10f) - 5f
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                native.drawRect(barX, 0f, barX + 3f, h, barPaint)
+                val labels = arrayOf(
+                    "▶ 弹幕验证 1 · $labelPrefix",
+                    "▶ 弹幕验证 2 · $summary",
+                    "▶ 弹幕验证 3 · 匀速无跳步即为流畅",
+                )
+                val span = w + 520f
+                for (i in labels.indices) {
+                    val phase = (elapsed * speed + i * (span / 3f)) % span
+                    val x = w - phase
+                    val y = h * (0.24f + i * 0.22f)
+                    native.drawText(labels[i], x + 1.5f, y + 1.5f, shadowPaint)
+                    native.drawText(labels[i], x, y, textPaint)
+                }
+            }
+        }
+        Text(
+            text = "弹幕验证 · $summary",
+            style = MaterialTheme.typography.labelSmall,
+            color = LcPalette.Amber,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 56.dp, end = 14.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xCC11141B))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }
 

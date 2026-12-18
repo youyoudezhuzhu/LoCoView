@@ -1,5 +1,7 @@
 package com.jzh.locoview.tv.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +63,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -87,6 +91,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -97,6 +102,7 @@ import com.jzh.locoview.core.model.DanmakuArea
 import com.jzh.locoview.core.model.DanmakuSettings
 import com.jzh.locoview.core.model.MessageDisplayMode
 import com.jzh.locoview.sync.multidevice.SyncMetrics
+import com.jzh.locoview.sync.video.DisplayRefreshHelper
 import com.jzh.locoview.tv.TvMediaSession
 import com.jzh.locoview.tv.TvPrefs
 import com.jzh.locoview.tv.TvQualityPreset
@@ -142,7 +148,26 @@ fun TvPlayerScreen(
     var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
     var muted by remember { mutableStateOf(false) }
     var customChatOpen by remember { mutableStateOf(false) }
+    var danmakuVerifyOn by remember { mutableStateOf(false) }
     var osdPing by remember { mutableLongStateOf(0L) }
+
+    val view = LocalView.current
+    val activityWindow = remember(view) {
+        generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.window
+    }
+    // 电视端按源帧率匹配最佳刷新率模式（保持分辨率，优先精确匹配或整数倍），退出播放页恢复默认。
+    val sourceFps = sharing?.captureFps ?: 0
+    DisposableEffect(activityWindow) {
+        onDispose { DisplayRefreshHelper.restoreDisplayMode(activityWindow) }
+    }
+    LaunchedEffect(activityWindow, isSharing, sourceFps) {
+        if (isSharing && sourceFps in 15..240) {
+            DisplayRefreshHelper.applyPreferredDisplayMode(activityWindow, sourceFps)
+        }
+    }
 
     val osdFocus = remember { FocusRequester() }
     val rootFocus = remember { FocusRequester() }
@@ -372,6 +397,12 @@ fun TvPlayerScreen(
                 )
                 MessageDisplayMode.OFF -> Unit
             }
+        }
+        if (danmakuVerifyOn) {
+            TvDanmakuVerifyOverlay(
+                labelPrefix = "${prefs.renderMode.label} · ${sourceFps.takeIf { it > 0 } ?: 60}fps",
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         // TV 顶部状态条（平滑滑入/滑出）
@@ -613,6 +644,16 @@ fun TvPlayerScreen(
                             },
                         )
                         TvActionChip(
+                            label = if (danmakuVerifyOn) "停止测流畅" else "测流畅",
+                            icon = Icons.Rounded.Speed,
+                            selected = danmakuVerifyOn,
+                            padding = dockChipPadding,
+                            onClick = {
+                                danmakuVerifyOn = !danmakuVerifyOn
+                                osdPing++
+                            },
+                        )
+                        TvActionChip(
                             label = if (muted) "已静音" else "有声",
                             icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             selected = muted,
@@ -729,7 +770,7 @@ private data class TvDanmakuItem(
     val sender: String,
     val body: String,
     val lane: Int,
-    val bornMs: Long,
+    val bornNs: Long,
     val senderWidthPx: Float,
     val totalWidthPx: Float,
 )
@@ -748,18 +789,23 @@ private fun TvDanmakuOverlay(
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             color = android.graphics.Color.WHITE
-            setShadowLayer(4f, 1.5f, 1.5f, 0xCC000000.toInt())
         }
     }
     val senderPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             color = 0xFFF5B759.toInt()
-            setShadowLayer(4f, 1.5f, 1.5f, 0xCC000000.toInt())
+        }
+    }
+    // 无模糊半径纯偏移描影：走 GPU 字形图集快路径，消除低端电视 GPU 每帧 Gaussian blur 卡顿。
+    val shadowPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            color = 0xC0000000.toInt()
         }
     }
     var size by remember { mutableStateOf(IntSize.Zero) }
-    var frame by remember { mutableLongStateOf(0L) }
+    var frameNs by remember { mutableLongStateOf(0L) }
     val fontPx = with(density) { settings.fontSizeSp.sp.toPx() }
     val lineHeight = fontPx * 1.55f
 
@@ -769,6 +815,8 @@ private fun TvDanmakuOverlay(
         bodyPaint.alpha = a
         senderPaint.textSize = fontPx
         senderPaint.alpha = a
+        shadowPaint.textSize = fontPx
+        shadowPaint.alpha = (a * 3) / 4
     }
 
     val areaFraction = when (settings.area) {
@@ -790,12 +838,13 @@ private fun TvDanmakuOverlay(
         val alive = messages.mapTo(HashSet(messages.size)) { it.id }
         seen.retainAll(alive)
         val fresh = messages.filter { seen.add(it.id) }.takeLast(6)
+        val baseNs = if (frameNs > 0L) frameNs else System.nanoTime()
         fresh.forEachIndexed { idx, msg ->
             val sender = if (settings.showNickname && msg.senderNickname.isNotBlank()) "${msg.senderNickname}：" else ""
             val body = msg.text.replace("\n", " ")
             val sw = if (sender.isNotEmpty()) senderPaint.measureText(sender) else 0f
             val bw = bodyPaint.measureText(body)
-            items += TvDanmakuItem(sender, body, (items.size + idx) % laneCount, SystemClock.uptimeMillis() + idx * 220L, sw, sw + bw)
+            items += TvDanmakuItem(sender, body, (items.size + idx) % laneCount, baseNs + idx * 220_000_000L, sw, sw + bw)
         }
         if (items.size > 24) items.subList(0, items.size - 24).clear()
     }
@@ -803,21 +852,22 @@ private fun TvDanmakuOverlay(
     val hasItems = items.isNotEmpty()
     LaunchedEffect(hasItems) {
         if (!hasItems) return@LaunchedEffect
-        while (true) { withFrameNanos { frame = it } }
+        while (true) { withFrameNanos { frameNs = it } }
     }
 
     LaunchedEffect(speed, size.width, hasItems) {
         if (!hasItems) return@LaunchedEffect
         while (true) {
             delay(800)
-            val now = SystemClock.uptimeMillis()
+            val nowNs = if (frameNs > 0L) frameNs else System.nanoTime()
             val safeSpeed = speed.coerceAtLeast(40f)
-            items.removeAll { ((now - it.bornMs) > ((size.width + it.totalWidthPx + 64f) / safeSpeed * 1000f).toLong()) }
+            items.removeAll { ((nowNs - it.bornNs) > ((size.width + it.totalWidthPx + 64f) / safeSpeed * 1e9f).toLong()) }
         }
     }
 
     Canvas(modifier.onSizeChanged { size = it }) {
-        val now = SystemClock.uptimeMillis()
+        // 严格使用 Choreographer VSync frameNs（零相位抖动），不再混用 uptimeMillis。
+        val nowNs = if (frameNs > 0L) frameNs else System.nanoTime()
         val w = this.size.width
         val h = this.size.height
         if (w <= 0 || h <= 0) return@Canvas
@@ -825,19 +875,133 @@ private fun TvDanmakuOverlay(
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             items.forEach { item ->
-                val elapsed = (now - item.bornMs) / 1000f
+                val elapsed = (nowNs - item.bornNs) / 1e9f
                 if (elapsed < 0f) return@forEach
                 val x = w - elapsed * speed
                 if (x + item.totalWidthPx < 0f) return@forEach
                 val y = 16f + (item.lane % lanes) * lineHeight + fontPx
                 if (item.sender.isNotEmpty()) {
+                    native.drawText(item.sender, x + 1.5f, y + 1.5f, shadowPaint)
+                    native.drawText(item.body, x + item.senderWidthPx + 1.5f, y + 1.5f, shadowPaint)
                     native.drawText(item.sender, x, y, senderPaint)
                     native.drawText(item.body, x + item.senderWidthPx, y, bodyPaint)
                 } else {
+                    native.drawText(item.body, x + 1.5f, y + 1.5f, shadowPaint)
                     native.drawText(item.body, x, y, bodyPaint)
                 }
             }
         }
-        if (frame < 0) drawCircle(Color.Transparent, 1f, Offset.Zero)
+        if (frameNs < 0) drawCircle(Color.Transparent, 1f, Offset.Zero)
+    }
+}
+
+/**
+ * 弹幕流畅度验证层（弹幕验证法）：
+ * 以严格 VSync 时间基准（`withFrameNanos`）匀速横移多条高亮弹幕与参考竖条，
+ * 并实时统计 VSync 帧间隔与掉帧数；人眼可一眼分辨 TV 补帧/合成器/视频帧率是否抖动。
+ */
+@Composable
+private fun TvDanmakuVerifyOverlay(
+    labelPrefix: String,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val fontPx = with(density) { 18.sp.toPx() }
+    val textPaint = remember(fontPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = fontPx
+            color = android.graphics.Color.WHITE
+        }
+    }
+    val shadowPaint = remember(fontPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = fontPx
+            color = 0xCC000000.toInt()
+        }
+    }
+    val barPaint = remember { Paint().apply { color = 0xCCF5B759.toInt() } }
+    var frameNs by remember { mutableLongStateOf(0L) }
+    var startNs by remember { mutableLongStateOf(0L) }
+    var summary by remember { mutableStateOf("采样中…") }
+
+    LaunchedEffect(Unit) {
+        var prev = 0L
+        var count = 0
+        var sumMs = 0.0
+        var maxMs = 0.0
+        var janks = 0
+        var reportAt = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (startNs == 0L) startNs = now
+                if (prev > 0L) {
+                    val dtMs = (now - prev) / 1e6
+                    if (dtMs in 2.0..200.0) {
+                        count++
+                        sumMs += dtMs
+                        if (dtMs > maxMs) maxMs = dtMs
+                        if (dtMs > 25.0) janks++
+                    }
+                    if (reportAt == 0L) reportAt = now
+                    if (now - reportAt >= 500_000_000L && count > 0) {
+                        val avg = sumMs / count
+                        val hz = 1000.0 / avg
+                        summary = String.format(
+                            "%.1fHz · 均值 %.1fms · 最大 %.1fms · 掉帧 %d",
+                            hz, avg, maxMs, janks,
+                        )
+                        count = 0; sumMs = 0.0; maxMs = 0.0; janks = 0; reportAt = now
+                    }
+                }
+                prev = now
+                frameNs = now
+            }
+        }
+    }
+
+    Box(modifier = modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val now = frameNs
+            val t0 = startNs
+            if (now <= 0L || t0 <= 0L) return@Canvas
+            val elapsed = (now - t0) / 1e9f
+            val w = size.width
+            val h = size.height
+            val speed = (w / 4.2f).coerceAtLeast(220f) // 约 4.2 秒扫过一屏，最易暴露微卡顿
+            val barX = (elapsed * speed) % (w + 12f) - 6f
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                native.drawRect(barX, 0f, barX + 4f, h, barPaint)
+                val labels = arrayOf(
+                    "▶ 弹幕验证 1 · 匀速滚动观察是否一卡一卡 · $labelPrefix",
+                    "▶ 弹幕验证 2 · $summary",
+                    "▶ 弹幕验证 3 · 边缘与文字无重影/无跳步即为流畅",
+                )
+                val span = w + 640f
+                for (i in labels.indices) {
+                    val phase = (elapsed * speed + i * (span / 3f)) % span
+                    val x = w - phase
+                    val y = h * (0.22f + i * 0.24f)
+                    native.drawText(labels[i], x + 1.5f, y + 1.5f, shadowPaint)
+                    native.drawText(labels[i], x, y, textPaint)
+                }
+            }
+        }
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xCC11141B),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 20.dp, end = 24.dp),
+        ) {
+            Text(
+                text = "弹幕验证 · $summary",
+                style = MaterialTheme.typography.labelMedium,
+                color = TvPalette.Amber,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
     }
 }

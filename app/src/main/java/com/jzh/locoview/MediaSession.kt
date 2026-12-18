@@ -1,5 +1,6 @@
 package com.jzh.locoview
 
+import android.content.Context
 import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.diagnostics.DiagnosticsCollector
@@ -16,6 +17,7 @@ import com.jzh.locoview.sync.audio.AudioClock
 import com.jzh.locoview.sync.multidevice.RoomClock
 import com.jzh.locoview.sync.multidevice.SyncMetrics
 import com.jzh.locoview.sync.multidevice.SyncProfile
+import com.jzh.locoview.sync.video.DisplayRefreshHelper
 import com.jzh.locoview.sync.video.FramePacer
 import com.jzh.locoview.sync.video.VideoScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +32,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 
 /**
  * 接收侧媒体会话：把「网络 → 重组 → 解码/播放 → 同步调度」串起来。
@@ -55,6 +58,7 @@ class MediaSession(
     private val diagnostics: DiagnosticsCollector,
     private val profile: SyncProfile,
     private val onNeedKeyFrame: () -> Unit,
+    context: Context? = null,
 ) {
     private val decoderLock = Any()
     private val generation = AtomicLong(0)
@@ -74,6 +78,7 @@ class MediaSession(
     @Volatile private var audioChannels = 2
     @Volatile private var videoWidth = 0
     @Volatile private var videoHeight = 0
+    @Volatile private var videoFps = 0
     /**
      * 房间控制通道上报的期望尺寸（旋转/切画质）。
      *
@@ -82,6 +87,7 @@ class MediaSession(
      */
     @Volatile private var hintWidth = 0
     @Volatile private var hintHeight = 0
+    @Volatile private var hintFps = 0
     /** 当前解码器实际配置的尺寸；与 [videoWidth]/[videoHeight] 不一致时需要在配置帧到达后重建。 */
     @Volatile private var decoderWidth = 0
     @Volatile private var decoderHeight = 0
@@ -118,6 +124,7 @@ class MediaSession(
     @Volatile private var lastDecodedPtsNanos = -1L
     /** 最近一次送进解码器的 PTS；用于把时钟估计抖动造成的回退抹平。 */
     private var lastSubmittedPtsNanos = 0L
+    private val streamEpoch = AtomicLong(0L)
     private val framePacer = FramePacer.forTargetBufferMs(
         bufferMs = when {
             profile.audioBufferMs <= 60 -> 65L
@@ -125,6 +132,11 @@ class MediaSession(
             else -> 110L
         },
     )
+    private val refreshHelper: DisplayRefreshHelper? = context?.let { ctx ->
+        DisplayRefreshHelper(ctx) { vsyncNs, hz ->
+            framePacer.updateVsyncSample(vsyncNs, hz)
+        }
+    }
     private val videoQueue = ArrayBlockingQueue<Reassembler.Frame>(32)
     @Volatile private var decodeRunning = false
     @Volatile private var decodeThread: Thread? = null
@@ -170,8 +182,11 @@ class MediaSession(
         videoMime = sharing.codecMime.ifBlank { "video/avc" }
         videoWidth = sharing.captureWidth
         videoHeight = sharing.captureHeight
+        videoFps = sharing.captureFps
         hintWidth = videoWidth
         hintHeight = videoHeight
+        hintFps = videoFps
+        refreshHelper?.start()
 
         val rc = RoomClock(clock, clockSync, profile)
         rc.refresh()
@@ -243,6 +258,7 @@ class MediaSession(
                     // 参考链断了：必须停解，继续喂 P 帧只会让花屏/拖影越过下一个 IDR。
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
                     diagnostics.inc(DiagnosticsCollector.Names.STREAM_BROKEN)
+                    streamEpoch.incrementAndGet()
                     videoQueue.clear()
                     synchronized(decoderLock) {
                         waitingForKeyFrame = true
@@ -367,6 +383,7 @@ class MediaSession(
     fun attachSurface(surface: Surface) {
         synchronized(decoderLock) {
             VideoDecoder.SurfaceProvider.set(surface)
+            VideoDecoder.applySurfaceFrameRate(surface, effectiveFrameRate())
             if (videoWidth <= 0 || videoHeight <= 0) {
                 L.w(TAG, "还不知道视频尺寸，等首帧后再初始化解码器")
                 return
@@ -377,6 +394,7 @@ class MediaSession(
 
     /** Surface 销毁时立即解绑并释放解码器，避免后续向失效 Surface 配置或渲染崩溃。 */
     fun detachSurface() {
+        streamEpoch.incrementAndGet()
         synchronized(decoderLock) {
             VideoDecoder.SurfaceProvider.set(null)
             runCatching { decoder?.release() }
@@ -387,6 +405,12 @@ class MediaSession(
         }
     }
 
+    private fun effectiveFrameRate(): Int {
+        if (videoFps in 15..240) return videoFps
+        val est = framePacer.estimatedSourceFps()
+        return if (est in 15f..240f) kotlin.math.round(est).toInt() else 0
+    }
+
     /**
      * 房间里的共享参数更新（旋转/切画质）时调用，**不重启接收会话**。
      *
@@ -394,7 +418,12 @@ class MediaSession(
      * 先解析再重建才能保证不会把新码流灌进旧尺寸的解码器。
      * 这里只更新期望尺寸并让旧解码器先停下等关键帧，避免两者之间解码 P 帧花屏。
      */
-    fun updateVideoSize(width: Int, height: Int) {
+    fun updateVideoSize(width: Int, height: Int, fps: Int = 0) {
+        if (fps in 15..240 && fps != hintFps) {
+            hintFps = fps
+            videoFps = fps
+            VideoDecoder.applySurfaceFrameRate(VideoDecoder.SurfaceProvider.current(), fps)
+        }
         if (width <= 0 || height <= 0) return
         // 房间状态会因聊天/成员变化反复重发；只有尺寸真的变了才处理。
         if (width == hintWidth && height == hintHeight) return
@@ -434,6 +463,7 @@ class MediaSession(
             },
         )
         dec.renderAtProvider = ::renderTimestampFor
+        VideoDecoder.applySurfaceFrameRate(surf, effectiveFrameRate())
         try {
             dec.configure(videoMime, w, h, csd = csd)
             decoder = dec
@@ -523,6 +553,22 @@ class MediaSession(
                     break
                 } ?: continue
                 if (!decodeRunning || generation.get() != myGen) break
+                // 抖动缓冲前置在压缩帧队列（锁外等待）：不占硬解输出缓冲、不饿死 queueInputBuffer。
+                if (!frame.config && !(waitingForKeyFrame && !frame.keyFrame)) {
+                    val epoch = streamEpoch.get()
+                    val srcPtsUs = if (frame.captureNanos > 0L) frame.captureNanos / 1_000L else 0L
+                    if (srcPtsUs > 0L) {
+                        var waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)
+                        while (waitNs > 1_000_000L && decodeRunning && generation.get() == myGen &&
+                            epoch == streamEpoch.get() && videoQueue.size <= 8
+                        ) {
+                            LockSupport.parkNanos(waitNs.coerceAtMost(8_000_000L))
+                            waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)
+                        }
+                        if (!decodeRunning || generation.get() != myGen) break
+                        if (epoch != streamEpoch.get()) continue
+                    }
+                }
                 handleVideoFrame(frame)
             }
         }, "locoview-vdec").apply {
@@ -756,6 +802,8 @@ class MediaSession(
 
     fun stop() {
         generation.incrementAndGet()
+        streamEpoch.incrementAndGet()
+        refreshHelper?.stop()
         decodeRunning = false
         val dt = decodeThread
         decodeThread = null

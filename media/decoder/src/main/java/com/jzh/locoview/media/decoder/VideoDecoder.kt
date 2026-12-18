@@ -9,7 +9,6 @@ import android.os.HandlerThread
 import android.view.Surface
 import com.jzh.locoview.core.common.L
 import com.jzh.locoview.core.common.UserFacingException
-import java.util.concurrent.locks.LockSupport
 
 /**
  * 硬件视频解码器封装。
@@ -51,6 +50,14 @@ class VideoDecoder(
      * 这是真正实现"音频主时钟"的地方——之前的实现无论调度结果如何都立刻渲染，
      * 等于三种同步模式没有任何区别。
      */
+    /**
+     * 即时直出模式（排查/兼容老旧电视芯片或激进 MEMC 补帧时使用）：
+     * - `false`（默认）：使用带 VSync 相位修正时间戳的 `releaseOutputBuffer(index, timestampNs)`；
+     * - `true`：直接 `releaseOutputBuffer(index, true)` 由 HWComposer 在下一 VSync 呈现，避免旧驱动时间戳冲突。
+     */
+    @Volatile
+    var useImmediateRender: Boolean = false
+
     var renderAtProvider: ((presentationTimeUs: Long) -> Long)? = null
 
     val isConfigured: Boolean get() = codec != null
@@ -216,21 +223,15 @@ class VideoDecoder(
                             runCatching { c.releaseOutputBuffer(outIdx, false) }
                             onFrameDropped()
                         } else {
-                            // 关键：带时间戳的 releaseOutputBuffer 才会在指定时刻上屏。
-                            // 若目标上屏时刻超前 >30ms（如 110ms 抗抖动缓冲），先在独立解码线程侧温和等待至
-                            // 临近上屏前 30ms 再提交给 SurfaceFlinger，避免占满 TV 4–8 帧的 SurfaceView BufferQueue。
-                            val at = scheduled ?: System.nanoTime()
-                            var waitNs = at - System.nanoTime() - SURFACE_RELEASE_LEAD_NS
-                            while (waitNs > 1_000_000L && active && !Thread.currentThread().isInterrupted) {
-                                LockSupport.parkNanos(waitNs.coerceAtMost(15_000_000L))
-                                waitNs = at - System.nanoTime() - SURFACE_RELEASE_LEAD_NS
+                            // 零阻塞上屏：抖动缓冲已前置到压缩帧队列（videoQueue），
+                            // 这里绝不能在持锁状态 parkNanos（会饿死解码输入队列并引发锯齿状卡顿）。
+                            if (useImmediateRender) {
+                                runCatching { c.releaseOutputBuffer(outIdx, true) }
+                            } else {
+                                val at = scheduled ?: System.nanoTime()
+                                val safeAt = maxOf(at, System.nanoTime() + 1_000_000L)
+                                runCatching { c.releaseOutputBuffer(outIdx, safeAt) }
                             }
-                            if (!active) {
-                                runCatching { c.releaseOutputBuffer(outIdx, false) }
-                                return
-                            }
-                            val safeAt = maxOf(at, System.nanoTime() + 1_000_000L)
-                            runCatching { c.releaseOutputBuffer(outIdx, safeAt) }
                             decodedFrames++
                             onOutputAvailable(info.presentationTimeUs)
                         }
@@ -355,10 +356,32 @@ class VideoDecoder(
         /** [renderAtProvider] 返回该值表示丢弃。 */
         const val DROP_FRAME = Long.MIN_VALUE
 
+        /**
+         * 向 SurfaceFlinger 与电视 HWComposer / MEMC 补帧引擎声明源视频帧率（API 30+）。
+         * 使用 `FRAME_RATE_COMPATIBILITY_FIXED_SOURCE` 避免系统误判帧率导致补帧抽搐或 3:2 pulldown 抖动。
+         */
+        fun applySurfaceFrameRate(surface: Surface?, fps: Int) {
+            if (surface == null || !surface.isValid || fps !in 15..240) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    surface.setFrameRate(
+                        fps.toFloat(),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                    )
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    surface.setFrameRate(
+                        fps.toFloat(),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    )
+                }
+            }
+        }
+
         private const val TAG = "VideoDecoder"
         private const val INPUT_TIMEOUT_US = 10_000L
         private const val DRAIN_TIMEOUT_US = 0L
-        /** 提前交给 SurfaceFlinger 的最大超前量（30ms ≈ 2 帧 @ 60fps），永不撑爆 TV BufferQueue。 */
-        private const val SURFACE_RELEASE_LEAD_NS = 30_000_000L
     }
 }

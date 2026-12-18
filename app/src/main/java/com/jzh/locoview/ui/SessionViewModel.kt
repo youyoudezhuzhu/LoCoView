@@ -379,7 +379,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                                 startWatching()
                             } else if (sh.captureWidth > 0 && sh.captureHeight > 0) {
                                 // 旋转/切画质：只更新期望尺寸，解码器等下一条 SPS 到达后再重建。
-                                mediaSession?.updateVideoSize(sh.captureWidth, sh.captureHeight)
+                                mediaSession?.updateVideoSize(sh.captureWidth, sh.captureHeight, sh.captureFps)
                             }
                         }
                         lastSharingFingerprint = fp
@@ -505,6 +505,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             // MediaSession 内部已通过 subscriber（UDP 直达共享者）在 IO 线程请求关键帧；
             // 这里仅保留房主本地共享回退，避免空调用。
             onNeedKeyFrame = { c.requestKeyFrame() },
+            context = getApplication(),
         )
         session.onError = { msg -> _events.tryEmit(UiEvent.Message(msg)) }
         mediaSession = session

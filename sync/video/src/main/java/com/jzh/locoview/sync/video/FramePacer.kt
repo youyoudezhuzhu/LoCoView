@@ -1,21 +1,21 @@
 package com.jzh.locoview.sync.video
 
-import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * 统一视频播放时间轴与 VSync 对齐帧步调器（参考 ExoPlayer VideoFrameReleaseHelper + Moonlight）。
+ * 统一视频播放时间轴与硬件 VSync 相位吸附帧步调器（参考 ExoPlayer VideoFrameReleaseHelper + Moonlight）。
  *
  * 核心设计：
- * 1. **单一时间轴**：直接基于发送端原始单调媒体时间戳 `sourcePtsUs` 建立本地渲染时间轴
- *    `renderNs = baseRenderNs + (sourcePtsUs - basePtsUs) * 1000`，不再受 `RoomClock` 2 秒刷新跳变干扰，
- *    也不再与第二套调度器打架；
- * 2. **足够深的抗抖动缓冲**：默认 110ms（约 6–7 帧 @ 60fps），配合独立解码线程的“临近上屏前 30ms 才提交
- *    SurfaceFlinger”机制，既能吸收局域网 Wi-Fi 大抖动，又绝不撑爆 TV 端 4–8 帧的 SurfaceView BufferQueue；
- * 3. **VSync 节拍约束**：根据设备真实刷新率（`vsyncPeriodNs`，默认 60Hz = 16.667ms）将最小帧间距约束在
- *    `0.75 × vsyncPeriodNs`（60Hz 下 12.5ms），避免两帧落入同一 VSync 周期产生静默覆写丢帧；
- * 4. **极温和时钟漂移伺服**：仅当缓冲深度持续偏离舒适窗口时，每帧微调 ±0.15ms（<1% 速率变化，肉眼无感），
- *    普通网络抖动绝不触发重锚。
+ * 1. **单一时间轴**：直接基于发送端原始单调媒体时间戳 `sourcePtsUs` 建立连续本地渲染时间轴
+ *    `expected = baseRenderNs + (sourcePtsUs - basePtsUs) * 1000`，不受 `RoomClock` 2 秒刷新跳变干扰；
+ * 2. **前置抗抖动缓冲（零阻塞解码）**：由 [preDecodeWaitNs] 把抖动缓冲留在压缩帧队列（内存小、无硬解缓冲上限），
+ *    仅在临近上屏前 [decodeLeadNs]（默认 55ms）才喂入硬解，彻底消除 `VideoDecoder.drain()` 内 sleep 持锁饿死解码器；
+ * 3. **真实 VSync 相位吸附（TV 补帧/MEMC 友好）**：根据 `Choreographer` 采样的真实面板 VSync 相位
+ *    `sampledVsyncNs` 与 `Display.refreshRate` 计算最近 VSync 时刻 `V`，并提前 `vsyncOffsetNs`
+ *    （约半个 VSync，夹紧 2–8ms）提交给 SurfaceFlinger，确保每帧 100% 确定性地落在目标 VSync `V`，
+ *    消除跨 VSync 边界引发的 1-2-1-3 节奏抖动与电视 MEMC 补帧抽搐；
+ * 4. **极温和时钟漂移伺服**：仅当缓冲持续偏离舒适窗口时，每帧微调 ±0.15ms（<1% 速率变化），
+ *    且 VSync 吸附只作用于输出时刻、不污染连续基准时间轴。
  */
 class FramePacer(
     private val targetLeadNs: Long = 110_000_000L,
@@ -26,39 +26,104 @@ class FramePacer(
     private val lateDropThresholdNs: Long = -50_000_000L,
     private val servoStepNs: Long = 150_000L,
     vsyncPeriodNs: Long = DEFAULT_VSYNC_NS,
+    decodeLeadNs: Long = minOf(55_000_000L, (targetLeadNs * 6L) / 10L),
 ) {
     data class Decision(
-        /** 目标上屏时刻（System.nanoTime 基准）；[drop] 为 true 时无效。 */
+        /** 目标上屏时刻（System.nanoTime 基准，已完成 VSync 相位提前量修正）；[drop] 为 true 时无效。 */
         val renderNs: Long,
         /** 是否因严重滞后而丢弃该帧（不渲染）。 */
         val drop: Boolean = false,
         /** 本次是否触发了时间轴重锚。 */
         val reanchored: Boolean = false,
+        /** 本帧吸附到的目标硬件 VSync 时刻（若无采样相位则返回未吸附时刻）。 */
+        val snappedVsyncNs: Long = renderNs,
     )
 
     @Volatile
     private var vsyncNs: Long = vsyncPeriodNs.coerceIn(4_000_000L, 42_000_000L)
+
+    @Volatile
+    private var sampledVsyncNs: Long = 0L
+
+    @Volatile
+    private var displayRefreshHz: Float = (1_000_000_000.0 / vsyncNs).toFloat()
+
+    private val preDecodeLeadNs: Long = decodeLeadNs.coerceIn(24_000_000L, 80_000_000L)
 
     private var anchored = false
     private var basePtsUs = 0L
     private var baseRenderNs = 0L
     private var lastPtsUs = 0L
     private var lastRenderNs = 0L
+    private var lastSnappedVsyncNs = 0L
+    private var framesSinceAnchor = 0L
+    private var estimatedSourcePeriodNs = DEFAULT_VSYNC_NS
+
     @Volatile var reanchorCount: Long = 0L
         private set
 
+    @Volatile var vsyncSnapCount: Long = 0L
+        private set
+
+    /** 仅更新屏幕刷新率（无 Choreographer 采样相位时使用）。 */
     fun updateDisplayRefreshRate(hz: Float) {
         if (hz.isFinite() && hz in 24f..240f) {
+            displayRefreshHz = hz
             vsyncNs = (1_000_000_000.0 / hz).roundToLong()
         }
     }
 
+    /**
+     * 更新来自 `Choreographer.FrameCallback` 的真实面板 VSync 采样相位与刷新率。
+     * 所有时间戳均为 `System.nanoTime()`（CLOCK_MONOTONIC）基准。
+     */
+    fun updateVsyncSample(vsyncTimeNs: Long, refreshRateHz: Float) {
+        if (refreshRateHz.isFinite() && refreshRateHz in 24f..240f) {
+            displayRefreshHz = refreshRateHz
+            vsyncNs = (1_000_000_000.0 / refreshRateHz).roundToLong()
+        }
+        if (vsyncTimeNs > 0L) {
+            sampledVsyncNs = vsyncTimeNs
+        }
+    }
+
+    fun currentRefreshRateHz(): Float = displayRefreshHz
+    fun currentVsyncPeriodNs(): Long = vsyncNs
+    fun hasVsyncPhase(): Boolean = sampledVsyncNs > 0L
+
+    /** 重置时间轴（保留已知的屏幕刷新率与 VSync 相位）。 */
     fun reset() {
         anchored = false
         basePtsUs = 0L
         baseRenderNs = 0L
         lastPtsUs = 0L
         lastRenderNs = 0L
+        lastSnappedVsyncNs = 0L
+        framesSinceAnchor = 0L
+        estimatedSourcePeriodNs = DEFAULT_VSYNC_NS
+    }
+
+    /**
+     * 解码前节流等待时长（纳秒，0 表示立即送入解码器）。
+     *
+     * 将主要的抗抖动缓冲留在廉价的压缩帧队列中，仅提前 [preDecodeLeadNs]（默认 55ms）喂入硬解，
+     * 避免解码器输出端在锁内 `parkNanos` 造成输入停供与锯齿状卡顿。
+     */
+    @Synchronized
+    fun preDecodeWaitNs(nowNs: Long, sourcePtsUs: Long, queuedFrames: Int): Long {
+        if (!anchored || framesSinceAnchor < STARTUP_BYPASS_FRAMES || queuedFrames > BACKLOG_BYPASS_FRAMES) {
+            return 0L
+        }
+        if (sourcePtsUs <= basePtsUs || sourcePtsUs <= lastPtsUs || (sourcePtsUs - lastPtsUs) > 500_000L) {
+            return 0L
+        }
+        val expectedRenderNs = baseRenderNs + (sourcePtsUs - basePtsUs) * 1_000L
+        val lead = expectedRenderNs - nowNs
+        if (lead < hardBehindNs || lead > hardAheadNs) return 0L
+        val wait = lead - preDecodeLeadNs
+        if (wait <= 1_000_000L) return 0L
+        val maxWait = minOf(80_000_000L, estimatedSourcePeriodNs * 3L)
+        return wait.coerceAtMost(maxWait)
     }
 
     /**
@@ -67,24 +132,41 @@ class FramePacer(
      * @param nowNs 当前 `System.nanoTime()`
      * @param sourcePtsUs 源端单调媒体时间戳（微秒）
      */
+    @Synchronized
     fun schedule(nowNs: Long, sourcePtsUs: Long): Decision {
         if (!anchored || sourcePtsUs <= lastPtsUs || (sourcePtsUs - lastPtsUs) > 500_000L) {
-            val r = reanchor(nowNs, sourcePtsUs, countAsReanchor = anchored)
-            return Decision(renderNs = r, drop = false, reanchored = true)
+            val res = reanchor(nowNs, sourcePtsUs, countAsReanchor = anchored)
+            return Decision(
+                renderNs = res.first,
+                drop = false,
+                reanchored = true,
+                snappedVsyncNs = res.second,
+            )
+        }
+
+        // 温和跟踪源帧周期（EMA），用于前置等待上限夹紧与诊断。
+        val srcDeltaNs = (sourcePtsUs - lastPtsUs) * 1_000L
+        if (srcDeltaNs in 6_000_000L..55_000_000L) {
+            estimatedSourcePeriodNs = (estimatedSourcePeriodNs * 7L + srcDeltaNs) / 8L
         }
 
         val expected = baseRenderNs + (sourcePtsUs - basePtsUs) * 1_000L
         val lead = expected - nowNs
 
         if (lead < hardBehindNs || lead > hardAheadNs) {
-            val r = reanchor(nowNs, sourcePtsUs, countAsReanchor = true)
-            return Decision(renderNs = r, drop = false, reanchored = true)
+            val res = reanchor(nowNs, sourcePtsUs, countAsReanchor = true)
+            return Decision(
+                renderNs = res.first,
+                drop = false,
+                reanchored = true,
+                snappedVsyncNs = res.second,
+            )
         }
 
         // 真正已经晚于屏幕显示窗口太多：丢弃该帧追赶进度（但不破坏时间轴）。
         if (lead < lateDropThresholdNs) {
             lastPtsUs = sourcePtsUs
-            return Decision(renderNs = expected, drop = true, reanchored = false)
+            return Decision(renderNs = expected, drop = true, reanchored = false, snappedVsyncNs = expected)
         }
 
         // 极温和伺服：仅在缓冲持续偏低或偏高时每帧微调 0.15ms。
@@ -95,32 +177,98 @@ class FramePacer(
         }
 
         val adjusted = baseRenderNs + (sourcePtsUs - basePtsUs) * 1_000L
-        val minSpacing = (vsyncNs * 3L) / 4L // 60Hz -> 12.5ms，防止两帧挤进同一 VSync
-        val minAllowed = maxOf(nowNs + 1_000_000L, lastRenderNs + minSpacing)
-        val out = maxOf(adjusted, minAllowed)
+        val minAllowed = nowNs + 1_000_000L
+        val candidateNs = maxOf(adjusted, minAllowed)
 
+        val (outNs, targetVsyncNs) = alignOutputToVsync(candidateNs, nowNs)
         lastPtsUs = sourcePtsUs
-        lastRenderNs = out
-        return Decision(renderNs = out, drop = false, reanchored = false)
+        lastRenderNs = outNs
+        lastSnappedVsyncNs = targetVsyncNs
+        framesSinceAnchor++
+        return Decision(
+            renderNs = outNs,
+            drop = false,
+            reanchored = false,
+            snappedVsyncNs = targetVsyncNs,
+        )
     }
 
-    private fun reanchor(nowNs: Long, ptsUs: Long, countAsReanchor: Boolean): Long {
+    /**
+     * 将目标上屏时刻对齐到硬件 VSync 周期，避免两帧落入同一 VSync 或在边界抖动。
+     *
+     * SurfaceFlinger 选择首个 `vsync >= renderTimestampNs`；
+     * 因此对选定目标 VSync `V` 减去约半个 VSync（夹紧 2–8ms）作为提交值，
+     * 可在 ±4ms 时钟抖动下仍 100% 稳定命中 `V`。
+     */
+    private fun alignOutputToVsync(candidateNs: Long, nowNs: Long): Pair<Long, Long> {
+        val period = vsyncNs
+        val phase = sampledVsyncNs
+        if (phase > 0L && period > 0L) {
+            var targetV = closestVsync(candidateNs, phase, period)
+            // 绝不允许两帧挤入同一个硬件 VSync（防止后帧覆写前帧引发掉帧与 MEMC 抽搐）。
+            if (lastSnappedVsyncNs > 0L && targetV <= lastSnappedVsyncNs) {
+                targetV = lastSnappedVsyncNs + period
+            }
+            // 确保 targetV 仍在未来，不会因过早而立即跳过。
+            while (targetV <= nowNs + 1_000_000L) {
+                targetV += period
+            }
+            val offsetNs = vsyncLeadOffsetNs(period)
+            val releaseNs = maxOf(nowNs + 1_000_000L, targetV - offsetNs)
+            vsyncSnapCount++
+            return releaseNs to targetV
+        }
+        // 无真实 VSync 相位采样时退回到最小 0.75×周期间距防撞。
+        val minSpacing = (period * 3L) / 4L
+        val out = maxOf(candidateNs, if (lastRenderNs > 0L) lastRenderNs + minSpacing else 0L)
+        return out to out
+    }
+
+    private fun reanchor(nowNs: Long, ptsUs: Long, countAsReanchor: Boolean): Pair<Long, Long> {
         val minSpacing = (vsyncNs * 3L) / 4L
-        val start = maxOf(nowNs + targetLeadNs, if (anchored) lastRenderNs + minSpacing else 0L)
+        val rawStart = maxOf(nowNs + targetLeadNs, if (anchored) lastRenderNs + minSpacing else 0L)
         if (countAsReanchor) reanchorCount++
         anchored = true
+        framesSinceAnchor = 0L
         basePtsUs = ptsUs
-        baseRenderNs = start
+        // 连续基准时间轴保持未吸附的 rawStart，使后续 PTS 增量不受一次吸附舍入影响。
+        baseRenderNs = rawStart
         lastPtsUs = ptsUs
-        lastRenderNs = start
-        return start
+        val (outNs, targetV) = alignOutputToVsync(rawStart, nowNs)
+        lastRenderNs = outNs
+        lastSnappedVsyncNs = targetV
+        return outNs to targetV
     }
 
     /** 当前调度时间轴相对 nowNs 的超前缓冲（毫秒，诊断用）。 */
+    @Synchronized
     fun lastLeadMs(nowNs: Long): Double = if (anchored) (lastRenderNs - nowNs) / 1e6 else 0.0
+
+    /** 当前估算的源帧率（Hz，诊断用）。 */
+    @Synchronized
+    fun estimatedSourceFps(): Float =
+        if (estimatedSourcePeriodNs > 0L) (1_000_000_000.0 / estimatedSourcePeriodNs).toFloat() else 0f
 
     companion object {
         const val DEFAULT_VSYNC_NS = 16_666_667L
+        private const val STARTUP_BYPASS_FRAMES = 4L
+        private const val BACKLOG_BYPASS_FRAMES = 8
+
+        /**
+         * 求距离 [targetNs] 最近的硬件 VSync 时刻。
+         * 使用整数向零截断修正负数差值，确保相位差为负时同样准确。
+         */
+        fun closestVsync(targetNs: Long, sampledVsyncNs: Long, vsyncPeriodNs: Long): Long {
+            val delta = targetNs - sampledVsyncNs
+            val count = if (delta >= 0L) delta / vsyncPeriodNs else (delta - vsyncPeriodNs + 1L) / vsyncPeriodNs
+            val before = sampledVsyncNs + count * vsyncPeriodNs
+            val after = before + vsyncPeriodNs
+            return if (after - targetNs < targetNs - before) after else before
+        }
+
+        /** 提交提前量：半个 VSync 周期，夹紧在 2ms..8ms，兼顾抗抖动与精确命中目标 VSync。 */
+        fun vsyncLeadOffsetNs(vsyncPeriodNs: Long): Long =
+            (vsyncPeriodNs / 2L).coerceIn(2_000_000L, 8_000_000L)
 
         /** 按同步模式创建合适抗抖动缓冲深度的 FramePacer。 */
         fun forTargetBufferMs(bufferMs: Long, vsyncPeriodNs: Long = DEFAULT_VSYNC_NS): FramePacer {
@@ -132,6 +280,7 @@ class FramePacer(
                 minComfortableLeadNs = minComfort,
                 maxComfortableLeadNs = maxComfort,
                 vsyncPeriodNs = vsyncPeriodNs,
+                decodeLeadNs = minOf(55_000_000L, (targetNs * 6L) / 10L),
             )
         }
     }

@@ -60,6 +60,7 @@ import com.jzh.locoview.core.model.UserProfile
 import com.jzh.locoview.sync.multidevice.SyncMode
 import com.jzh.locoview.tv.TvLogExportServer
 import com.jzh.locoview.tv.TvPrefs
+import com.jzh.locoview.tv.TvRenderMode
 import kotlinx.coroutines.delay
 
 @Composable
@@ -73,6 +74,7 @@ fun TvSettingsScreen(
     onCheckUpdate: () -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetSyncMode: (SyncMode) -> Unit,
+    onSetRenderMode: (TvRenderMode) -> Unit,
     onUpdateDanmaku: (DanmakuSettings) -> Unit,
     onBuildDiagnosticsReport: () -> String,
     onBack: () -> Unit,
@@ -229,6 +231,21 @@ fun TvSettingsScreen(
                                 label = mode.labelZh,
                                 selected = prefs.syncMode == mode,
                                 onClick = { onSetSyncMode(mode) },
+                            )
+                        }
+                    }
+                }
+
+                TvSettingRow(
+                    title = "渲染步调（电视补帧适配）",
+                    subtitle = "默认「VSync 对齐」消除补帧抽搐；若老电视仍卡可切「即时直出」对比",
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvRenderMode.entries.forEach { mode ->
+                            TvActionChip(
+                                label = mode.label,
+                                selected = prefs.renderMode == mode,
+                                onClick = { onSetRenderMode(mode) },
                             )
                         }
                     }

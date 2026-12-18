@@ -175,7 +175,7 @@ class MediaSender(
                 config = frame.config,
                 discontinuity = discontinuity,
             )
-            val paceBurst = parts.size > BURST_PACING_CHUNK
+            val paceBurst = parts.size > 48
             var allSent = true
             for (i in parts.indices) {
                 val bytes = parts[i].datagram
@@ -254,8 +254,9 @@ class MediaSender(
         private const val TAG = "MediaSender"
         /** 视频 60fps + 音频 ~47fps 合计约 107 帧/秒；24 帧约 220ms 缓冲。 */
         const val DEFAULT_QUEUE_CAPACITY = 24
-        // 电视端 Wi-Fi 接收缓冲偏小，大关键帧每 16 个分片（~22KB）停顿 1ms，大幅降低突发丢包引发的解码重置。
-        private const val BURST_PACING_CHUNK = 16
+        // 电视端 Wi-Fi 接收缓冲已放大到 2MB；仅超大关键帧每 32 分片（~44KB）轻停 1ms，
+        // 避免每 16 片 delay(1) 叠加 Android 调度定时器抖动导致每 2 秒 GOP 产生 30-45ms 微卡顿。
+        private const val BURST_PACING_CHUNK = 32
         private const val BURST_PACING_MS = 1L
     }
 }

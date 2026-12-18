@@ -1,5 +1,6 @@
 package com.jzh.locoview.tv
 
+import android.content.Context
 import android.os.Debug
 import android.view.Surface
 import com.jzh.locoview.core.common.L
@@ -16,6 +17,7 @@ import com.jzh.locoview.sync.clock.ClockSync
 import com.jzh.locoview.sync.multidevice.RoomClock
 import com.jzh.locoview.sync.multidevice.SyncMetrics
 import com.jzh.locoview.sync.multidevice.SyncProfile
+import com.jzh.locoview.sync.video.DisplayRefreshHelper
 import com.jzh.locoview.sync.video.FramePacer
 import com.jzh.locoview.sync.video.VideoScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +30,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 
 /**
  * TV 端超轻量媒体接收会话：仅包含「UDP 收流 → 硬解上屏（SurfaceView）+ 音画同步 + 断联看门狗」，
@@ -37,6 +40,8 @@ class TvMediaSession(
     private val scope: CoroutineScope,
     private val clock: MonotonicClock,
     private val profile: SyncProfile,
+    context: Context? = null,
+    @Volatile private var immediateRender: Boolean = false,
 ) {
     private val decoderLock = Any()
     private val generation = AtomicLong(0)
@@ -55,9 +60,11 @@ class TvMediaSession(
     @Volatile private var audioChannels = 2
     @Volatile private var videoWidth = 0
     @Volatile private var videoHeight = 0
+    @Volatile private var videoFps = 0
     /** 房间控制通道上报的期望尺寸；解码器真正尺寸以 SPS 解析为准。 */
     @Volatile private var hintWidth = 0
     @Volatile private var hintHeight = 0
+    @Volatile private var hintFps = 0
     /** 当前解码器实际配置的尺寸；与 [videoWidth]/[videoHeight] 不一致时需要在配置帧到达后重建。 */
     @Volatile private var decoderWidth = 0
     @Volatile private var decoderHeight = 0
@@ -81,6 +88,7 @@ class TvMediaSession(
 
     @Volatile private var lastSubmittedPtsNanos = 0L
     @Volatile private var pendingResync = false
+    private val streamEpoch = AtomicLong(0L)
     private val framePacer = FramePacer.forTargetBufferMs(
         bufferMs = when {
             profile.audioBufferMs <= 60 -> 65L
@@ -88,6 +96,11 @@ class TvMediaSession(
             else -> 110L
         },
     )
+    private val refreshHelper: DisplayRefreshHelper? = context?.let { ctx ->
+        DisplayRefreshHelper(ctx) { vsyncNs, hz ->
+            framePacer.updateVsyncSample(vsyncNs, hz)
+        }
+    }
     private val videoQueue = ArrayBlockingQueue<Reassembler.Frame>(VIDEO_QUEUE_CAPACITY)
     @Volatile private var decodeRunning = false
     @Volatile private var decodeThread: Thread? = null
@@ -122,8 +135,11 @@ class TvMediaSession(
         videoMime = sharing.codecMime.ifBlank { "video/avc" }
         videoWidth = sharing.captureWidth
         videoHeight = sharing.captureHeight
+        videoFps = sharing.captureFps
         hintWidth = videoWidth
         hintHeight = videoHeight
+        hintFps = videoFps
+        refreshHelper?.start()
 
         val rc = RoomClock(clock, clockSync, profile)
         rc.refresh()
@@ -190,6 +206,7 @@ class TvMediaSession(
 
                 override fun onVideoStreamBroken() {
                     L.w(TAG, "视频参考链断裂，重置解码器等待关键帧")
+                    streamEpoch.incrementAndGet()
                     videoQueue.clear()
                     synchronized(decoderLock) {
                         waitingForKeyFrame = true
@@ -244,6 +261,7 @@ class TvMediaSession(
         synchronized(decoderLock) {
             val sameSurface = VideoDecoder.SurfaceProvider.current() === surface
             VideoDecoder.SurfaceProvider.set(surface)
+            VideoDecoder.applySurfaceFrameRate(surface, effectiveFrameRate())
             // 若同一个 Surface 上解码器已就绪，跳过重复销毁重建（避免 MStar/MTK OMX 重复 configure 报错）。
             if (sameSurface && decoder != null) return
             if (videoWidth > 0 && videoHeight > 0) initDecoderLocked()
@@ -251,6 +269,7 @@ class TvMediaSession(
     }
 
     fun detachSurface() {
+        streamEpoch.incrementAndGet()
         synchronized(decoderLock) {
             VideoDecoder.SurfaceProvider.set(null)
             runCatching { decoder?.release() }
@@ -261,11 +280,29 @@ class TvMediaSession(
         }
     }
 
+    /** 运行时切换渲染模式（VSync 相位吸附 / 即时直出，用于排查电视补帧冲突）。 */
+    fun setImmediateRender(immediate: Boolean) {
+        immediateRender = immediate
+        decoder?.useImmediateRender = immediate
+        framePacer.reset()
+    }
+
+    private fun effectiveFrameRate(): Int {
+        if (videoFps in 15..240) return videoFps
+        val est = framePacer.estimatedSourceFps()
+        return if (est in 15f..240f) kotlin.math.round(est).toInt() else 0
+    }
+
     /**
      * 房间共享参数更新（旋转/切画质）时调用，不重启接收会话。
      * 解码器重建由随后的配置帧驱动（SPS 里的尺寸才是权威值）。
      */
-    fun updateVideoSize(width: Int, height: Int) {
+    fun updateVideoSize(width: Int, height: Int, fps: Int = 0) {
+        if (fps in 15..240 && fps != hintFps) {
+            hintFps = fps
+            videoFps = fps
+            VideoDecoder.applySurfaceFrameRate(VideoDecoder.SurfaceProvider.current(), fps)
+        }
         if (width <= 0 || height <= 0) return
         // 房间状态会因聊天/成员变化反复重发；只有尺寸真的变了才处理。
         if (width == hintWidth && height == hintHeight) return
@@ -300,7 +337,9 @@ class TvMediaSession(
             onFrameDropped = { metrics.framesDropped = metrics.framesDropped + 1 },
             onFramePresented = ::onFramePresented,
         )
+        dec.useImmediateRender = immediateRender
         dec.renderAtProvider = ::renderTimestampFor
+        VideoDecoder.applySurfaceFrameRate(surf, effectiveFrameRate())
         try {
             dec.configure(videoMime, w, h, csd = csd)
             decoder = dec
@@ -321,7 +360,10 @@ class TvMediaSession(
                     onOutputAvailable = { _ -> metrics.framesRendered = metrics.framesRendered + 1 },
                     onFrameDropped = { metrics.framesDropped = metrics.framesDropped + 1 },
                     onFramePresented = ::onFramePresented,
-                ).apply { renderAtProvider = ::renderTimestampFor }
+                ).apply {
+                    useImmediateRender = immediateRender
+                    renderAtProvider = ::renderTimestampFor
+                }
                 try {
                     retryDec.configure(videoMime, w, h, csd = csd)
                     decoder = retryDec
@@ -419,6 +461,22 @@ class TvMediaSession(
                     break
                 } ?: continue
                 if (!decodeRunning || generation.get() != myGen) break
+                // 抖动缓冲前置在压缩帧队列（锁外等待）：不占硬解输出缓冲、不饿死 queueInputBuffer。
+                if (!frame.config && !immediateRender && !(waitingForKeyFrame && !frame.keyFrame)) {
+                    val epoch = streamEpoch.get()
+                    val srcPtsUs = if (frame.captureNanos > 0L) frame.captureNanos / 1_000L else 0L
+                    if (srcPtsUs > 0L) {
+                        var waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)
+                        while (waitNs > 1_000_000L && decodeRunning && generation.get() == myGen &&
+                            epoch == streamEpoch.get() && !immediateRender && videoQueue.size <= 8
+                        ) {
+                            LockSupport.parkNanos(waitNs.coerceAtMost(8_000_000L))
+                            waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)
+                        }
+                        if (!decodeRunning || generation.get() != myGen) break
+                        if (epoch != streamEpoch.get()) continue
+                    }
+                }
                 handleVideoFrame(frame)
             }
         }, "locoview-tv-vdec").apply {
@@ -620,9 +678,12 @@ class TvMediaSession(
         val renSummary = renGaps.snapshotAndReset()
         val presentSummary = presentGaps.snapshotAndReset()
         val leadMs = framePacer.lastLeadMs(System.nanoTime()).toInt()
+        val dispHz = String.format("%.2f", framePacer.currentRefreshRateHz())
+        val mode = if (immediateRender) "imm" else "vsync"
         L.i(
             TAG_PERF,
-            "codec=${decoder?.activeCodecName.orEmpty()} fps=$fps presFps=$presentFps burst=$burst" +
+            "codec=${decoder?.activeCodecName.orEmpty()} mode=$mode dispHz=$dispHz srcFps=$videoFps" +
+                " snap=${framePacer.vsyncSnapCount} fps=$fps presFps=$presentFps burst=$burst" +
                 " lead=${leadMs}ms reanchor=${framePacer.reanchorCount} decQ=${videoQueue.size}" +
                 " ptsGap=$ptsSummary rxGap=$rxSummary renGap=$renSummary presGap=$presentSummary" +
                 " render=${d.framesRendered} drop=${d.framesDropped} decErr=${d.decoderErrors}" +
@@ -682,6 +743,8 @@ class TvMediaSession(
 
     fun stop() {
         generation.incrementAndGet()
+        streamEpoch.incrementAndGet()
+        refreshHelper?.stop()
         decodeRunning = false
         val dt = decodeThread
         decodeThread = null

@@ -26,6 +26,9 @@ var modalErr=document.getElementById('modalErr');
 var art=null;
 var video=null;
 var danmakuEl=null;
+var dmVerifyEl=null,dmVerifyBarEl=null,dmVerifyLines=[],dmVerifyHudEl=null;
+var dmVerifyOn=false,dmVerifyRaf=0,dmVerifyStartTs=0,dmVerifyPrevTs=0;
+var dmVerifyStats={active:false,hz:0,avgMs:0,maxMs:0,p95Ms:0,janks:0,samples:[]};
 var overlayEl=null;
 var waitTitleEl=null;
 var waitTextEl=null;
@@ -484,6 +487,23 @@ function ensureArtplayer(){
         }
       },
       {
+        name:'lv-dm-verify',
+        html:'<div class="lv-dm-verify" id="lvDmVerify">'+
+             '<div class="lv-dm-verify-bar" id="lvDmVerifyBar"></div>'+
+             '<div class="lv-dm-verify-line" style="top:22%">▶ 弹幕验证 1 · 浏览器端 · 匀速滚动观察是否一卡一卡</div>'+
+             '<div class="lv-dm-verify-line" style="top:46%" id="lvDmVerifyLine2">▶ 弹幕验证 2 · 采样中…</div>'+
+             '<div class="lv-dm-verify-line" style="top:70%">▶ 弹幕验证 3 · 边缘与文字无重影/无跳步即为流畅</div>'+
+             '<div class="lv-dm-verify-hud" id="lvDmVerifyHud">弹幕验证 · 采样中…</div>'+
+             '</div>',
+        mounted:function($el){
+          dmVerifyEl=$el.querySelector('#lvDmVerify');
+          dmVerifyBarEl=$el.querySelector('#lvDmVerifyBar');
+          dmVerifyHudEl=$el.querySelector('#lvDmVerifyHud');
+          dmVerifyLines=[].slice.call($el.querySelectorAll('.lv-dm-verify-line'));
+          if(dmVerifyOn) setDanmakuVerify(true);
+        }
+      },
+      {
         name:'lv-overlay',
         html:'<div class="box"><div class="spinner" id="lvWaitSpin"></div><h2 id="lvWaitTitle">正在进入放映厅</h2><p id="lvWaitText">等待共享者开始共享…</p></div>',
         mounted:function($el){
@@ -674,6 +694,17 @@ function ensureArtplayer(){
           $('fontSize').value=S.fontSize; $('fontSizeVal').textContent=S.fontSize+' px';
           return S.fontSize+'px';
         }
+      },
+      {
+        name:'lv-set-dm-test',
+        html:'弹幕测流畅',
+        tooltip:dmVerifyOn?'开启':'关闭',
+        switch:dmVerifyOn,
+        onSwitch:function(item){
+          var next=!item.switch;
+          setDanmakuVerify(next);
+          return next;
+        }
       }
     ]
   });
@@ -719,6 +750,7 @@ function leaveRoom(){
   if(S.sid) roomApi('/api/leave',{}).catch(function(){});
   setRoomSession('','');
   S.joined=false;S.inRoomSettings=false;S.room=null;S.self=null;S.started=false;S.streamGen=0;S.directMode=false;
+  setDanmakuVerify(false);
   stopPlayer();
   $('view-room').style.display='none';
   $('tabs').style.display='flex';
@@ -802,6 +834,68 @@ function renderChat(list){
   chatlist.scrollTop=chatlist.scrollHeight;
   if(S.mode==='danmaku'){fresh.forEach(fireDanmaku)}
 }
+function setDanmakuVerify(on){
+  dmVerifyOn=!!on;
+  dmVerifyStats.active=dmVerifyOn;
+  if(dmVerifyEl) dmVerifyEl.classList.toggle('show',dmVerifyOn);
+  if(dmVerifyRaf){cancelAnimationFrame(dmVerifyRaf);dmVerifyRaf=0}
+  dmVerifyStartTs=0; dmVerifyPrevTs=0;
+  dmVerifyStats.samples=[]; dmVerifyStats.janks=0; dmVerifyStats.maxMs=0;
+  if(!dmVerifyOn)return;
+  var reportTs=0, windowSamples=[], windowJanks=0, windowMax=0;
+  function tick(ts){
+    if(!dmVerifyOn)return;
+    if(!dmVerifyStartTs) dmVerifyStartTs=ts;
+    if(dmVerifyPrevTs>0){
+      var dt=ts-dmVerifyPrevTs;
+      if(dt>=2&&dt<=200){
+        windowSamples.push(dt);
+        if(dt>windowMax) windowMax=dt;
+        if(dt>25) windowJanks++;
+      }
+      if(!reportTs) reportTs=ts;
+      if(ts-reportTs>=500&&windowSamples.length){
+        var sum=0; for(var i=0;i<windowSamples.length;i++) sum+=windowSamples[i];
+        var avg=sum/windowSamples.length;
+        var sorted=windowSamples.slice().sort(function(a,b){return a-b});
+        var p95=sorted[Math.min(sorted.length-1,Math.floor((sorted.length-1)*0.95))];
+        dmVerifyStats.hz=+(1000/avg).toFixed(1);
+        dmVerifyStats.avgMs=+avg.toFixed(1);
+        dmVerifyStats.p95Ms=+p95.toFixed(1);
+        dmVerifyStats.maxMs=+windowMax.toFixed(1);
+        dmVerifyStats.janks=windowJanks;
+        var txt=dmVerifyStats.hz+'Hz · 均值 '+dmVerifyStats.avgMs+'ms · 最大 '+dmVerifyStats.maxMs+'ms · 掉帧 '+dmVerifyStats.janks;
+        if(dmVerifyHudEl) dmVerifyHudEl.textContent='弹幕验证 · '+txt;
+        var l2=dmVerifyLines[1];
+        if(l2) l2.textContent='▶ 弹幕验证 2 · '+txt;
+        windowSamples=[]; windowJanks=0; windowMax=0; reportTs=ts;
+      }
+    }
+    dmVerifyPrevTs=ts;
+    var el=dmVerifyEl;
+    if(el){
+      var w=el.clientWidth||window.innerWidth||1280;
+      var elapsed=(ts-dmVerifyStartTs)/1000;
+      var speed=Math.max(200,w/4.2);
+      if(dmVerifyBarEl){
+        var bx=((elapsed*speed)%(w+12))-6;
+        dmVerifyBarEl.style.transform='translate3d('+bx.toFixed(2)+'px,0,0)';
+      }
+      var span=w+600;
+      for(var k=0;k<dmVerifyLines.length;k++){
+        var phase=(elapsed*speed+k*(span/3))%span;
+        var x=w-phase;
+        dmVerifyLines[k].style.transform='translate3d('+x.toFixed(2)+'px,0,0)';
+      }
+    }
+    dmVerifyRaf=requestAnimationFrame(tick);
+  }
+  dmVerifyRaf=requestAnimationFrame(tick);
+}
+window.__lvDanmakuTest=function(on){
+  setDanmakuVerify(on);
+  return {active:dmVerifyOn};
+};
 function fireDanmaku(m){
   if(!danmakuEl)return;
   var d=document.createElement('div');d.className='dm';
@@ -854,6 +948,14 @@ window.__lvStats=function(){
     quotaErrors:stats.quotaErrors,
     droppedVideoFrames:q?q.droppedVideoFrames:-1,
     totalVideoFrames:q?q.totalVideoFrames:-1,
+    danmakuTest:{
+      active:dmVerifyStats.active,
+      hz:dmVerifyStats.hz,
+      avgMs:dmVerifyStats.avgMs,
+      p95Ms:dmVerifyStats.p95Ms,
+      maxMs:dmVerifyStats.maxMs,
+      janks:dmVerifyStats.janks
+    },
     apiOrigin:S.apiOrigin,
     roomOrigin:S.roomOrigin,
     directMode:S.directMode
