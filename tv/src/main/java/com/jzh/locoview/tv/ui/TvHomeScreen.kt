@@ -93,6 +93,7 @@ fun TvHomeScreen(
     }
 
     LaunchedEffect(rooms.isEmpty()) {
+        kotlinx.coroutines.delay(60)
         runCatching { firstFocus.requestFocus() }
     }
 
@@ -368,7 +369,10 @@ private fun TvHeroRoomBanner(room: RoomSummary, busy: Boolean) {
                             Spacer(Modifier.width(7.dp))
                             Text(
                                 text = if (room.sharing.active) {
-                                    "正在放映 · ${room.sharing.qualityLabel}"
+                                    buildString {
+                                        append("正在放映 · ${room.sharing.qualityLabel}")
+                                        if (room.sharing.hasAudio) append(" · 有声")
+                                    }
                                 } else {
                                     "等待共享画面"
                                 },
@@ -690,11 +694,14 @@ private fun TvManualJoinDialog(
             }
         },
         confirmButton = {
-            val parts = addr.trim().split(":")
-            val port = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            // 兼容中文电视输入法的全角冒号「：」及首尾空格。
+            val normalized = addr.trim().replace('：', ':')
+            val parts = normalized.split(":")
+            val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+            val host = parts.getOrNull(0)?.trim().orEmpty()
             TextButton(
-                onClick = { onJoin(parts[0], port) },
-                enabled = parts.size == 2 && parts[0].isNotBlank() && port in 1..65535,
+                onClick = { onJoin(host, port) },
+                enabled = parts.size == 2 && host.isNotBlank() && port in 1..65535,
             ) {
                 Text("连接", color = TvPalette.Amber)
             }

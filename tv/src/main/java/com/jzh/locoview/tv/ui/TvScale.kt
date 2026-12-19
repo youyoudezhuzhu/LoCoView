@@ -7,9 +7,14 @@ import android.graphics.Bitmap
  */
 internal enum class TvScaleMode(val label: String, val hint: String) {
     FIT("适应", "保持原始比例完整显示"),
-    AUTO_CROP("去黑边", "单次识别画面四边黑边并自动放大裁切（再次点击可重新采样）"),
+    AUTO_CROP("去黑边", "播放中自动持续识别并去除内嵌黑边（过滤弹幕/角标，不裁有效画面）"),
     CROP("裁剪", "保持比例铺满屏幕，超出部分裁掉"),
-    STRETCH("拉伸", "宽高严格贴合屏幕四边，无黑边"),
+    STRETCH("拉伸", "宽高严格贴合屏幕四边，无黑边");
+
+    companion object {
+        fun fromName(raw: String?): TvScaleMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FIT
+    }
 }
 
 /** 检测到的有效画面四边黑边占比（各边 0f..0.38f）。 */
@@ -18,7 +23,19 @@ internal data class TvContentCrop(
     val top: Float = 0f,
     val right: Float = 0f,
     val bottom: Float = 0f,
-)
+) {
+    fun hasAnyBar(): Boolean = left > 0.015f || top > 0.015f || right > 0.015f || bottom > 0.015f
+
+    fun summaryText(): String {
+        if (!hasAnyBar()) return "未检测到内嵌黑边"
+        val parts = ArrayList<String>(4)
+        if (top > 0.015f) parts += "上 ${(top * 100).toInt()}%"
+        if (bottom > 0.015f) parts += "下 ${(bottom * 100).toInt()}%"
+        if (left > 0.015f) parts += "左 ${(left * 100).toInt()}%"
+        if (right > 0.015f) parts += "右 ${(right * 100).toInt()}%"
+        return parts.joinToString(" · ")
+    }
+}
 
 /** 统一倍率档位（百分比），可叠加在任意画幅模式上。 */
 internal val TV_ZOOM_PRESETS = listOf(100, 110, 125, 140, 160, 180, 200)

@@ -54,6 +54,8 @@ class UserStore(private val context: Context) {
         val WEB_PORTAL_ENABLED = booleanPreferencesKey("web_portal_enabled")
         /** TV 端渲染步调模式：VSYNC（默认，VSync 相位吸附） / IMMEDIATE（即时直出，排查补帧冲突）。 */
         val TV_RENDER_MODE = stringPreferencesKey("tv_render_mode")
+        /** TV 端默认画幅模式：FIT / AUTO_CROP / CROP / STRETCH。 */
+        val TV_SCALE_MODE = stringPreferencesKey("tv_scale_mode")
     }
 
     /** 首次启动时生成身份；之后只读。 */
@@ -170,6 +172,14 @@ class UserStore(private val context: Context) {
 
     suspend fun setTvRenderMode(value: String) {
         context.userDataStore.edit { it[Keys.TV_RENDER_MODE] = value }
+    }
+
+    /** TV 端默认画幅模式：FIT / AUTO_CROP / CROP / STRETCH。 */
+    val tvScaleMode: Flow<String> =
+        context.userDataStore.data.map { it[Keys.TV_SCALE_MODE] ?: "AUTO_CROP" }
+
+    suspend fun setTvScaleMode(value: String) {
+        context.userDataStore.edit { it[Keys.TV_SCALE_MODE] = value }
     }
 
     /**

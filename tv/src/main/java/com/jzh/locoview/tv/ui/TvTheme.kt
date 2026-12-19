@@ -157,6 +157,7 @@ fun TvFocusableSurface(
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var pressedHere by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (focused) focusedScale else 1f,
         animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
@@ -192,18 +193,27 @@ fun TvFocusableSurface(
                 val now = it.isFocused
                 if (focused != now) {
                     focused = now
+                    if (!now) pressedHere = false
                     onFocusStateChanged?.invoke(now)
                 }
             }
             .focusable()
             .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else {
-                    false
+                val isConfirm = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                if (!isConfirm) return@onKeyEvent false
+                when (ev.type) {
+                    KeyEventType.KeyDown -> {
+                        pressedHere = true
+                        true
+                    }
+                    KeyEventType.KeyUp -> {
+                        if (pressedHere) {
+                            pressedHere = false
+                            onClick()
+                        }
+                        true
+                    }
+                    else -> false
                 }
             }
             .clickable(onClick = onClick),

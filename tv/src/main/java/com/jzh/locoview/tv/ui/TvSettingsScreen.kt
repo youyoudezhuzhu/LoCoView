@@ -75,6 +75,7 @@ fun TvSettingsScreen(
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetSyncMode: (SyncMode) -> Unit,
     onSetRenderMode: (TvRenderMode) -> Unit,
+    onSetScaleMode: (String) -> Unit,
     onUpdateDanmaku: (DanmakuSettings) -> Unit,
     onBuildDiagnosticsReport: () -> String,
     onBack: () -> Unit,
@@ -231,6 +232,22 @@ fun TvSettingsScreen(
                                 label = mode.labelZh,
                                 selected = prefs.syncMode == mode,
                                 onClick = { onSetSyncMode(mode) },
+                            )
+                        }
+                    }
+                }
+
+                TvSettingRow(
+                    title = "默认画幅模式",
+                    subtitle = "推荐「去黑边」：播放前 10 秒内自动识别并过滤弹幕干扰，无需反复点击",
+                ) {
+                    val curScale = TvScaleMode.fromName(prefs.scaleModeName)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvScaleMode.entries.forEach { mode ->
+                            TvActionChip(
+                                label = mode.label,
+                                selected = curScale == mode,
+                                onClick = { onSetScaleMode(mode.name) },
                             )
                         }
                     }

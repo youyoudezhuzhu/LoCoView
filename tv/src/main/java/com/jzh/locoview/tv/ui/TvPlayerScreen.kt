@@ -15,6 +15,8 @@ import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -126,6 +128,7 @@ fun TvPlayerScreen(
     onDetachSurface: (Surface) -> Unit,
     onSetMuted: (Boolean) -> Unit,
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
+    onSetScaleMode: (String) -> Unit,
     onRequestQuality: (TvQualityPreset) -> Unit,
     onSendChat: (String) -> Unit,
     onLeave: () -> Unit,
@@ -141,10 +144,15 @@ fun TvPlayerScreen(
 
     var osdVisible by remember { mutableStateOf(true) }
     var subPanel by remember { mutableStateOf(TvSubPanel.NONE) }
-    var scaleMode by remember { mutableStateOf(TvScaleMode.FIT) }
+    var prevSubPanel by remember { mutableStateOf(TvSubPanel.NONE) }
+    val scaleMode = TvScaleMode.fromName(prefs.scaleModeName)
     var zoomPercent by remember { mutableIntStateOf(100) }
-    var autoCrop by remember { mutableStateOf(TvContentCrop()) }
-    var autoCropTrigger by remember { mutableIntStateOf(0) }
+    var autoCropTarget by remember { mutableStateOf(TvContentCrop()) }
+    var autoCropSamples by remember { mutableIntStateOf(0) }
+    var autoCropLocked by remember { mutableStateOf(false) }
+    var autoCropResetSeq by remember { mutableIntStateOf(0) }
+    var autoCropNotice by remember { mutableStateOf<String?>(null) }
+    val autoCropDetector = remember { AutoCropDetector() }
     var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
     var muted by remember { mutableStateOf(false) }
     var customChatOpen by remember { mutableStateOf(false) }
@@ -208,6 +216,18 @@ fun TvPlayerScreen(
         if (subPanel != TvSubPanel.NONE) {
             delay(60)
             runCatching { subPanelFocus.requestFocus() }
+        } else if (prevSubPanel != TvSubPanel.NONE && osdVisible) {
+            // 子面板收起后把遥控器焦点拉回底部控制坞，避免方向键失焦悬空。
+            delay(40)
+            runCatching { osdFocus.requestFocus() }
+        }
+        prevSubPanel = subPanel
+    }
+
+    LaunchedEffect(autoCropNotice) {
+        if (autoCropNotice != null) {
+            delay(2_200)
+            autoCropNotice = null
         }
     }
 
@@ -271,16 +291,31 @@ fun TvPlayerScreen(
                     }
                     !osdVisible && !customChatOpen -> when (ev.key) {
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
-                        Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
+                        Key.DirectionUp, Key.DirectionDown,
+                        Key.DirectionLeft, Key.DirectionRight,
+                        Key.Menu, Key.Info -> {
                             osdVisible = true
                             osdPing++
+                            true
+                        }
+                        Key.VolumeMute -> {
+                            muted = !muted
+                            onSetMuted(muted)
+                            autoCropNotice = if (muted) "已静音" else "已恢复声音"
                             true
                         }
                         else -> false
                     }
                     else -> {
-                        if (osdVisible) osdPing++
-                        false
+                        if (ev.key == Key.VolumeMute) {
+                            muted = !muted
+                            onSetMuted(muted)
+                            osdPing++
+                            true
+                        } else {
+                            if (osdVisible) osdPing++
+                            false
+                        }
                     }
                 }
             }
@@ -294,33 +329,80 @@ fun TvPlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         if (isSharing) {
-            // 智能去黑边：与手机端一致，仅在切入「去黑边」或重新触发时单次 PixelCopy 采样（96x54），
-            // 识别成功即锁定不再轮询，零常驻 CPU/GPU 负担；若遇纯黑转场最多重试 3 次。
-            LaunchedEffect(scaleMode, autoCropTrigger, isSharing, hasFirstFrame) {
-                if (scaleMode != TvScaleMode.AUTO_CROP || !isSharing || !hasFirstFrame) return@LaunchedEffect
+            // 长期时序 + 抗弹幕自动去黑边：
+            // 1. 直接从 SurfaceView.holder.surface 采样原始未裁切帧（96×54，单份复用零 GC），
+            //    避免放大后反馈振荡；
+            // 2. 前 12 秒每 500ms 高频采样（通常 2.5–8 秒即可锁定并过滤弹幕/角标），
+            //    之后转为每 2 秒低开销巡检，切视频/旋转/换源自动重新适配，无需多次点击。
+            val streamW = sharing.captureWidth
+            val streamH = sharing.captureHeight
+            LaunchedEffect(scaleMode, autoCropResetSeq, isSharing, hasFirstFrame, streamW, streamH) {
+                if (scaleMode != TvScaleMode.AUTO_CROP || !isSharing || !hasFirstFrame) {
+                    if (scaleMode != TvScaleMode.AUTO_CROP) {
+                        autoCropDetector.reset()
+                        autoCropTarget = TvContentCrop()
+                        autoCropSamples = 0
+                        autoCropLocked = false
+                    }
+                    return@LaunchedEffect
+                }
+                autoCropDetector.reset()
+                autoCropTarget = TvContentCrop()
+                autoCropSamples = 0
+                autoCropLocked = false
                 val mainHandler = Handler(Looper.getMainLooper())
-                repeat(4) { attempt ->
-                    if (attempt > 0) delay(600)
-                    val sv = surfaceViewRef ?: return@repeat
-                    if (!sv.holder.surface.isValid) return@repeat
-                    val sample = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
-                    val copyCode = suspendCancellableCoroutine<Int> { cont ->
-                        runCatching {
-                            PixelCopy.request(sv, sample, { code ->
-                                if (cont.isActive) cont.resume(code)
-                            }, mainHandler)
-                        }.onFailure {
-                            if (cont.isActive) cont.resume(PixelCopy.ERROR_UNKNOWN)
+                val sample = Bitmap.createBitmap(
+                    AutoCropDetector.SAMPLE_WIDTH,
+                    AutoCropDetector.SAMPLE_HEIGHT,
+                    Bitmap.Config.ARGB_8888,
+                )
+                val lumaBuf = IntArray(AutoCropDetector.SAMPLE_WIDTH * AutoCropDetector.SAMPLE_HEIGHT)
+                var elapsedMs = 0L
+                try {
+                    while (true) {
+                        val sv = surfaceViewRef
+                        val surf = sv?.holder?.surface
+                        if (surf != null && surf.isValid) {
+                            val copyCode = suspendCancellableCoroutine<Int> { cont ->
+                                runCatching {
+                                    PixelCopy.request(surf, sample, { code ->
+                                        if (cont.isActive) cont.resume(code)
+                                    }, mainHandler)
+                                }.onFailure {
+                                    if (cont.isActive) cont.resume(PixelCopy.ERROR_UNKNOWN)
+                                }
+                            }
+                            if (copyCode == PixelCopy.SUCCESS && AutoCropDetector.extractLuma(sample, lumaBuf)) {
+                                val wasLocked = autoCropLocked
+                                val snap = autoCropDetector.pushLumaFrame(lumaBuf)
+                                autoCropSamples = snap.validSamples
+                                autoCropLocked = snap.locked
+                                if (snap.changed || (!wasLocked && snap.locked)) {
+                                    autoCropTarget = snap.crop
+                                    if (snap.crop.hasAnyBar()) {
+                                        autoCropNotice = "已自动去黑边 · ${snap.crop.summaryText()}"
+                                    } else if (wasLocked) {
+                                        autoCropNotice = "画面已满屏，恢复完整显示"
+                                    }
+                                }
+                            }
                         }
+                        val stepMs = if (elapsedMs < 12_000L || !autoCropLocked) 500L else 2_000L
+                        delay(stepMs)
+                        elapsedMs += stepMs
                     }
-                    val detected = if (copyCode == PixelCopy.SUCCESS) detectTvBlackBars(sample) else null
+                } finally {
                     sample.recycle()
-                    if (detected != null) {
-                        autoCrop = detected
-                        return@LaunchedEffect
-                    }
                 }
             }
+
+            // 平滑过渡四边裁切值，避免自动锁定或恢复时画面突然跳变。
+            val animSpec = tween<Float>(durationMillis = 320, easing = FastOutSlowInEasing)
+            val cropL by animateFloatAsState(if (scaleMode == TvScaleMode.AUTO_CROP) autoCropTarget.left else 0f, animSpec, label = "cropL")
+            val cropT by animateFloatAsState(if (scaleMode == TvScaleMode.AUTO_CROP) autoCropTarget.top else 0f, animSpec, label = "cropT")
+            val cropR by animateFloatAsState(if (scaleMode == TvScaleMode.AUTO_CROP) autoCropTarget.right else 0f, animSpec, label = "cropR")
+            val cropB by animateFloatAsState(if (scaleMode == TvScaleMode.AUTO_CROP) autoCropTarget.bottom else 0f, animSpec, label = "cropB")
+            val smoothCrop = TvContentCrop(cropL, cropT, cropR, cropB)
 
             val surfaceSize = computeTvSurfaceSize(
                 videoAspect = aspect,
@@ -328,7 +410,7 @@ fun TvPlayerScreen(
                 viewHeightDp = maxHeight.value,
                 mode = scaleMode,
                 zoomPercent = zoomPercent,
-                crop = autoCrop,
+                crop = smoothCrop,
             )
             // requiredSize 允许 SurfaceView 超出屏幕，超出部分由外层 clipToBounds 裁掉；
             // 若用 Modifier.size 会被父约束夹住，裁剪/去黑边/放大就永远不起作用。
@@ -401,8 +483,32 @@ fun TvPlayerScreen(
         if (danmakuVerifyOn) {
             TvDanmakuVerifyOverlay(
                 labelPrefix = "${prefs.renderMode.label} · ${sourceFps.takeIf { it > 0 } ?: 60}fps",
+                hudTopDp = if (osdVisible) 96 else 20,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+
+        // 自动去黑边 / 静音状态轻量提示（不打扰观影，2.2s 自动渐隐）
+        AnimatedVisibility(
+            visible = autoCropNotice != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (osdVisible) 86.dp else 26.dp),
+        ) {
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(50),
+                color = Color(0xD912161E),
+                border = BorderStroke(1.dp, TvPalette.Amber.copy(alpha = 0.45f)),
+            ) {
+                Text(
+                    text = autoCropNotice.orEmpty(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TvPalette.Amber,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                )
+            }
         }
 
         // TV 顶部状态条（平滑滑入/滑出）
@@ -444,7 +550,7 @@ fun TvPlayerScreen(
                     }
                 }
                 Text(
-                    text = "按确认键调出菜单 · 返回键关闭",
+                    text = if (subPanel != TvSubPanel.NONE) "左右选择 · 确认生效 · 返回关闭" else "方向键切换 · 确认选择 · 返回隐藏菜单",
                     style = MaterialTheme.typography.labelMedium,
                     color = TvPalette.OnInkMuted.copy(alpha = 0.7f),
                 )
@@ -544,8 +650,11 @@ fun TvPlayerScreen(
                                                     label = mode.label,
                                                     selected = scaleMode == mode,
                                                     onClick = {
-                                                        scaleMode = mode
-                                                        if (mode == TvScaleMode.AUTO_CROP) autoCropTrigger++
+                                                        if (scaleMode == TvScaleMode.AUTO_CROP && mode == TvScaleMode.AUTO_CROP) {
+                                                            autoCropResetSeq++
+                                                        } else {
+                                                            onSetScaleMode(mode.name)
+                                                        }
                                                         osdPing++
                                                     },
                                                     modifier = if (mode == TvScaleMode.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
@@ -567,10 +676,23 @@ fun TvPlayerScreen(
                                                 )
                                             }
                                         }
+                                        val scaleStatus = if (scaleMode == TvScaleMode.AUTO_CROP) {
+                                            if (autoCropLocked) {
+                                                "已锁定：${autoCropTarget.summaryText()}（持续巡检自适应）"
+                                            } else {
+                                                "正在自动识别黑边（已采样 $autoCropSamples 帧，过滤弹幕/角标）…"
+                                            }
+                                        } else {
+                                            scaleMode.hint
+                                        }
                                         Text(
-                                            text = scaleMode.hint,
+                                            text = scaleStatus,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TvPalette.OnInkMuted.copy(alpha = 0.72f),
+                                            color = if (scaleMode == TvScaleMode.AUTO_CROP && autoCropLocked && autoCropTarget.hasAnyBar()) {
+                                                TvPalette.Amber.copy(alpha = 0.9f)
+                                            } else {
+                                                TvPalette.OnInkMuted.copy(alpha = 0.78f)
+                                            },
                                         )
                                     }
                                 }
@@ -644,7 +766,7 @@ fun TvPlayerScreen(
                             },
                         )
                         TvActionChip(
-                            label = if (danmakuVerifyOn) "停止测流畅" else "测流畅",
+                            label = if (danmakuVerifyOn) "停测" else "测流畅",
                             icon = Icons.Rounded.Speed,
                             selected = danmakuVerifyOn,
                             padding = dockChipPadding,
@@ -654,7 +776,7 @@ fun TvPlayerScreen(
                             },
                         )
                         TvActionChip(
-                            label = if (muted) "已静音" else "有声",
+                            label = if (muted) "静音" else "有声",
                             icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             selected = muted,
                             padding = dockChipPadding,
@@ -903,6 +1025,7 @@ private fun TvDanmakuOverlay(
 @Composable
 private fun TvDanmakuVerifyOverlay(
     labelPrefix: String,
+    hudTopDp: Int = 20,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -994,7 +1117,7 @@ private fun TvDanmakuVerifyOverlay(
             color = Color(0xCC11141B),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 20.dp, end = 24.dp),
+                .padding(top = hudTopDp.dp, end = 24.dp),
         ) {
             Text(
                 text = "弹幕验证 · $summary",

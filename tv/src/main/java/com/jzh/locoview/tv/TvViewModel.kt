@@ -67,6 +67,7 @@ data class TvPrefs(
     val danmaku: DanmakuSettings = DanmakuSettings(fontSizeSp = 18, showNickname = true),
     val syncMode: SyncMode = SyncMode.SYNC,
     val renderMode: TvRenderMode = TvRenderMode.VSYNC,
+    val scaleModeName: String = "AUTO_CROP",
 )
 
 data class TvRoomUiState(
@@ -159,6 +160,11 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
                 val mode = TvRenderMode.fromName(raw)
                 _prefs.value = _prefs.value.copy(renderMode = mode)
                 mediaSession?.setImmediateRender(mode == TvRenderMode.IMMEDIATE)
+            }
+        }
+        viewModelScope.launch {
+            userStore.tvScaleMode.collect { raw ->
+                _prefs.value = _prefs.value.copy(scaleModeName = raw)
             }
         }
         scanner.start()
@@ -403,6 +409,11 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         _prefs.value = _prefs.value.copy(renderMode = mode)
         mediaSession?.setImmediateRender(mode == TvRenderMode.IMMEDIATE)
         viewModelScope.launch { userStore.setTvRenderMode(mode.name) }
+    }
+
+    fun setScaleMode(name: String) {
+        _prefs.value = _prefs.value.copy(scaleModeName = name)
+        viewModelScope.launch { userStore.setTvScaleMode(name) }
     }
 
     fun updateDanmaku(settings: DanmakuSettings) {
