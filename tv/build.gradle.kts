@@ -24,8 +24,8 @@ android {
         applicationId = "com.jzh.locoview.tv"
         minSdk = 29
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.1.0-alpha.27"
+        versionCode = 28
+        versionName = "0.1.0-alpha.28"
         vectorDrawables { useSupportLibrary = true }
     }
     signingConfigs {
