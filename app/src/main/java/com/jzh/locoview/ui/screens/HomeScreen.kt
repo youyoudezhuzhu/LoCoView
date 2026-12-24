@@ -82,6 +82,7 @@ fun HomeScreen(
     onScanQr: () -> Unit,
     onManualJoin: () -> Unit,
     onRefresh: () -> Unit,
+    busy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -176,6 +177,28 @@ fun HomeScreen(
                 },
             )
         }
+        if (busy) {
+            item("joining-banner") {
+                LcCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "正在连接放映室…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
         if (nearbyRooms.isEmpty()) {
             item("rooms-empty") {
                 when {
@@ -196,7 +219,7 @@ fun HomeScreen(
             }
         } else {
             items(nearbyRooms, key = { it.roomId }) { room ->
-                RoomCard(room = room, onClick = { onJoinRoom(room) })
+                RoomCard(room = room, onClick = { if (!busy) onJoinRoom(room) })
             }
         }
         item("footer") {

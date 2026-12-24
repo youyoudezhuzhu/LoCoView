@@ -164,10 +164,20 @@ class NsdRoomScanner(
         val summary = runCatching {
             WireProtocol.json.decodeFromString(RoomSummary.serializer(), json)
         }.getOrNull() ?: return null
-        val host = info.host?.hostAddress
+        val resolvedAddr = info.host
+        val host = resolvedAddr?.hostAddress
+        val keepSummaryV4 = resolvedAddr is java.net.Inet6Address &&
+            resolvedAddr.isLinkLocalAddress &&
+            summary.hostAddress.isNotBlank() &&
+            summary.hostAddress != "0.0.0.0" &&
+            !summary.hostAddress.contains(':')
         return summary.copy(
             controlPort = if (info.port in 1..65535) info.port else summary.controlPort,
-            hostAddress = if (!host.isNullOrBlank()) host else summary.hostAddress,
+            hostAddress = when {
+                keepSummaryV4 -> summary.hostAddress
+                !host.isNullOrBlank() -> host
+                else -> summary.hostAddress
+            },
         )
     }
 

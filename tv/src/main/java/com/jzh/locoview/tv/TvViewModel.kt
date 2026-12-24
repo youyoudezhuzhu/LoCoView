@@ -175,7 +175,8 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDiscovery() = scanner.requestRefresh()
 
     fun join(host: String, port: Int, password: String? = null, name: String = "", hasPassword: Boolean = false) {
-        val cleanHost = host.trim()
+        if (_room.value.busy) return
+        val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
         if (cleanHost.isEmpty() || port !in 1..65535) {
             _events.tryEmit(TvUiEvent.Message("请输入正确的地址和端口"))
             return
@@ -436,13 +437,17 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             ?: return java.net.Socket()
+        fun isLanNonVpn(net: android.net.Network?): Boolean {
+            net ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            val isLan = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            return isLan && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
         val lanNet = runCatching {
-            cm.allNetworks.firstOrNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
-                val isLan = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
-                isLan && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            }
+            val active = cm.activeNetwork
+            if (isLanNonVpn(active)) active
+            else cm.allNetworks.firstOrNull { isLanNonVpn(it) }
         }.getOrNull()
         return runCatching { lanNet?.socketFactory?.createSocket() }.getOrNull() ?: java.net.Socket()
     }

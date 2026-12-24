@@ -41,6 +41,7 @@ import com.jzh.locoview.core.common.L
 class ScreenShareService : Service() {
 
     private var screenWakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -75,6 +76,7 @@ class ScreenShareService : Service() {
         )
         foreground.value = true
         acquireScreenWakeLock()
+        acquireWifiLock()
         L.i(TAG, "已进入前台（type=mediaProjection）")
     }
 
@@ -99,6 +101,29 @@ class ScreenShareService : Service() {
             runCatching { wl.release() }
         }
         screenWakeLock = null
+    }
+
+    private fun acquireWifiLock() {
+        val lock = wifiLock ?: run {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                ?: return
+            wm.createWifiLock(
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "locoview:ScreenShareWifiLowLatency",
+            ).apply { setReferenceCounted(false) }.also { wifiLock = it }
+        }
+        if (!lock.isHeld) {
+            runCatching { lock.acquire() }
+                .onFailure { L.w(TAG, "获取低延迟 WifiLock 失败: ${it.message}") }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        val lock = wifiLock ?: return
+        if (lock.isHeld) {
+            runCatching { lock.release() }
+        }
+        wifiLock = null
     }
 
     private fun buildNotification(quality: String, viewers: Int): Notification {
@@ -137,6 +162,7 @@ class ScreenShareService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWifiLock()
         releaseScreenWakeLock()
         foreground.value = false
         onStopRequested = null

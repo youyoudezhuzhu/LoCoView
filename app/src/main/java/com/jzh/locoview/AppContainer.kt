@@ -149,13 +149,17 @@ class RoomSession(
     private fun createLanSocket(ctx: Context): java.net.Socket {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             ?: return java.net.Socket()
+        fun isLanNonVpn(net: android.net.Network?): Boolean {
+            net ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            val isLan = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            return isLan && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
         val lanNetwork = runCatching {
-            cm.allNetworks.firstOrNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
-                val isLan = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
-                isLan && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            }
+            val active = cm.activeNetwork
+            if (isLanNonVpn(active)) active
+            else cm.allNetworks.firstOrNull { isLanNonVpn(it) }
         }.getOrNull()
         return runCatching { lanNetwork?.socketFactory?.createSocket() }.getOrNull() ?: java.net.Socket()
     }

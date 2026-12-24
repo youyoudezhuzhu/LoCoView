@@ -244,8 +244,11 @@ class RoomScanner(
                     ?.hostAddress
                 val fixed = when {
                     !srcV4.isNullOrBlank() -> s.copy(hostAddress = srcV4)
-                    s.hostAddress.isBlank() || s.hostAddress == "0.0.0.0" ->
-                        s.copy(hostAddress = pkt.address.hostAddress?.substringBefore('%') ?: s.hostAddress)
+                    s.hostAddress.isBlank() || s.hostAddress == "0.0.0.0" -> {
+                        val raw = pkt.address.hostAddress.orEmpty()
+                        val preserved = if (pkt.address.isLinkLocalAddress) raw else raw.substringBefore('%')
+                        s.copy(hostAddress = preserved.ifBlank { s.hostAddress })
+                    }
                     else -> s
                 }
                 ingest(fixed, fromMdns = false)

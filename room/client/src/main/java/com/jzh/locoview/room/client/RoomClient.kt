@@ -238,8 +238,25 @@ class RoomClient(
         } catch (t: Throwable) {
             runCatching { s?.close() }
             closeCurrentSocket()
-            L.w(TAG, "连接房主失败: ${t.message}")
-            JoinOutcome.Failed("无法连接到房主，请确认在同一局域网")
+            val detail = describeConnectFailure(host, port, t)
+            L.w(TAG, "连接房主失败: ${t.javaClass.simpleName}: ${t.message}")
+            JoinOutcome.Failed(detail)
+        }
+    }
+
+    private fun describeConnectFailure(host: String, port: Int, t: Throwable): String {
+        val msg = t.message.orEmpty()
+        return when {
+            t is java.net.SocketTimeoutException ->
+                "连接房主 $host:$port 超时，请确认同一局域网且房主未休眠/隔离"
+            t is java.net.ConnectException && msg.contains("ECONNREFUSED", ignoreCase = true) ->
+                "房主 $host:$port 拒绝连接（房间可能已关闭）"
+            t is java.net.ConnectException && msg.contains("EHOSTUNREACH", ignoreCase = true) ->
+                "无法到达房主 $host:$port（无路由/ARP 无响应，请排查 Wi-Fi 隔离或房主网络）"
+            t is java.net.UnknownHostException ->
+                "无法解析房主地址 $host"
+            else ->
+                "无法连接到房主 $host:$port（${t.javaClass.simpleName}）"
         }
     }
 
@@ -599,7 +616,7 @@ class RoomClient(
 
     companion object {
         private const val TAG = "RoomClient"
-        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val CONNECT_TIMEOUT_MS = 3_500
         private const val HEARTBEAT_MS = 10_000L
         private const val CLOCK_INTERVAL_MS = 60_000L
     }

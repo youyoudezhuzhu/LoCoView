@@ -473,6 +473,7 @@ private fun LoCoViewRoot(
                                     onScanQr = { go(Route.SCANNER) },
                                     onManualJoin = { showJoin = true },
                                     onRefresh = { viewModel.rescan() },
+                                    busy = ui.busy,
                                 )
                             }
                         }
