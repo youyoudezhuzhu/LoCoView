@@ -437,9 +437,19 @@ private fun InlineVideoPlayer(
     onEnterPip: (() -> Unit)?,
 ) {
     val view = LocalView.current
-    DisposableEffect(Unit) {
+    val activityWindow = remember(view) {
+        generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+            ?.window
+    }
+    DisposableEffect(view, activityWindow) {
         view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+        activityWindow?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            view.keepScreenOn = false
+            activityWindow?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     val room = state.room

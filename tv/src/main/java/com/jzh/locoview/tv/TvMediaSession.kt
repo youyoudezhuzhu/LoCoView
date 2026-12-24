@@ -240,18 +240,10 @@ class TvMediaSession(
                 override fun onNeedKeyFrame() = requestKeyFrameViaSubscriber()
 
                 override fun onVideoStreamBroken() {
-                    L.w(TAG, "视频参考链断裂，重置解码器等待关键帧")
-                    streamEpoch.incrementAndGet()
-                    videoQueue.clear()
+                    L.w(TAG, "视频参考链断裂，等待关键帧（不强制 flush 硬解）")
                     synchronized(decoderLock) {
                         waitingForKeyFrame = true
                         pendingResync = false
-                        lastSubmittedPtsNanos = 0
-                        framePacer.reset()
-                        prevRenderNs = 0L
-                        prevPtsUs = 0L
-                        prevPresentNs = 0L
-                        decoder?.reset()
                     }
                     requestKeyFrameViaSubscriber()
                 }

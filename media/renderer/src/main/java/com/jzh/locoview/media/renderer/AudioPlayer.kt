@@ -163,11 +163,13 @@ class AudioPlayer(
             } ?: continue
             queuedFrames.addAndGet(-(chunk.data.size / bytesPerFrame).toLong())
             // 若调用方传入了 PTP 对齐的目标上屏时刻（CLOCK_MONOTONIC），
-            // 在音频缓冲较浅时精确等待到目标时刻前 MIX_AHEAD_NS 再喂入 AudioTrack，
-            // 使音频与视频严格共享同一个 roomPlayoutDelayNs 蓄水池水位。
-            if (chunk.targetPlayNanos > 0L && queue.size <= 4) {
+            // 仅在 AudioTrack 自身缓冲尚未过高（< 180ms）且队列较浅时温和等待到 MIX_AHEAD_NS，
+            // 避免 MTK/TV 深缓冲设备上过度停顿造成 underrun 爆音。
+            if (chunk.targetPlayNanos > 0L && queue.size <= 3 && bufferDepthMs() < 180.0) {
                 var remaining = chunk.targetPlayNanos - MIX_AHEAD_NS - System.nanoTime()
-                while (remaining in 2_000_000L..MAX_HOLD_NS && writerRunning && queue.size <= 4) {
+                while (remaining in 2_000_000L..MAX_HOLD_NS && writerRunning &&
+                    queue.size <= 3 && bufferDepthMs() < 180.0
+                ) {
                     LockSupport.parkNanos(remaining.coerceAtMost(8_000_000L))
                     remaining = chunk.targetPlayNanos - MIX_AHEAD_NS - System.nanoTime()
                 }

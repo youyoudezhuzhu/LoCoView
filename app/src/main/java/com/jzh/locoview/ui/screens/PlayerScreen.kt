@@ -319,9 +319,10 @@ fun PlayerScreen(
     }
     DisposableEffect(view, activityWindow) {
         view.keepScreenOn = true
+        activityWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             view.keepScreenOn = false
-            DisplayRefreshHelper.restoreDisplayMode(activityWindow)
+            activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             // 退出全屏播放器时恢复系统自动亮度。
             activityWindow?.let { win ->
                 win.attributes = win.attributes.apply {
@@ -335,11 +336,9 @@ fun PlayerScreen(
     val members = room?.members.orEmpty()
     val sharing = room?.summary?.sharing
     val sourceFps = sharing?.captureFps ?: 0
-    LaunchedEffect(activityWindow, sourceFps) {
-        if (sourceFps in 15..240) {
-            DisplayRefreshHelper.applyPreferredDisplayMode(activityWindow, sourceFps)
-        }
-    }
+    // 注意：部分安卓平板/ColorOS（如 Android 17 / MTK）在全屏播放 SurfaceView 时
+    // 动态切换 preferredDisplayModeId 会导致显示管线黑屏卡死（需按电源键才能恢复），
+    // 因此不再在手机/平板全屏页自动切换显示模式。
     var danmakuVerifyOn by remember { mutableStateOf(false) }
     val aspect = remember(sharing?.captureWidth, sharing?.captureHeight) {
         val w = sharing?.captureWidth ?: 0

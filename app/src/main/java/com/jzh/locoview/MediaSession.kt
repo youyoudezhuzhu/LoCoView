@@ -292,17 +292,14 @@ class MediaSession(
                 }
 
                 override fun onVideoStreamBroken() {
-                    // 参考链断了：必须停解，继续喂 P 帧只会让花屏/拖影越过下一个 IDR。
+                    // 参考链断了：停止喂后续 P 帧并请求新 IDR，保留上一帧画面在屏幕上。
+                    // 关键优化：不再在每次 localGap 时调用 decoder.reset() / framePacer.reset()，
+                    // 否则 1.8% 突发丢包在 300ms 内触发 6 次硬解 flush 会让 render.fps 直接掉到 0（严重卡顿）。
                     diagnostics.inc(DiagnosticsCollector.Names.KEYFRAME_REQUESTS)
                     diagnostics.inc(DiagnosticsCollector.Names.STREAM_BROKEN)
-                    streamEpoch.incrementAndGet()
-                    videoQueue.clear()
                     synchronized(decoderLock) {
                         waitingForKeyFrame = true
                         pendingResync = false
-                        lastSubmittedPtsNanos = 0
-                        framePacer.reset()
-                        decoder?.reset()
                     }
                     requestKeyFrameInternal()
                 }
