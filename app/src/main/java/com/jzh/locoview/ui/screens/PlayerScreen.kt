@@ -370,8 +370,8 @@ fun PlayerScreen(
 
     val autoCropDetector = remember { MobileAutoCropDetector() }
 
-    // 长期时序 + 抗弹幕/角标自动去黑边（与 TV 端同算法）：
-    // 切到「去黑边」后前 12 秒每 500ms 采样锁定，之后每 2s 低开销巡检。
+    // 仅在切到「去黑边」或分辨率变化后的前 10 秒内采样一次并锁定，
+    // 锁定后不再反复巡检重裁；若裁切不合适，切换裁切模式再切回即可重新采样。
     LaunchedEffect(textureRef, scaleMode, sharing?.captureWidth, sharing?.captureHeight) {
         autoCropDetector.reset()
         detectedCrop = ContentCrop()
@@ -379,7 +379,9 @@ fun PlayerScreen(
         val tv = textureRef ?: return@LaunchedEffect
         val lumaBuf = IntArray(MobileAutoCropDetector.SAMPLE_WIDTH * MobileAutoCropDetector.SAMPLE_HEIGHT)
         var elapsedMs = 0L
-        while (true) {
+        val maxWindowMs = 10_000L
+        val interval = 500L
+        while (elapsedMs < maxWindowMs) {
             if (tv.isAvailable && tv.width > 0 && tv.height > 0) {
                 val bmp = runCatching {
                     tv.getBitmap(MobileAutoCropDetector.SAMPLE_WIDTH, MobileAutoCropDetector.SAMPLE_HEIGHT)
@@ -392,10 +394,10 @@ fun PlayerScreen(
                         if (snap.changed) {
                             detectedCrop = snap.crop
                         }
+                        if (snap.locked) break
                     }
                 }
             }
-            val interval = if (elapsedMs < 12_000L) 500L else 2_000L
             delay(interval)
             elapsedMs += interval
         }

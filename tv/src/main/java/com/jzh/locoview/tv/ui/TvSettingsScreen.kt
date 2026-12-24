@@ -225,7 +225,7 @@ fun TvSettingsScreen(
                     }
                 }
 
-                TvSettingRow(title = "播放同步策略", subtitle = "局域网稳定选「实时」，Wi-Fi 偶发波动选「稳定」") {
+                TvSettingRow(title = "缓冲档位", subtitle = "全房间统一生效：网好选「低延迟」，偶发卡顿选「大缓冲」") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         SyncMode.entries.forEach { mode ->
                             TvActionChip(
@@ -239,7 +239,7 @@ fun TvSettingsScreen(
 
                 TvSettingRow(
                     title = "默认画幅模式",
-                    subtitle = "推荐「去黑边」：播放前 10 秒内自动识别并过滤弹幕干扰，无需反复点击",
+                    subtitle = "推荐「去黑边」：播放前 10 秒自动识别一次，如需重裁可切换后再切回",
                 ) {
                     val curScale = TvScaleMode.fromName(prefs.scaleModeName)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

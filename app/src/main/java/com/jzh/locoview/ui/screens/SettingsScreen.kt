@@ -138,7 +138,7 @@ fun SettingsScreen(
             item("playback") {
                 SettingsGroup(title = "播放与同步") {
                     SettingRow(
-                        title = "同步模式",
+                        title = "缓冲档位",
                         subtitle = syncModeHint(prefs.syncMode),
                         icon = Icons.Rounded.GraphicEq,
                     )
@@ -435,9 +435,9 @@ private fun SegmentedRow(
 }
 
 private fun syncModeHint(mode: SyncMode): String = when (mode) {
-    SyncMode.REALTIME -> "最低延迟，允许更多丢帧"
-    SyncMode.SYNC -> "多端对齐，兼顾画质与延迟"
-    SyncMode.STABLE -> "更多缓冲，抗网络波动"
+    SyncMode.REALTIME -> "低延迟（~60ms），网好时用，可能偶发卡顿"
+    SyncMode.SYNC -> "均衡（~80ms），默认推荐，全房间统一生效"
+    SyncMode.STABLE -> "大缓冲（~200ms），抗 Wi-Fi 波动、更少卡顿"
 }
 
 private fun qualityHint(q: com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality): String =

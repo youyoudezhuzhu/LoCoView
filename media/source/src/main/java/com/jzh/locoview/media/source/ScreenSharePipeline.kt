@@ -488,7 +488,6 @@ class ScreenSharePipeline(
                 candidate to candidate.start(target, metrics.width, metrics.height)
             }
             val surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
-            encoderGeneration.incrementAndGet()
             capture.bindSurface(surface)
             capture.createVirtualDisplay(
                 surface = surface,

@@ -13,14 +13,14 @@ package com.jzh.locoview.sync.multidevice
  * 尚未接入，见 `docs/KNOWN_ISSUES.md`。
  */
 enum class SyncMode(val labelZh: String) {
-    /** 实时模式：优先低延迟，允许更多丢帧。 */
-    REALTIME("实时"),
+    /** 低延迟模式：缓冲最小，优先跟手，允许更多丢帧。 */
+    REALTIME("低延迟"),
 
-    /** 同步观影模式（默认）：兼顾多端同步、画质与延迟。 */
-    SYNC("同步观影"),
+    /** 均衡模式（默认）：兼顾缓冲、延迟与多端同步。 */
+    SYNC("均衡"),
 
-    /** 稳定观影模式：更多缓冲，抗网络波动。 */
-    STABLE("稳定");
+    /** 大缓冲模式：蓄水池更大，抗网络波动、更少卡顿。 */
+    STABLE("大缓冲");
 
     companion object {
         val DEFAULT = SYNC

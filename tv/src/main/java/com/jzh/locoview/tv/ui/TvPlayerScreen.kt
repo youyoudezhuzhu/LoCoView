@@ -337,11 +337,8 @@ fun TvPlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         if (isSharing) {
-            // 长期时序 + 抗弹幕自动去黑边：
-            // 1. 直接从 SurfaceView.holder.surface 采样原始未裁切帧（96×54，单份复用零 GC），
-            //    避免放大后反馈振荡；
-            // 2. 前 12 秒每 500ms 高频采样（通常 2.5–8 秒即可锁定并过滤弹幕/角标），
-            //    之后转为每 2 秒低开销巡检，切视频/旋转/换源自动重新适配，无需多次点击。
+            // 仅在开始播放/切到自动去黑边/分辨率变化后的前 10 秒内采样一次并锁定，
+            // 锁定后不再反复巡检重裁；若用户觉得本次裁切不合适，切换裁切模式再切回即可重新采样。
             val streamW = sharing.captureWidth
             val streamH = sharing.captureHeight
             LaunchedEffect(scaleMode, autoCropResetSeq, isSharing, hasFirstFrame, streamW, streamH) {
@@ -366,8 +363,10 @@ fun TvPlayerScreen(
                 )
                 val lumaBuf = IntArray(AutoCropDetector.SAMPLE_WIDTH * AutoCropDetector.SAMPLE_HEIGHT)
                 var elapsedMs = 0L
+                val maxWindowMs = 10_000L
+                val stepMs = 500L
                 try {
-                    while (true) {
+                    while (elapsedMs < maxWindowMs) {
                         val sv = surfaceViewRef
                         val surf = sv?.holder?.surface
                         if (surf != null && surf.isValid) {
@@ -393,9 +392,9 @@ fun TvPlayerScreen(
                                         autoCropNotice = "画面已满屏，恢复完整显示"
                                     }
                                 }
+                                if (snap.locked) break
                             }
                         }
-                        val stepMs = if (elapsedMs < 12_000L || !autoCropLocked) 500L else 2_000L
                         delay(stepMs)
                         elapsedMs += stepMs
                     }
