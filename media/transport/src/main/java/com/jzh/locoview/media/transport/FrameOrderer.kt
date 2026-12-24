@@ -53,6 +53,15 @@ class FrameOrderer(
             val ready = ArrayList<Reassembler.Frame>(4)
             ready.add(frame)
             val prevMax = deliveredMax
+            // 若 frameId 发生大幅回退（例如共享者重连/重订阅后 Fragmenter 从 1 重新计数），
+            // 不能把旧的 deliveredMax（如 5356）继续当成基准——否则后续所有 P 帧都会被丢弃，
+            // 且每个 IDR 都会反复触发 localGap 形成 500ms 无限风暴。
+            if (frame.keyFrame && !frame.config && prevMax != null && frame.frameId + RESTART_RESET_GAP < prevMax) {
+                pending.clear()
+                deliveredMax = frame.frameId
+                nextId = frame.frameId + 1
+                return drainLocked(nowMs, ready, initialGap = false)
+            }
             // 若新帧已经先于该 IDR 交付，IDR 之后跳过的中间 P 帧会造成参考链缺口，
             // 需通知上层尽快补一个新 IDR 恢复连续性。
             val lateIdrGap = frame.keyFrame && !frame.config && prevMax != null && frame.frameId < prevMax
@@ -112,5 +121,10 @@ class FrameOrderer(
             gap = true
         }
         return Output(ready, gap)
+    }
+
+    companion object {
+        /** 关键帧 frameId 回退超过该阈值时视为发送端序号重置（而非正常乱序）。 */
+        private const val RESTART_RESET_GAP = 30L
     }
 }

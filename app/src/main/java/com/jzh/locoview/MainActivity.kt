@@ -524,6 +524,7 @@ private fun LoCoViewRoot(
                             onOpenDiagnostics = { go(Route.DIAGNOSTICS) },
                             onEnterPip = { mainActivity?.tryEnterPip() },
                             onRequestQuality = viewModel::requestQuality,
+                            onSetSyncMode = viewModel::setSyncMode,
                         )
 
                         Route.SETTINGS -> SettingsScreen(

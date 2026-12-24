@@ -130,6 +130,7 @@ fun TvPlayerScreen(
     onSetDisplayMode: (MessageDisplayMode) -> Unit,
     onSetScaleMode: (String) -> Unit,
     onRequestQuality: (TvQualityPreset) -> Unit,
+    onSetSyncMode: ((com.jzh.locoview.sync.multidevice.SyncMode) -> Unit)? = null,
     onSendChat: (String) -> Unit,
     onLeave: () -> Unit,
 ) {
@@ -765,6 +766,19 @@ fun TvPlayerScreen(
                                 osdPing++
                             },
                         )
+                        if (onSetSyncMode != null) {
+                            TvActionChip(
+                                label = prefs.syncMode.labelZh,
+                                icon = Icons.Rounded.Speed,
+                                padding = dockChipPadding,
+                                onClick = {
+                                    val entries = com.jzh.locoview.sync.multidevice.SyncMode.entries
+                                    val next = entries[(prefs.syncMode.ordinal + 1) % entries.size]
+                                    onSetSyncMode(next)
+                                    osdPing++
+                                },
+                            )
+                        }
                         TvActionChip(
                             label = if (danmakuVerifyOn) "停测" else "测流畅",
                             icon = Icons.Rounded.Speed,

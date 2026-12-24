@@ -306,6 +306,7 @@ fun PlayerScreen(
     onOpenDiagnostics: () -> Unit,
     onEnterPip: (() -> Unit)? = null,
     onRequestQuality: ((com.jzh.locoview.media.encoder.VideoEncoderConfig.Quality) -> Unit)? = null,
+    onSetSyncMode: ((com.jzh.locoview.sync.multidevice.SyncMode) -> Unit)? = null,
 ) {
     BackHandler(onBack = onStop)
 
@@ -367,20 +368,36 @@ fun PlayerScreen(
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
     var detectedCrop by remember { mutableStateOf(ContentCrop()) }
 
-    // 智能去黑边模式：每次切到该模式时只做一次黑边判定并直接应用；
-    // 若当前场景判定不准，用户再次切到该模式即可重新采样一次，无需后台循环检测。
-    LaunchedEffect(textureRef, scaleMode) {
-        if (scaleMode != VideoScaleMode.AUTO_CROP) {
-            detectedCrop = ContentCrop()
-            return@LaunchedEffect
-        }
+    val autoCropDetector = remember { MobileAutoCropDetector() }
+
+    // 长期时序 + 抗弹幕/角标自动去黑边（与 TV 端同算法）：
+    // 切到「去黑边」后前 12 秒每 500ms 采样锁定，之后每 2s 低开销巡检。
+    LaunchedEffect(textureRef, scaleMode, sharing?.captureWidth, sharing?.captureHeight) {
+        autoCropDetector.reset()
+        detectedCrop = ContentCrop()
+        if (scaleMode != VideoScaleMode.AUTO_CROP) return@LaunchedEffect
         val tv = textureRef ?: return@LaunchedEffect
-        if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) return@LaunchedEffect
-        val bmp = runCatching { tv.getBitmap(96, 54) }.getOrNull() ?: return@LaunchedEffect
-        val next = detectBlackBars(bmp)
-        bmp.recycle()
-        if (next != null) {
-            detectedCrop = next
+        val lumaBuf = IntArray(MobileAutoCropDetector.SAMPLE_WIDTH * MobileAutoCropDetector.SAMPLE_HEIGHT)
+        var elapsedMs = 0L
+        while (true) {
+            if (tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                val bmp = runCatching {
+                    tv.getBitmap(MobileAutoCropDetector.SAMPLE_WIDTH, MobileAutoCropDetector.SAMPLE_HEIGHT)
+                }.getOrNull()
+                if (bmp != null) {
+                    val ok = MobileAutoCropDetector.extractLuma(bmp, lumaBuf)
+                    bmp.recycle()
+                    if (ok) {
+                        val snap = autoCropDetector.pushLumaFrame(lumaBuf)
+                        if (snap.changed) {
+                            detectedCrop = snap.crop
+                        }
+                    }
+                }
+            }
+            val interval = if (elapsedMs < 12_000L) 500L else 2_000L
+            delay(interval)
+            elapsedMs += interval
         }
     }
 
@@ -786,6 +803,26 @@ fun PlayerScreen(
                         onDismiss = { qualityOpen = false },
                         onRequestQuality = onRequestQuality,
                     )
+                    if (onSetSyncMode != null) {
+                        Spacer(Modifier.width(6.dp))
+                        val syncEntries = com.jzh.locoview.sync.multidevice.SyncMode.entries
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .clickable {
+                                    val next = syncEntries[(prefs.syncMode.ordinal + 1) % syncEntries.size]
+                                    onSetSyncMode(next)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = prefs.syncMode.labelZh,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LcPalette.Amber,
+                            )
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
                     // 画幅模式三档切换：适应 / 裁剪 / 拉伸
                     Box(

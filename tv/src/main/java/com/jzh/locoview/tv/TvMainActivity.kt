@@ -149,6 +149,7 @@ private fun TvApp(viewModel: TvViewModel) {
                     onSetDisplayMode = viewModel::setDisplayMode,
                     onSetScaleMode = viewModel::setScaleMode,
                     onRequestQuality = viewModel::requestQuality,
+                    onSetSyncMode = viewModel::setSyncMode,
                     onSendChat = viewModel::sendChat,
                     onLeave = viewModel::leaveRoom,
                 )

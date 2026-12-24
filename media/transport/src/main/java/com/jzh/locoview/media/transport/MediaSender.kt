@@ -175,7 +175,7 @@ class MediaSender(
                 config = frame.config,
                 discontinuity = discontinuity,
             )
-            val paceBurst = parts.size > 48
+            val paceBurst = parts.size > BURST_PACING_THRESHOLD
             var allSent = true
             for (i in parts.indices) {
                 val bytes = parts[i].datagram
@@ -191,10 +191,10 @@ class MediaSender(
                     allSent = false
                     break
                 }
-                // 超大关键帧（150–400KB，上百个 UDP 包）分小批发送，避免瞬间冲爆
-                // 接收端内核 SO_RCVBUF（受 rmem_max 与 sk_buff truesize 限制）。
+                // 中大型视频帧（>16 分片）采用 350µs 微间隔发送（每 16 片约 19KB），
+                // 平滑 Wi-Fi 瞬时突刺丢包（保护 8 片一组的 XOR FEC），避免 delay(1) 的定时器抖动卡顿。
                 if (paceBurst && (i + 1) % BURST_PACING_CHUNK == 0 && i + 1 < parts.size) {
-                    kotlinx.coroutines.delay(BURST_PACING_MS)
+                    java.util.concurrent.locks.LockSupport.parkNanos(BURST_PACING_NS)
                 }
             }
             if (allSent) {
@@ -254,9 +254,10 @@ class MediaSender(
         private const val TAG = "MediaSender"
         /** 视频 60fps + 音频 ~47fps 合计约 107 帧/秒；24 帧约 220ms 缓冲。 */
         const val DEFAULT_QUEUE_CAPACITY = 24
-        // 电视端 Wi-Fi 接收缓冲已放大到 2MB；仅超大关键帧每 32 分片（~44KB）轻停 1ms，
-        // 避免每 16 片 delay(1) 叠加 Android 调度定时器抖动导致每 2 秒 GOP 产生 30-45ms 微卡顿。
-        private const val BURST_PACING_CHUNK = 32
-        private const val BURST_PACING_MS = 1L
+        // 中大型视频帧每 16 分片（~19KB）微停 350µs：既打散 Wi-Fi 突刺避免连丢 2 包击穿 XOR FEC，
+        // 又不叠加 delay(1) 导致的 30-45ms GOP 调度抖动。
+        private const val BURST_PACING_THRESHOLD = 16
+        private const val BURST_PACING_CHUNK = 16
+        private const val BURST_PACING_NS = 350_000L
     }
 }
