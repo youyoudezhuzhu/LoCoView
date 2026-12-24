@@ -845,6 +845,7 @@ class WebRoomSession(
             put("maxMembers", summary.maxMembers)
             put("hasPassword", summary.hasPassword)
             put("sharerId", summary.sharing.sharerId?.value ?: "")
+            put("syncMode", state.syncMode)
         })
         obj.put("members", JSONArray().apply {
             state.members.forEach { m ->

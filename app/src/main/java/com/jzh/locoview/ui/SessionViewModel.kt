@@ -364,6 +364,11 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                         return@collect
                     }
                     if (st != null) {
+                        val roomSyncMode = SyncMode.fromName(st.syncMode)
+                        if (_prefs.value.syncMode != roomSyncMode) {
+                            _prefs.value = _prefs.value.copy(syncMode = roomSyncMode)
+                        }
+                        mediaSession?.updateSyncProfile(SyncProfile.of(roomSyncMode))
                         val sh = st.summary.sharing
                         val fp = if (sh.active && st.sharerId?.value != selfId) {
                             // 只包含「必须重建会话」的参数：共享者、地址、端口、编码格式、音频参数。
@@ -605,6 +610,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setSyncMode(mode: SyncMode) {
+        _prefs.value = _prefs.value.copy(syncMode = mode)
+        mediaSession?.updateSyncProfile(SyncProfile.of(mode))
+        controller?.setSyncMode(mode.name)
         viewModelScope.launch { userStore.setSyncMode(mode.name) }
     }
 

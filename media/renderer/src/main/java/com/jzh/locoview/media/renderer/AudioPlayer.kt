@@ -11,6 +11,7 @@ import com.jzh.locoview.sync.audio.AudioClock
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 
 /**
  * 音频输出（AudioTrack）+ 主时钟锚定。
@@ -58,8 +59,10 @@ class AudioPlayer(
     /** AudioTrack 自己统计的欠载次数（爆音的直接证据，API 24+）。 */
     @Volatile private var underruns = 0L
 
+    private class AudioChunk(val data: ByteArray, val targetPlayNanos: Long)
+
     private val bytesPerFrame = 2 * channelCount
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queue = LinkedBlockingQueue<AudioChunk>()
     private val queuedFrames = AtomicLong(0)
     private val droppedFrames = AtomicLong(0)
     @Volatile private var writerRunning = false
@@ -132,17 +135,17 @@ class AudioPlayer(
      *
      * @return 入队的帧数；<0 表示输出尚未就绪
      */
-    fun write(pcm: ByteArray, offset: Int, length: Int): Int {
+    fun write(pcm: ByteArray, offset: Int, length: Int, targetPlayNanos: Long = 0L): Int {
         if (track == null) return -1
         val copy = if (offset == 0 && length == pcm.size) pcm else pcm.copyOfRange(offset, offset + length)
         val frames = copy.size / bytesPerFrame
-        queue.offer(copy)
+        queue.offer(AudioChunk(copy, targetPlayNanos))
         var total = queuedFrames.addAndGet(frames.toLong())
         // 超出上限：丢最旧的整块。宁可有一次轻微断音，也不让延迟越积越大。
         // 保留队尾刚入队的那块，避免单块超限时把新数据也丢掉。
         while (total > maxQueuedFrames && queue.size > 1) {
             val old = queue.poll() ?: break
-            val f = (old.size / bytesPerFrame).toLong()
+            val f = (old.data.size / bytesPerFrame).toLong()
             total = queuedFrames.addAndGet(-f)
             droppedFrames.addAndGet(f)
         }
@@ -158,10 +161,20 @@ class AudioPlayer(
             } catch (e: InterruptedException) {
                 break
             } ?: continue
-            queuedFrames.addAndGet(-(chunk.size / bytesPerFrame).toLong())
+            queuedFrames.addAndGet(-(chunk.data.size / bytesPerFrame).toLong())
+            // 若调用方传入了 PTP 对齐的目标上屏时刻（CLOCK_MONOTONIC），
+            // 在音频缓冲较浅时精确等待到目标时刻前 MIX_AHEAD_NS 再喂入 AudioTrack，
+            // 使音频与视频严格共享同一个 roomPlayoutDelayNs 蓄水池水位。
+            if (chunk.targetPlayNanos > 0L && queue.size <= 4) {
+                var remaining = chunk.targetPlayNanos - MIX_AHEAD_NS - System.nanoTime()
+                while (remaining in 2_000_000L..MAX_HOLD_NS && writerRunning && queue.size <= 4) {
+                    LockSupport.parkNanos(remaining.coerceAtMost(8_000_000L))
+                    remaining = chunk.targetPlayNanos - MIX_AHEAD_NS - System.nanoTime()
+                }
+            }
             val written = try {
                 @Suppress("DEPRECATION")
-                t.write(chunk, 0, chunk.size)
+                t.write(chunk.data, 0, chunk.data.size)
             } catch (e: Throwable) {
                 L.w(TAG, "AudioTrack.write 失败: ${e.message}")
                 -1
@@ -270,5 +283,9 @@ class AudioPlayer(
         const val MAX_QUEUE_MS = 500L
         /** 过滤异常 HAL 时间戳跳变（5 秒容差）。 */
         const val MAX_TIMESTAMP_OFFSET_NS = 5_000_000_000L
+        /** 提前 15ms 喂入 AudioTrack 防止 DAC 欠载爆音。 */
+        const val MIX_AHEAD_NS = 15_000_000L
+        /** 单块音频最大等待上限（防止异常时间戳阻塞写线程）。 */
+        const val MAX_HOLD_NS = 250_000_000L
     }
 }

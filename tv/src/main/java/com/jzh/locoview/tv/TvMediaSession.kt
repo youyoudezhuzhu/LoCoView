@@ -89,13 +89,48 @@ class TvMediaSession(
     @Volatile private var lastSubmittedPtsNanos = 0L
     @Volatile private var pendingResync = false
     private val streamEpoch = AtomicLong(0L)
+    @Volatile private var activeProfile: SyncProfile = profile
     private val framePacer = FramePacer.forTargetBufferMs(
-        bufferMs = when {
-            profile.audioBufferMs <= 60 -> 65L
-            profile.audioBufferMs >= 110 -> 160L
-            else -> 110L
-        },
-    )
+        bufferMs = targetBufferMsFor(profile),
+        lateDropMs = maxOf(profile.videoLateDropMs.toLong(), 120L),
+        resyncMs = maxOf(profile.videoResyncMs.toLong(), 600L),
+    ).also { pacer ->
+        pacer.roomClockProvider = { remoteNanos ->
+            val rc = roomClock
+            if (rc != null && rc.isTrusted && remoteNanos > 0L) {
+                // 换算 CLOCK_BOOTTIME (RoomClock) → CLOCK_MONOTONIC (FramePacer / SurfaceFlinger)。
+                val deltaFromNowNs = rc.toLocalPresentationNanos(remoteNanos) - clock.nanos()
+                System.nanoTime() + deltaFromNowNs
+            } else null
+        }
+    }
+
+    /** 运行时热更新同步/稳定性模式（由房间级 syncMode 驱动，确保 TV 与手机端蓄水池水位一致）。 */
+    fun updateSyncProfile(newProfile: SyncProfile) {
+        if (activeProfile.mode == newProfile.mode) return
+        activeProfile = newProfile
+        val bufMs = targetBufferMsFor(newProfile)
+        framePacer.reconfigure(
+            bufferMs = bufMs,
+            lateDropMs = maxOf(newProfile.videoLateDropMs.toLong(), 120L),
+            resyncMs = maxOf(newProfile.videoResyncMs.toLong(), 600L),
+        )
+        receiver?.updateOrdererMaxWaitMs(ordererWaitMsFor(newProfile))
+        metrics.profile = newProfile
+        L.i(TAG, "TV 热更新同步模式 → ${newProfile.mode.labelZh} (buffer=${bufMs}ms)")
+    }
+
+    private fun targetBufferMsFor(p: SyncProfile): Long = when {
+        p.audioBufferMs <= 60 -> 65L
+        p.audioBufferMs >= 110 -> 160L
+        else -> 110L
+    }
+
+    private fun ordererWaitMsFor(p: SyncProfile): Long = when {
+        p.audioBufferMs <= 60 -> 50L
+        p.audioBufferMs >= 110 -> 120L
+        else -> 80L
+    }
     private val refreshHelper: DisplayRefreshHelper? = context?.let { ctx ->
         DisplayRefreshHelper(ctx) { vsyncNs, hz ->
             framePacer.updateVsyncSample(vsyncNs, hz)
@@ -223,6 +258,7 @@ class TvMediaSession(
             },
             port = localPort,
             sharedSocket = createdSub?.receiveSocket,
+            ordererMaxWaitMs = ordererWaitMsFor(activeProfile),
         )
         receiver = recv
         startDecodeThread(myGen)
@@ -426,7 +462,10 @@ class TvMediaSession(
             lastAudioDroppedForAnchor = droppedNow
             lastAudioUnderrunsForAnchor = underrunsNow
         }
-        player.write(frame.payload, 0, frame.payload.size)
+        val targetPlayMonoNs = if (trusted && frame.captureNanos > 0L) {
+            System.nanoTime() + (captureLocalNs - clock.nanos()) + targetBufferMsFor(activeProfile) * 1_000_000L
+        } else 0L
+        player.write(frame.payload, 0, frame.payload.size, targetPlayMonoNs)
     }
 
     /** UDP 接收线程零阻塞入队：彻底解耦网络收包与硬件解码等待。 */
@@ -467,8 +506,9 @@ class TvMediaSession(
                     val srcPtsUs = if (frame.captureNanos > 0L) frame.captureNanos / 1_000L else 0L
                     if (srcPtsUs > 0L) {
                         var waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)
+                        val bypassLimit = framePacer.currentBacklogBypassFrames()
                         while (waitNs > 1_000_000L && decodeRunning && generation.get() == myGen &&
-                            epoch == streamEpoch.get() && !immediateRender && videoQueue.size <= 8
+                            epoch == streamEpoch.get() && !immediateRender && videoQueue.size <= bypassLimit
                         ) {
                             LockSupport.parkNanos(waitNs.coerceAtMost(8_000_000L))
                             waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)

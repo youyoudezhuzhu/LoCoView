@@ -235,6 +235,10 @@ class RoomClient(
             }
             @Suppress("UNREACHABLE_CODE")
             JoinOutcome.Failed("未知状态")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { s?.close() }
+            closeCurrentSocket()
+            throw ce
         } catch (t: Throwable) {
             runCatching { s?.close() }
             closeCurrentSocket()
@@ -497,6 +501,12 @@ class RoomClient(
 
     fun closeRoom() = sendTextAsync(Msg.CLOSE_ROOM, buildJsonObject {})
 
+    /** 广播房间级同步/稳定性模式（REALTIME / SYNC / STABLE），使全房所有接收端统一蓄水池水位。 */
+    fun updateSyncMode(mode: String) = sendTextAsync(
+        Msg.ROOM_SETTINGS_UPDATE,
+        buildJsonObject { put("syncMode", JsonPrimitive(mode.trim().uppercase())) },
+    )
+
     fun requestTicket() = sendTextAsync(Msg.MEDIA_TICKET_REQUEST, buildJsonObject {})
 
     /**
@@ -611,6 +621,7 @@ class RoomClient(
             createdAtMs = o.long("createdAtMs") ?: 0L,
             revision = o.long("revision") ?: 0L,
             mediaToken = o.str("mediaToken") ?: "",
+            syncMode = o.str("syncMode")?.takeIf { it.isNotBlank() } ?: "SYNC",
         )
     }
 

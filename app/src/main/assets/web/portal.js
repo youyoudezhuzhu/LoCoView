@@ -786,6 +786,7 @@ function poll(){
       }
     }
     if(j.latency) S.latency=j.latency;
+    if(j.room&&j.room.syncMode) applySyncMode(j.room.syncMode);
     renderChat(j.chat||[]);
     updateVideo(j);
   }).catch(function(){
@@ -1031,6 +1032,7 @@ function streamCreds(){
 function startPlayer(mime,hasAudio,gen){
   if(S.started||S.starting)return;
   ensureArtplayer();
+  requestScreenWakeLock();
   S.starting=true; S.streamGen=gen||0;
   var myGen=S.streamGen;
   rxBuf=new Uint8Array(0);
@@ -1131,7 +1133,19 @@ function flush(){
   }
 }
 var lastSeekAt=0, KEEP_S=6.0, MIN_BEHIND_S=3.5, TARGET_LAG_S=0.32,
-    MAX_HARD_LAG_S=1.80, FAST_CATCHUP_LAG_S=1.00, CATCHUP_LAG_S=0.55, NORMAL_LAG_S=0.30;
+    MAX_HARD_LAG_S=1.80, FAST_CATCHUP_LAG_S=1.00, CATCHUP_LAG_S=0.55, NORMAL_LAG_S=0.30,
+    CURRENT_SYNC_MODE='';
+function applySyncMode(mode){
+  if(!mode||mode===CURRENT_SYNC_MODE)return;
+  CURRENT_SYNC_MODE=mode;
+  if(mode==='REALTIME'){
+    TARGET_LAG_S=0.18; NORMAL_LAG_S=0.22; CATCHUP_LAG_S=0.38; FAST_CATCHUP_LAG_S=0.70; MAX_HARD_LAG_S=1.20;
+  }else if(mode==='STABLE'){
+    TARGET_LAG_S=0.45; NORMAL_LAG_S=0.50; CATCHUP_LAG_S=0.80; FAST_CATCHUP_LAG_S=1.30; MAX_HARD_LAG_S=2.40;
+  }else{
+    TARGET_LAG_S=0.32; NORMAL_LAG_S=0.36; CATCHUP_LAG_S=0.60; FAST_CATCHUP_LAG_S=1.05; MAX_HARD_LAG_S=1.80;
+  }
+}
 function trimBuffer(){
   if(!sb||!video||!video.buffered.length)return;
   var count=video.buffered.length;
@@ -1167,9 +1181,9 @@ function trimBuffer(){
       video.currentTime=Math.max(start,end-TARGET_LAG_S);
       stats.hardSeeks++;
     }else if(lag>FAST_CATCHUP_LAG_S){
-      if(video.playbackRate!==1.10)video.playbackRate=1.10;
+      if(video.playbackRate!==1.06)video.playbackRate=1.06;
     }else if(lag>CATCHUP_LAG_S){
-      if(video.playbackRate!==1.04)video.playbackRate=1.04;
+      if(video.playbackRate!==1.03)video.playbackRate=1.03;
     }else if(lag<NORMAL_LAG_S){
       if(video.playbackRate!==1.0)video.playbackRate=1.0;
     }
@@ -1182,6 +1196,7 @@ function onPlayerError(e){
   updateLiveBadge(0);
 }
 function stopPlayer(){
+  releaseScreenWakeLock();
   if(streamAbort){streamAbort.abort();streamAbort=null}
   queue=[];rxBuf=new Uint8Array(0);appending=false;sb=null;S.needTap=false;S.starting=false;
   if(video){
@@ -1192,6 +1207,25 @@ function stopPlayer(){
   S.started=false;
   updateLiveBadge(0);
 }
+
+var wakeLockSentinel=null;
+function requestScreenWakeLock(){
+  try{
+    if(!navigator.wakeLock||!navigator.wakeLock.request||wakeLockSentinel)return;
+    navigator.wakeLock.request('screen').then(function(sentinel){
+      wakeLockSentinel=sentinel;
+      sentinel.addEventListener('release',function(){if(wakeLockSentinel===sentinel)wakeLockSentinel=null});
+    }).catch(function(){});
+  }catch(e){}
+}
+function releaseScreenWakeLock(){
+  try{
+    if(wakeLockSentinel){wakeLockSentinel.release().catch(function(){});wakeLockSentinel=null}
+  }catch(e){}
+}
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='visible'&&S.started) requestScreenWakeLock();
+});
 
 // ── 事件绑定 ────────────────────────────────────────────
 $('identityBtn').onclick=function(){

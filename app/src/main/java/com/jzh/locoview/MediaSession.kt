@@ -125,13 +125,50 @@ class MediaSession(
     /** 最近一次送进解码器的 PTS；用于把时钟估计抖动造成的回退抹平。 */
     private var lastSubmittedPtsNanos = 0L
     private val streamEpoch = AtomicLong(0L)
+    @Volatile private var activeProfile: SyncProfile = profile
     private val framePacer = FramePacer.forTargetBufferMs(
-        bufferMs = when {
-            profile.audioBufferMs <= 60 -> 65L
-            profile.audioBufferMs >= 110 -> 160L
-            else -> 110L
-        },
-    )
+        bufferMs = targetBufferMsFor(profile),
+        lateDropMs = profile.videoLateDropMs.toLong(),
+        resyncMs = profile.videoResyncMs.toLong(),
+    ).also { pacer ->
+        pacer.roomClockProvider = { remoteNanos ->
+            val rc = roomClock
+            if (rc != null && rc.isTrusted && remoteNanos > 0L) {
+                // RoomClock 基于 AndroidMonotonicClock (CLOCK_BOOTTIME / elapsedRealtimeNanos)，
+                // 而 FramePacer / Choreographer / SurfaceFlinger 基于 System.nanoTime() (CLOCK_MONOTONIC)。
+                // 二者在手机休眠后相差数分钟至数小时，必须通过当前双钟瞬时差值换算到同一单调域。
+                val deltaFromNowNs = rc.toLocalPresentationNanos(remoteNanos) - clock.nanos()
+                System.nanoTime() + deltaFromNowNs
+            } else null
+        }
+    }
+
+    /** 运行时热更新同步/稳定性模式（由房间级 syncMode 驱动，确保全房蓄水池水位一致）。 */
+    fun updateSyncProfile(newProfile: SyncProfile) {
+        if (activeProfile.mode == newProfile.mode) return
+        activeProfile = newProfile
+        val bufMs = targetBufferMsFor(newProfile)
+        framePacer.reconfigure(
+            bufferMs = bufMs,
+            lateDropMs = newProfile.videoLateDropMs.toLong(),
+            resyncMs = newProfile.videoResyncMs.toLong(),
+        )
+        receiver?.updateOrdererMaxWaitMs(ordererWaitMsFor(newProfile))
+        metrics.profile = newProfile
+        L.i(TAG, "热更新同步模式 → ${newProfile.mode.labelZh} (buffer=${bufMs}ms, drop=${newProfile.videoLateDropMs}ms)")
+    }
+
+    private fun targetBufferMsFor(p: SyncProfile): Long = when {
+        p.audioBufferMs <= 60 -> 65L
+        p.audioBufferMs >= 110 -> 160L
+        else -> 110L
+    }
+
+    private fun ordererWaitMsFor(p: SyncProfile): Long = when {
+        p.audioBufferMs <= 60 -> 50L
+        p.audioBufferMs >= 110 -> 120L
+        else -> 80L
+    }
     private val refreshHelper: DisplayRefreshHelper? = context?.let { ctx ->
         DisplayRefreshHelper(ctx) { vsyncNs, hz ->
             framePacer.updateVsyncSample(vsyncNs, hz)
@@ -273,6 +310,7 @@ class MediaSession(
             port = localPort,
             // 与订阅共用同一个 socket：媒体回包发往订阅包的源端口。
             sharedSocket = createdSub?.receiveSocket,
+            ordererMaxWaitMs = ordererWaitMsFor(activeProfile),
         )
         receiver = recv
         startDecodeThread(myGen)
@@ -522,7 +560,10 @@ class MediaSession(
             lastAudioDroppedForAnchor = droppedNow
             lastAudioUnderrunsForAnchor = underrunsNow
         }
-        val written = player.write(frame.payload, 0, frame.payload.size)
+        val targetPlayMonoNs = if (trusted && frame.captureNanos > 0L) {
+            System.nanoTime() + (captureLocalNs - clock.nanos()) + targetBufferMsFor(activeProfile) * 1_000_000L
+        } else 0L
+        val written = player.write(frame.payload, 0, frame.payload.size, targetPlayMonoNs)
         if (written > 0) {
             audioFramesWritten.incrementAndGet()
         } else {
@@ -559,8 +600,9 @@ class MediaSession(
                     val srcPtsUs = if (frame.captureNanos > 0L) frame.captureNanos / 1_000L else 0L
                     if (srcPtsUs > 0L) {
                         var waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)
+                        val bypassLimit = framePacer.currentBacklogBypassFrames()
                         while (waitNs > 1_000_000L && decodeRunning && generation.get() == myGen &&
-                            epoch == streamEpoch.get() && videoQueue.size <= 8
+                            epoch == streamEpoch.get() && videoQueue.size <= bypassLimit
                         ) {
                             LockSupport.parkNanos(waitNs.coerceAtMost(8_000_000L))
                             waitNs = framePacer.preDecodeWaitNs(System.nanoTime(), srcPtsUs, videoQueue.size)

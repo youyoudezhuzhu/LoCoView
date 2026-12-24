@@ -256,6 +256,7 @@ class RoomServer(
             Msg.SHARE_STOP -> handleShareStop(session)
             Msg.SHARE_QUALITY -> handleShareQuality(session, payload)
             Msg.PROFILE_UPDATE -> handleProfileUpdate(session, payload)
+            Msg.ROOM_SETTINGS_UPDATE -> handleRoomSettingsUpdate(session, payload)
             Msg.KICK_MEMBER -> handleKick(session, payload)
             Msg.CLOSE_ROOM -> handleClose(session)
             Msg.MEDIA_TICKET_REQUEST -> handleTicketRequest(session)
@@ -518,6 +519,34 @@ class RoomServer(
             })
         }
         broadcastRoomState()
+    }
+
+    private fun handleRoomSettingsUpdate(session: Session, payload: JsonObject) {
+        if (session.userId == null) { sendError(session, WireError.NOT_JOINED); return }
+        val mode = (payload["syncMode"] as? JsonPrimitive)?.content?.trim()?.uppercase().orEmpty()
+        if (mode !in ALLOWED_SYNC_MODES) return
+        val changed = synchronized(stateLock) {
+            if (_state.value.syncMode == mode) false
+            else {
+                updateStateLocked { it.copy(syncMode = mode) }
+                true
+            }
+        }
+        if (changed) broadcastRoomState()
+    }
+
+    /** 房主自己修改房间级稳定性/同步模式（广播给全房所有接收端统一水位）。 */
+    fun hostSetSyncMode(mode: String) {
+        val normalized = mode.trim().uppercase()
+        if (normalized !in ALLOWED_SYNC_MODES) return
+        val changed = synchronized(stateLock) {
+            if (_state.value.syncMode == normalized) false
+            else {
+                updateStateLocked { it.copy(syncMode = normalized) }
+                true
+            }
+        }
+        if (changed) broadcastRoomStateAsync()
     }
 
     private fun handleKick(session: Session, payload: JsonObject) {
@@ -918,6 +947,7 @@ class RoomServer(
         private const val MAX_SESSIONS = 16
         private const val PRE_JOIN_TIMEOUT_MS = 10_000
         private const val IDLE_TIMEOUT_MS = 35_000
+        private val ALLOWED_SYNC_MODES = setOf("REALTIME", "SYNC", "STABLE")
 
         /** 保留完整 ZWJ/肤色组合 Emoji，不按 UTF-16 `.take(8)` 硬切产生孤代理。 */
         internal fun sanitizeAvatar(raw: String?): String {

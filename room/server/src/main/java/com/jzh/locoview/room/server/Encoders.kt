@@ -75,6 +75,7 @@ fun encodeRoomState(st: RoomState): JsonObject = buildJsonObject {
     put("createdAtMs", JsonPrimitive(st.createdAtMs))
     put("revision", JsonPrimitive(st.revision))
     put("mediaToken", JsonPrimitive(st.mediaToken))
+    put("syncMode", JsonPrimitive(st.syncMode))
 }
 
 fun decodeMembers(arr: JsonArray): List<Member> = arr.mapNotNull { el ->

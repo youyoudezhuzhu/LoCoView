@@ -270,6 +270,11 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
                         return@collect
                     }
                     if (st != null) {
+                        val roomSyncMode = SyncMode.fromName(st.syncMode)
+                        if (_prefs.value.syncMode != roomSyncMode) {
+                            _prefs.value = _prefs.value.copy(syncMode = roomSyncMode)
+                        }
+                        mediaSession?.updateSyncProfile(SyncProfile.of(roomSyncMode))
                         val fp = sharingFingerprint(st)
                         if (mediaSession != null) {
                             if (fp == null) {
@@ -403,6 +408,9 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSyncMode(mode: SyncMode) {
+        _prefs.value = _prefs.value.copy(syncMode = mode)
+        mediaSession?.updateSyncProfile(SyncProfile.of(mode))
+        client?.updateSyncMode(mode.name)
         viewModelScope.launch { userStore.setSyncMode(mode.name) }
     }
 

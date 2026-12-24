@@ -637,6 +637,13 @@ class RoomController(
         else s.client?.updateProfile(nickname, avatar)
     }
 
+    /** 房间内修改同步/稳定性模式：全房广播，确保所有接收端蓄水池水位一致。 */
+    fun setSyncMode(mode: String) {
+        val s = session ?: return
+        if (s.isHost) s.server?.hostSetSyncMode(mode)
+        else s.client?.updateSyncMode(mode)
+    }
+
     // ---------------- 管理 ----------------
 
     fun kick(userId: UserId) {

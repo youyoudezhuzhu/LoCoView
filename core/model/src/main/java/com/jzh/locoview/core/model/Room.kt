@@ -162,6 +162,8 @@ data class RoomState(
      * 共享者用它在自己的媒体端口校验观看者，从而支持"共享者不是房主"。
      */
     val mediaToken: String = "",
+    /** 房间级统一同步/稳定性模式（REALTIME / SYNC / STABLE），确保所有接收端蓄水池一致以保持多端同步。 */
+    val syncMode: String = "SYNC",
 ) {
     /** 房间内是否存在至少一位浏览器观众（共享者据此按需切换为 H.264）。 */
     val hasBrowserViewer: Boolean

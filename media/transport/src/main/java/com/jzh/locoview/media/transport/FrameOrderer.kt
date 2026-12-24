@@ -21,7 +21,7 @@ import java.util.TreeMap
  * 只在收发线程上调用，不需要额外定时器：下一个包到达就会把超时的空洞冲掉。
  */
 class FrameOrderer(
-    private val maxWaitMs: Long = 30,
+    @Volatile var maxWaitMs: Long = 30,
     private val maxBuffered: Int = 8,
 ) {
     class Output(

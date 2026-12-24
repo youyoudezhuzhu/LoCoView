@@ -37,6 +37,7 @@ class MediaReceiver(
      * 轻则 `BindException`，重则收不到共享者发往订阅源端口的包。
      */
     private val sharedSocket: DatagramSocket? = null,
+    ordererMaxWaitMs: Long = 80L,
 ) {
     interface Listener {
         fun onVideoFrame(frame: Reassembler.Frame)
@@ -62,7 +63,12 @@ class MediaReceiver(
     private val videoReassembler = Reassembler(maxInFlight = 32, ttlNanos = 200_000_000L)
     private val audioReassembler = Reassembler(maxInFlight = 64, ttlNanos = 120_000_000L)
     /** 关键帧分片多、后到的 P 帧可能先收齐；按 frameId 还原发送顺序。 */
-    private val videoOrderer = FrameOrderer(maxWaitMs = 80, maxBuffered = 16)
+    private val videoOrderer = FrameOrderer(maxWaitMs = ordererMaxWaitMs, maxBuffered = 16)
+
+    /** 运行时热更新重排等待窗口（例如切到稳定模式放宽至 120ms，减少单包抖动误触发整链重置）。 */
+    fun updateOrdererMaxWaitMs(ms: Long) {
+        videoOrderer.maxWaitMs = ms.coerceIn(30L, 200L)
+    }
 
     private val packetsReceived = AtomicLong(0)
     private val packetsLost = AtomicLong(0)

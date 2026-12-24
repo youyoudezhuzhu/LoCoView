@@ -18,16 +18,31 @@ import kotlin.math.roundToLong
  *    且 VSync 吸附只作用于输出时刻、不污染连续基准时间轴。
  */
 class FramePacer(
-    private val targetLeadNs: Long = 110_000_000L,
-    private val minComfortableLeadNs: Long = 65_000_000L,
-    private val maxComfortableLeadNs: Long = 160_000_000L,
-    private val hardBehindNs: Long = -80_000_000L,
-    private val hardAheadNs: Long = 350_000_000L,
-    private val lateDropThresholdNs: Long = -50_000_000L,
+    targetLeadNs: Long = 110_000_000L,
+    minComfortableLeadNs: Long = 65_000_000L,
+    maxComfortableLeadNs: Long = 160_000_000L,
+    hardBehindNs: Long = -80_000_000L,
+    hardAheadNs: Long = 350_000_000L,
+    lateDropThresholdNs: Long = -50_000_000L,
     private val servoStepNs: Long = 150_000L,
     vsyncPeriodNs: Long = DEFAULT_VSYNC_NS,
     decodeLeadNs: Long = minOf(55_000_000L, (targetLeadNs * 6L) / 10L),
 ) {
+    private var targetLeadNs: Long = targetLeadNs
+    private var minComfortableLeadNs: Long = minComfortableLeadNs
+    private var maxComfortableLeadNs: Long = maxComfortableLeadNs
+    private var hardBehindNs: Long = hardBehindNs
+    private var hardAheadNs: Long = hardAheadNs
+    private var lateDropThresholdNs: Long = lateDropThresholdNs
+    private var preDecodeLeadNs: Long = decodeLeadNs.coerceIn(24_000_000L, 80_000_000L)
+    private var backlogBypassFrames: Int = computeBacklogBypass(targetLeadNs)
+
+    /**
+     * 可选：将共享者单调时钟纳秒映射为本机呈现纳秒的房间时钟（PTP 类时间轴）。
+     * 返回 null 表示时钟尚未收敛或 RTT 过高，此时平滑退回本地相对锚点模式。
+     */
+    @Volatile
+    var roomClockProvider: ((remoteNanos: Long) -> Long?)? = null
     data class Decision(
         /** 目标上屏时刻（System.nanoTime 基准，已完成 VSync 相位提前量修正）；[drop] 为 true 时无效。 */
         val renderNs: Long,
@@ -48,9 +63,8 @@ class FramePacer(
     @Volatile
     private var displayRefreshHz: Float = (1_000_000_000.0 / vsyncNs).toFloat()
 
-    private val preDecodeLeadNs: Long = decodeLeadNs.coerceIn(24_000_000L, 80_000_000L)
-
     private var anchored = false
+    private var anchoredToRoomClock = false
     private var basePtsUs = 0L
     private var baseRenderNs = 0L
     private var lastPtsUs = 0L
@@ -90,10 +104,34 @@ class FramePacer(
     fun currentRefreshRateHz(): Float = displayRefreshHz
     fun currentVsyncPeriodNs(): Long = vsyncNs
     fun hasVsyncPhase(): Boolean = sampledVsyncNs > 0L
+    @Synchronized fun currentBacklogBypassFrames(): Int = backlogBypassFrames
+
+    /**
+     * 热更新缓冲与容差参数（保留已采样的刷新率与 VSync 相位），
+     * 并重置锚点使新蓄水池水位立即在所有接收端同步生效。
+     */
+    @Synchronized
+    fun reconfigure(
+        bufferMs: Long,
+        lateDropMs: Long = 50L,
+        resyncMs: Long = 400L,
+    ) {
+        val target = bufferMs.coerceIn(45L, 250L) * 1_000_000L
+        targetLeadNs = target
+        minComfortableLeadNs = (target * 6L) / 10L
+        maxComfortableLeadNs = (target * 15L) / 10L
+        lateDropThresholdNs = -lateDropMs.coerceIn(20L, 200L) * 1_000_000L
+        hardBehindNs = -resyncMs.coerceIn(80L, 1_000L) * 1_000_000L
+        hardAheadNs = maxOf(350_000_000L, target * 3L)
+        preDecodeLeadNs = minOf(55_000_000L, (target * 6L) / 10L).coerceIn(24_000_000L, 80_000_000L)
+        backlogBypassFrames = computeBacklogBypass(target)
+        reset()
+    }
 
     /** 重置时间轴（保留已知的屏幕刷新率与 VSync 相位）。 */
     fun reset() {
         anchored = false
+        anchoredToRoomClock = false
         basePtsUs = 0L
         baseRenderNs = 0L
         lastPtsUs = 0L
@@ -111,7 +149,7 @@ class FramePacer(
      */
     @Synchronized
     fun preDecodeWaitNs(nowNs: Long, sourcePtsUs: Long, queuedFrames: Int): Long {
-        if (!anchored || framesSinceAnchor < STARTUP_BYPASS_FRAMES || queuedFrames > BACKLOG_BYPASS_FRAMES) {
+        if (!anchored || framesSinceAnchor < STARTUP_BYPASS_FRAMES || queuedFrames > backlogBypassFrames) {
             return 0L
         }
         if (sourcePtsUs <= basePtsUs || sourcePtsUs <= lastPtsUs || (sourcePtsUs - lastPtsUs) > 500_000L) {
@@ -134,8 +172,12 @@ class FramePacer(
      */
     @Synchronized
     fun schedule(nowNs: Long, sourcePtsUs: Long): Decision {
-        if (!anchored || sourcePtsUs <= lastPtsUs || (sourcePtsUs - lastPtsUs) > 500_000L) {
-            val res = reanchor(nowNs, sourcePtsUs, countAsReanchor = anchored)
+        // 若此前仅用本地相对锚点起播，一旦房间 PTP 时钟收敛可信，自动切换锁定到全房统一绝对时间轴。
+        val roomMapped = roomClockProvider?.invoke(sourcePtsUs * 1_000L)
+        if (!anchored || (!anchoredToRoomClock && roomMapped != null) ||
+            sourcePtsUs <= lastPtsUs || (sourcePtsUs - lastPtsUs) > 500_000L
+        ) {
+            val res = reanchor(nowNs, sourcePtsUs, roomMapped, countAsReanchor = anchored)
             return Decision(
                 renderNs = res.first,
                 drop = false,
@@ -154,7 +196,7 @@ class FramePacer(
         val lead = expected - nowNs
 
         if (lead < hardBehindNs || lead > hardAheadNs) {
-            val res = reanchor(nowNs, sourcePtsUs, countAsReanchor = true)
+            val res = reanchor(nowNs, sourcePtsUs, roomMapped, countAsReanchor = true)
             return Decision(
                 renderNs = res.first,
                 drop = false,
@@ -169,11 +211,23 @@ class FramePacer(
             return Decision(renderNs = expected, drop = true, reanchored = false, snappedVsyncNs = expected)
         }
 
-        // 极温和伺服：仅在缓冲持续偏低或偏高时每帧微调 0.15ms。
-        if (lead < minComfortableLeadNs) {
-            baseRenderNs += servoStepNs
-        } else if (lead > maxComfortableLeadNs) {
-            baseRenderNs -= servoStepNs
+        // 极温和伺服：
+        // - 本地相对模式：仅在缓冲偏离舒适窗口时微调；
+        // - PTP 绝对时间轴模式：持续向全房统一目标时刻 `roomMapped + targetLeadNs` 微调（消除长期晶振漂移与初始测偏）。
+        if (anchoredToRoomClock && roomMapped != null) {
+            val ptpTarget = roomMapped + targetLeadNs
+            val ptpError = ptpTarget - expected
+            if (ptpError > 2_000_000L) {
+                baseRenderNs += servoStepNs
+            } else if (ptpError < -2_000_000L) {
+                baseRenderNs -= servoStepNs
+            }
+        } else if (!anchoredToRoomClock) {
+            if (lead < minComfortableLeadNs) {
+                baseRenderNs += servoStepNs
+            } else if (lead > maxComfortableLeadNs) {
+                baseRenderNs -= servoStepNs
+            }
         }
 
         val adjusted = baseRenderNs + (sourcePtsUs - basePtsUs) * 1_000L
@@ -224,11 +278,24 @@ class FramePacer(
         return out to out
     }
 
-    private fun reanchor(nowNs: Long, ptsUs: Long, countAsReanchor: Boolean): Pair<Long, Long> {
+    private fun reanchor(
+        nowNs: Long,
+        ptsUs: Long,
+        roomMappedLocalNs: Long?,
+        countAsReanchor: Boolean,
+    ): Pair<Long, Long> {
         val minSpacing = (vsyncNs * 3L) / 4L
-        val rawStart = maxOf(nowNs + targetLeadNs, if (anchored) lastRenderNs + minSpacing else 0L)
+        val ptpTarget = roomMappedLocalNs?.let { it + targetLeadNs }
+        val usePtp = ptpTarget != null &&
+            (ptpTarget - nowNs) in hardBehindNs..hardAheadNs
+        val rawStart = if (usePtp && ptpTarget != null) {
+            maxOf(ptpTarget, if (anchored) lastRenderNs + minSpacing else 0L)
+        } else {
+            maxOf(nowNs + targetLeadNs, if (anchored) lastRenderNs + minSpacing else 0L)
+        }
         if (countAsReanchor) reanchorCount++
         anchored = true
+        anchoredToRoomClock = usePtp
         framesSinceAnchor = 0L
         basePtsUs = ptsUs
         // 连续基准时间轴保持未吸附的 rawStart，使后续 PTS 增量不受一次吸附舍入影响。
@@ -252,7 +319,12 @@ class FramePacer(
     companion object {
         const val DEFAULT_VSYNC_NS = 16_666_667L
         private const val STARTUP_BYPASS_FRAMES = 4L
-        private const val BACKLOG_BYPASS_FRAMES = 8
+
+        /** 按目标蓄水池深度动态计算 bypass 阈值，避免 60fps 稳定模式（160ms≈10帧）在 8 帧处锯齿抖动。 */
+        fun computeBacklogBypass(targetLeadNs: Long): Int {
+            val ms = targetLeadNs / 1_000_000L
+            return maxOf(8, (ms / 16L).toInt() + 4)
+        }
 
         /**
          * 求距离 [targetNs] 最近的硬件 VSync 时刻。
@@ -271,7 +343,12 @@ class FramePacer(
             (vsyncPeriodNs / 2L).coerceIn(2_000_000L, 8_000_000L)
 
         /** 按同步模式创建合适抗抖动缓冲深度的 FramePacer。 */
-        fun forTargetBufferMs(bufferMs: Long, vsyncPeriodNs: Long = DEFAULT_VSYNC_NS): FramePacer {
+        fun forTargetBufferMs(
+            bufferMs: Long,
+            lateDropMs: Long = 50L,
+            resyncMs: Long = 400L,
+            vsyncPeriodNs: Long = DEFAULT_VSYNC_NS,
+        ): FramePacer {
             val targetNs = bufferMs.coerceIn(45L, 250L) * 1_000_000L
             val minComfort = (targetNs * 6L) / 10L
             val maxComfort = (targetNs * 15L) / 10L
@@ -279,6 +356,9 @@ class FramePacer(
                 targetLeadNs = targetNs,
                 minComfortableLeadNs = minComfort,
                 maxComfortableLeadNs = maxComfort,
+                hardBehindNs = -resyncMs.coerceIn(80L, 1_000L) * 1_000_000L,
+                hardAheadNs = maxOf(350_000_000L, targetNs * 3L),
+                lateDropThresholdNs = -lateDropMs.coerceIn(20L, 200L) * 1_000_000L,
                 vsyncPeriodNs = vsyncPeriodNs,
                 decodeLeadNs = minOf(55_000_000L, (targetNs * 6L) / 10L),
             )
