@@ -462,19 +462,33 @@ class ScreenSharePipeline(
             rawTarget
         }
 
-        // 不释放 VirtualDisplay：Android 14 上释放唯一显示会让 MediaProjection
-        // 失效，之后既不能重建也不能继续采集。改为原地 resize + 换 Surface。
+        // 关键顺序修复（解决 OPPO/ColorOS/Android 17/MTK 切画质后全平台黑屏只剩声音）：
+        // 1) 优先保留旧编码器在线，先启动新编码器并把 VirtualDisplay 切到新 Surface，再停止旧编码器；
+        //    绝不让 VirtualDisplay 指向一个已经 stop/release 的死 Surface。
+        // 2) 若设备仅允许单个硬件编码器导致并发 start 失败，再先 detachSurface -> stop old -> start new。
         val old = encoder
-        encoder = null
-        encoderGeneration.incrementAndGet()
-        runCatching { old?.stop() }
-
         var newEnc: ScreenVideoEncoder? = null
+        var stoppedOld = false
         val result = runCatching {
-            val enc = createEncoder()
-            newEnc = enc
-            val negotiated = enc.start(target, metrics.width, metrics.height)
+            val (enc, negotiated) = try {
+                val candidate = createEncoder()
+                newEnc = candidate
+                candidate to candidate.start(target, metrics.width, metrics.height)
+            } catch (firstErr: Throwable) {
+                L.w(TAG, "并发创建新编码器失败，先解绑旧 Surface 后重试: ${firstErr.message}")
+                runCatching { newEnc?.stop() }
+                newEnc = null
+                capture.detachSurface()
+                encoder = null
+                encoderGeneration.incrementAndGet()
+                runCatching { old?.stop() }
+                stoppedOld = true
+                val candidate = createEncoder()
+                newEnc = candidate
+                candidate to candidate.start(target, metrics.width, metrics.height)
+            }
             val surface = enc.surface ?: throw UserFacingException("编码器初始化失败")
+            encoderGeneration.incrementAndGet()
             capture.bindSurface(surface)
             capture.createVirtualDisplay(
                 surface = surface,
@@ -485,6 +499,9 @@ class ScreenSharePipeline(
             blackHeuristic?.updateSize(negotiated.width, negotiated.height)
             encoder = enc
             config = target
+            if (!stoppedOld && old != null) {
+                runCatching { old.stop() }
+            }
             enc to negotiated
         }
 

@@ -158,7 +158,8 @@ fun TvPlayerScreen(
     var muted by remember { mutableStateOf(false) }
     var customChatOpen by remember { mutableStateOf(false) }
     var danmakuVerifyOn by remember { mutableStateOf(false) }
-    var osdPing by remember { mutableLongStateOf(0L) }
+    val lastOsdTouchMs = remember { java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime()) }
+    fun touchOsd() { lastOsdTouchMs.set(android.os.SystemClock.elapsedRealtime()) }
 
     val view = LocalView.current
     val activityWindow = remember(view) {
@@ -198,11 +199,17 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(osdVisible, subPanel, customChatOpen, osdPing) {
+    LaunchedEffect(osdVisible, subPanel, customChatOpen) {
         if (osdVisible && subPanel == TvSubPanel.NONE && !customChatOpen) {
-            delay(5_500)
-            osdVisible = false
-            runCatching { rootFocus.requestFocus() }
+            while (true) {
+                val remain = 5_500L - (android.os.SystemClock.elapsedRealtime() - lastOsdTouchMs.get())
+                if (remain <= 0L) {
+                    osdVisible = false
+                    runCatching { rootFocus.requestFocus() }
+                    break
+                }
+                delay(remain.coerceAtMost(500L))
+            }
         }
     }
 
@@ -296,7 +303,7 @@ fun TvPlayerScreen(
                         Key.DirectionLeft, Key.DirectionRight,
                         Key.Menu, Key.Info -> {
                             osdVisible = true
-                            osdPing++
+                            touchOsd()
                             true
                         }
                         Key.VolumeMute -> {
@@ -311,10 +318,10 @@ fun TvPlayerScreen(
                         if (ev.key == Key.VolumeMute) {
                             muted = !muted
                             onSetMuted(muted)
-                            osdPing++
+                            touchOsd()
                             true
                         } else {
-                            if (osdVisible) osdPing++
+                            if (osdVisible) touchOsd()
                             false
                         }
                     }
@@ -325,7 +332,7 @@ fun TvPlayerScreen(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
             ) {
                 osdVisible = !osdVisible
-                if (!osdVisible) subPanel = TvSubPanel.NONE else osdPing++
+                if (!osdVisible) subPanel = TvSubPanel.NONE else touchOsd()
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -597,14 +604,14 @@ fun TvPlayerScreen(
                                         items(ChatMessage.QUICK_REACTIONS) { emoji ->
                                             TvActionChip(
                                                 label = emoji,
-                                                onClick = { onSendChat(emoji); osdPing++ },
+                                                onClick = { onSendChat(emoji); touchOsd() },
                                                 modifier = if (emoji == ChatMessage.QUICK_REACTIONS.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
                                             )
                                         }
                                         items(TV_QUICK_PHRASES) { phrase ->
                                             TvActionChip(
                                                 label = phrase,
-                                                onClick = { onSendChat(phrase); osdPing++ },
+                                                onClick = { onSendChat(phrase); touchOsd() },
                                             )
                                         }
                                         item {
@@ -630,7 +637,7 @@ fun TvPlayerScreen(
                                                 onClick = {
                                                     onRequestQuality(q)
                                                     subPanel = TvSubPanel.NONE
-                                                    osdPing++
+                                                    touchOsd()
                                                 },
                                                 modifier = if (q == TvQualityPreset.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
                                             )
@@ -656,7 +663,7 @@ fun TvPlayerScreen(
                                                         } else {
                                                             onSetScaleMode(mode.name)
                                                         }
-                                                        osdPing++
+                                                        touchOsd()
                                                     },
                                                     modifier = if (mode == TvScaleMode.entries.first()) Modifier.focusRequester(subPanelFocus) else Modifier,
                                                 )
@@ -672,7 +679,7 @@ fun TvPlayerScreen(
                                                     selected = zoomPercent == pct,
                                                     onClick = {
                                                         zoomPercent = pct
-                                                        osdPing++
+                                                        touchOsd()
                                                     },
                                                 )
                                             }
@@ -723,7 +730,7 @@ fun TvPlayerScreen(
                             padding = dockChipPadding,
                             onClick = {
                                 subPanel = if (subPanel == TvSubPanel.QUICK_CHAT) TvSubPanel.NONE else TvSubPanel.QUICK_CHAT
-                                osdPing++
+                                touchOsd()
                             },
                             modifier = Modifier.focusRequester(osdFocus),
                         )
@@ -734,7 +741,7 @@ fun TvPlayerScreen(
                             padding = dockChipPadding,
                             onClick = {
                                 subPanel = if (subPanel == TvSubPanel.QUALITY) TvSubPanel.NONE else TvSubPanel.QUALITY
-                                osdPing++
+                                touchOsd()
                             },
                         )
                         TvActionChip(
@@ -747,7 +754,7 @@ fun TvPlayerScreen(
                             padding = dockChipPadding,
                             onClick = {
                                 subPanel = if (subPanel == TvSubPanel.SCALE) TvSubPanel.NONE else TvSubPanel.SCALE
-                                osdPing++
+                                touchOsd()
                             },
                         )
                         val modeLabel = when (prefs.displayMode) {
@@ -763,7 +770,7 @@ fun TvPlayerScreen(
                                 val entries = MessageDisplayMode.entries
                                 val next = entries[(prefs.displayMode.ordinal + 1) % entries.size]
                                 onSetDisplayMode(next)
-                                osdPing++
+                                touchOsd()
                             },
                         )
                         if (onSetSyncMode != null) {
@@ -775,7 +782,7 @@ fun TvPlayerScreen(
                                     val entries = com.jzh.locoview.sync.multidevice.SyncMode.entries
                                     val next = entries[(prefs.syncMode.ordinal + 1) % entries.size]
                                     onSetSyncMode(next)
-                                    osdPing++
+                                    touchOsd()
                                 },
                             )
                         }
@@ -786,7 +793,7 @@ fun TvPlayerScreen(
                             padding = dockChipPadding,
                             onClick = {
                                 danmakuVerifyOn = !danmakuVerifyOn
-                                osdPing++
+                                touchOsd()
                             },
                         )
                         TvActionChip(
@@ -797,7 +804,7 @@ fun TvPlayerScreen(
                             onClick = {
                                 muted = !muted
                                 onSetMuted(muted)
-                                osdPing++
+                                touchOsd()
                             },
                         )
                     }

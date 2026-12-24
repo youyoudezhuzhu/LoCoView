@@ -138,8 +138,10 @@ class ScreenCaptureController(private val context: Context) {
             // Android 14 起，释放唯一的 VirtualDisplay 会让整个 MediaProjection
             // 失效（系统随即撤销授权），再次 createVirtualDisplay 会抛
             // SecurityException。旋转/切画质必须原地改尺寸并换 Surface。
-            existing.resize(width, height, densityDpi)
+            // 顺序关键：必须先绑定新的有效 Surface 再 resize，防止 resize 仍对着已释放的旧 Surface
+            // 导致 ColorOS / MTK 的 VirtualDisplay 永久卡死（只剩音频、无视频帧）。
             existing.surface = surface
+            existing.resize(width, height, densityDpi)
             currentSurface = surface
             L.i(TAG, "VirtualDisplay 已重配 ${width}x$height@${densityDpi}dpi")
             return existing
@@ -175,6 +177,12 @@ class ScreenCaptureController(private val context: Context) {
     fun releaseDisplay() = releaseDisplayOnly()
 
     private var currentSurface: android.view.Surface? = null
+
+    /** 在必须先停止旧编码器时先解绑 Surface，避免 VirtualDisplay 持有已销毁的 Surface。 */
+    fun detachSurface() {
+        runCatching { virtualDisplay?.surface = null }
+        currentSurface = null
+    }
 
     /** 记录当前编码器 Surface，供 [resize] 复用。 */
     fun bindSurface(surface: android.view.Surface?) {
